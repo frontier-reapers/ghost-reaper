@@ -85,7 +85,7 @@ func InferServerFromCLIPath(cliPath, fallback string) string {
 	if cleaned == "" {
 		return fb
 	}
-	parts := strings.Split(strings.ToLower(filepath.ToSlash(cleaned)), "/")
+	parts := strings.Split(strings.ReplaceAll(strings.ToLower(cleaned), `\`, "/"), "/")
 	for i, seg := range parts {
 		if seg == "eve frontier" && i+1 < len(parts) && parts[i+1] != "" && parts[i+1] != "bin64" {
 			return parts[i+1]
