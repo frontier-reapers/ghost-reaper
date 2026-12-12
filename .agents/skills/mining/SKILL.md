@@ -1,0 +1,42 @@
+---
+name: mining
+description: Gather ore and regolith in EVE Frontier with asteroid analysis, strata cutting, loose-ore scooping, capacitor cycling, lens management, and directional scanning. Use when prospecting asteroids, mining resources, or automating a mining loop.
+---
+
+# EVE Frontier Mining
+
+## Prospecting & Approach
+
+1. **Scan before sweeping:** On arrival at a site with visible geometry or beacons, fire `directional_scan(module_id, x, y, z)` along `get_direction(ball_id)` toward the geometry before doing wide 3D sweeps.
+2. **Pre-flight settle:** After `warp_to` or `undock_berth`, verify `open_view(view="inflight")`, zero `set_flight_input` axes, and wait until `speed < 2 m/s` before guided approach.
+3. **Analyze & approach:** Select a target asteroid by exact 64-bit string `ball_id` from `list_nearby(category_ids=[25])`. Use `get_rock_analysis` (Cycle 8) when available, and approach to ~850 m surface standoff (`400–2000 m`).
+4. **Post-Leap capacitor wait:** If using `Leap` to close distance, wait until `capacitor >= 150 GJ` before calling `start_mining`, or the beam fails immediately with `NotEnoughEnergy`.
+
+## Automated Mining Script (Loop 1)
+
+Use `scripts/mine_asteroid.py` for autonomous standoff adjustment, beam aiming, capacitor duty cycling, thermal safety aborts, hostile alerts, and loose-ore scooping:
+
+```bash
+python3 .agents/skills/mining/scripts/mine_asteroid.py --character "<CHARACTER>" --target-ball-id "<BALL_ID>" --target-ore Bitumen --target-qty 10 --max-seconds 90
+```
+
+## Cutting, Strata Aiming & Scooping
+
+1. **Lens management:** Check `list_charges(module_id)` on `Cutting Laser` and load a lens from cargo via `load_charge(module_id, type_id)` (takes `type_id`, not `item_id`; carry at least 1 spare lens and abort cleanly if `loaded` becomes `null` mid-run). `Recycled M-Lens` (`83463`) fits `Cutting Laser` (`95317`) but is rejected by `Crude Matter Extractor` (`95503`, `list_charges` returns `available: []`).
+2. **Mineable targets:** Mineable objects are `Asteroid` (`group_id: 5012`) and `Cuttable Container Debris` (`5133`). `DynamicVolumetricClouds` (`Landscape cloud 05`) and `Wreck, Ruin & Debris` return `not_a_rock` / `not_mineable`.
+3. **Strata cutting:** Call `start_mining(module_id, ball_id, x, y, z)` (`x, y, z` are metre offsets relative to the rock's centre `(0, 0, 0)` in world axes) and poll `get_beam_state(module_id=...)` (`module_id` is required; active beam status is `firing: true`, not `active`). Hold any `hit: true` aim point to cut into inner strata; cycle `aim_mining(module_id, x, y, z)` across a face grid if `hit` is `false` for 2 consecutive ticks. Switch asteroids if inner-core target ore stops dropping across full cycles.
+4. **Scoop loose drops:** `Cutting Laser` ejects loose ore chunks into space rather than auto-depositing them. Poll `list_nearby` every tick and scoop matching drops within `2,500 m` via `take(ball_id)`.
+
+## Verified Cycle 8 Refining Yields (`Emergency Processor`)
+
+- **`Pitch` → `Bitumen` (`recipe_id: 13`, per unit):** `498 kg Organics`, `156 kg Olivine`, `96 kg Water`, `54 kg Carbon`, `40 kg Iron sulfide`, `21 kg Carbon Dioxide`, `19 kg Light Volatiles`.
+- **`Shocked Ingot` → `Bloom` (`22`, per unit):** `6,664 kg Nickel-iron`, `293 kg Iron sulfide`, `287 kg Schreibersite`, `177 kg Tetrataenite`; **`Brimstone` (`19`, per unit):** `1,717 kg Iron sulfide`, `612 kg Pyroxene`, `510 kg Nickel-iron`, `292 kg Chromite-spinel`, `261 kg Olivine`, `163 kg Copper`.
+- **`Debris` (`158`, per 10 units):** `3 Control Frame`, `1,089.2 kg Organics`, `830.55 kg Silica`, `604.2 kg Nickel-iron`, `392 kg Copper`.
+- **`Mummified Corpse` (`270`, per unit):** `1 Phase-Stable Wrap`, `11 kg Organics`, `3 kg Water`.
+- **`Crude Matter` (`298`, per 30 units):** `24,360 kg C-Fuel`, `24,360 kg C-Salt`, `24,360 kg Brine` (sole refining source of `C-Salt` and `Brine`; `Greenstone` `14` and `Evaporite` `27` yield `Salts`, not `C-Salt`).
+
+## Guardrails & Return
+
+- **Capacitor duty cycle:** Pause `stop_mining` whenever `capacitor < 75 GJ` (preserving the `>= 25%` / `~56 GJ` emergency warp reserve) and resume at `~120–165 GJ`.
+- **Threat, fuel & hull floors:** Check `list_ships` (abort on any lock/attack or hostile inside standoff) and `get_vitals` (`fuel`, `hull_damage`, `cargo_used / cargo_capacity`) every loop tick.
+- **Safe cleanup & return:** Always run `stop_mining`, zero `set_flight_input`, and `stop()` (do not spam `stop()` — `ThrottleGeneric` cooldown) in `finally`. Scoop remaining nearby drops if cargo space allows, then warp to an owned Refuge, berth, stow cargo (`put_in_storage` + `stack_all`), and power down if idling.

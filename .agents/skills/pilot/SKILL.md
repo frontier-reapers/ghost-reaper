@@ -1,0 +1,58 @@
+---
+name: pilot
+description: Loop 1 (System Zero) real-time Python automation scripts for EVE Frontier via the ARMY OF ONE CLI (`armyofone.exe`). Use for ship power-up, module management, system scouting, mining, and flight control loops.
+---
+
+# EVE Frontier Pilot (Loop 1 — System Zero)
+
+Python scripts that call the local `armyofone.exe` CLI (`call-json` and `events`) directly so real-time loops run in code rather than manual agent turns.
+
+## Objectives First
+
+Before dispatching flight, mining, or scouting loops for `<CHARACTER>`, read open fleet-wide and character-specific objectives from `data/memory.db` (see the `objectives` skill):
+
+```bash
+python3 .agents/skills/objectives/scripts/objectives.py list --character "<CHARACTER>"
+```
+
+Execute open database objectives first (updating `status`/`notes` as you progress), and fall back to active in-game objectives (`list_objectives`, `list_markers`, `get_guidance`) when none are open.
+
+## Scripts
+
+- `scripts/aoo.py`: Thin Python client for `armyofone.exe` (`call()`, `stream_events()`, and `iter_core_modules()`). Respects `ARMYOFONE_CLI` and `ARMYOFONE_PROGRAM` env vars (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted); auto-resolves native Windows (`C:\CCP\EVE Frontier\liminality\bin64\armyofone.exe` / `swarm.exe`) and WSL paths.
+- `scripts/power_up.py`: Powers on the ship (retrying through post-spawn network sync), brings the generator and core modules online in dependency order, loads any lens in cargo into the `Cutting Laser`, and prints ship readiness.
+- `scripts/scout_system.py`: Runs a fast tactical recon snapshot of the current solar system, ship vitals/cargo, nearby objects, structures, gates, and sites.
+- `scripts/leap_to.py`: Loop 1 multi-hop `Leap` transit controller with `inflight` view setup, alignment, `look_around` obstacle avoidance, capacitor reserve floor (`--cap-floor-gj` / `--cap-resume-gj`), hostile abort guard, and `--allow-overheated` thermal evacuation override.
+- `scripts/sync_galactic_intel.py`: Persists current-system telemetry and all visible star-map systems (`list_known_systems`, `get_map_info`, `get_system_map`) into `data/memory.db`.
+- `scripts/fleet_explore.py`: Runs parallel control verification, optional flight-pulse test, and system recon across all connected characters, persisting discovered system intel into `data/memory.db`.
+
+## Usage
+
+```bash
+# Direct command call (pass --program or set ARMYOFONE_PROGRAM when multiple programs are paired)
+python .agents/skills/pilot/scripts/aoo.py --character "<CHARACTER>" --program ghost-reaper get_ship_state
+
+# Power up a ship and online core modules
+python .agents/skills/pilot/scripts/power_up.py --character "<CHARACTER>" --program ghost-reaper --max-wait 300 --poll-interval 20
+
+# Multi-hop Leap transit to an object or coordinates
+python .agents/skills/pilot/scripts/leap_to.py --character "<CHARACTER>" --program ghost-reaper --ball-id "<BALL_ID>" --final-distance 750
+
+# Scout the current system & sync star-map intel
+python .agents/skills/pilot/scripts/scout_system.py --character "<CHARACTER>" --program ghost-reaper
+python .agents/skills/pilot/scripts/sync_galactic_intel.py --character "<CHARACTER>" --program ghost-reaper
+
+# Parallel fleet recon across all connected clients
+python3 .agents/skills/pilot/scripts/fleet_explore.py --program ghost-reaper --no-flight
+```
+
+## Cycle 8 Scanning, Casting & Client Diagnostics
+
+- **`leap_to.py` edge cases:**
+  - If resting at `distance == 0 m` against an asteroid or structure that blocks sightline to the target, `fly_to` `~1.5 km` laterally clear (`go_around=false`) before invoking `leap_to.py`.
+  - `leap_to.py` aborts immediately whenever any ship has `targeting_me: true` (including out-of-range pursuers). For emergency combat escape under lock, check `get_cast_status()` and call `cast_abort()` first if `set_throttle`/`set_flight_input` fails with `commands_suppressed`/`suppressed`, then align directly away (`go_around=false`) and engage `Leap` manually (`set_throttle(fraction=1.0)` + `activate_module`).
+  - For Slingshot static casts or tight markers, pass `fly_to(..., distance=10)` (`distance=0` defaults to `500 m`).
+- **`Directional Scanner` (`95322`):** Fits on an exterior spot, links to `Gravity Sensor`, and needs no charge. Calling `directional_scan(module_id, scan_id|x,y,z, angle=2.5..45)` emits `object_added` events followed by `scan_finished` (resolved signatures are removed from `list_signatures()`). Use a 6-direction `angle=45.0` sweep (`±X, ±Y, ±Z`) for full-sky local discovery.
+- **`Cast Vector Controller` (`99222`) & Emitters (`Cast Torch`/`Lantern`, `99221`):** `install_exterior_module` is asynchronous (`pending: true`) — poll `list_modules()` before `link_module` / `set_module_online`. Check `list_module_links()` to verify linked Emitters before `cast_plot`; preview range, charge, and landing spread without fitted Emitters via `get_cast_quote(target_id, lanterns=N)`. **Always verify `get_cast_quote().arrival >= 1.0`** before committing (`arrival == 0.0` burns fuel and leaves the ship in place).
+- **Safe module deactivation & PowerShell 5.1:** `deactivate_module` returns `game_error: not_active` if already stopped — check `active` in `list_modules()` or catch `not_active`. On Windows PowerShell 5.1, run inline Python via `@' ... '@ | python -` (never `python -c "..."` containing `|` or nested quotes).
+- **Client hang detection:** Run `armyofone.exe list` to compare `game_tick_at` and `heartbeat`. If `heartbeat` advances while `game_tick_at` remains frozen (`exefile.exe` `Responding: False`, pipe commands returning `pipe_error: timeout`), the game client is deadlocked and must be restarted by the operator.

@@ -1,0 +1,21 @@
+# Runtime data & SQLite databases
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Operator-private agent notes & local audits
+AGENTS.local.md
+docs/AUDIT_*.md
+
+# Compiled release binaries
+dist/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db

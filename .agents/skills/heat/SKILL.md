@@ -1,0 +1,53 @@
+---
+name: heat
+description: Manage ship overheating, solar thermal exposure, and Shell heat injuries in EVE Frontier. Use when temperature rises near a star, `get_temperature` reports overheated/critical, `get_shell_status` shows armed/triggered Heat, or deciding when to move into shade or use a Thermal Salve.
+---
+
+# Heat & Thermal Survival
+
+## Mechanics & Thresholds
+
+Direct sunlight near a star heats the ship's external and internal temperature; shadow (e.g., behind an asteroid or farther from the star) cools it.
+
+`get_temperature` reports `external` and `internal` temperatures in kelvin, `overheat_at`, and `state`:
+
+| State        | Temperature band  | Effect                                            |
+| ------------ | ----------------- | ------------------------------------------------- |
+| `frozen`     | `< 150 K`         | Cold                                              |
+| `nominal`    | `150 K` – `499 K` | Safe                                              |
+| `overheated` | `>= 500 K`        | Heat builds on the Shell once above `overheat_at` |
+| `critical`   | `>= 1500 K`       | Severe thermal exposure                           |
+
+- `overheat_at` defaults to `500 K` and is raised while a heat raiment is worn (so `state` can read `overheated` even while below `overheat_at`).
+- Above `overheat_at`, the `heat` status effect in `get_shell_status` arms (`armed: true`), its `grace` counter climbs from `0` to `1`, and at `1` it triggers (`triggered: true`) and begins adding **Heat** injuries (`shell_points` toward `shell_points_cap`, typically `100`; reaching the cap destroys the Shell).
+
+## Response Playbook
+
+1. **Assess** — Call `get_temperature` and `get_shell_status` to check `internal` vs `overheat_at`, `grace`, `immune`, and `vitality` (`shell_points_cap - shell_points`).
+2. **Move into cover (preferred)** — Fly into shade (behind a large `Shocked Ingot` asteroid or `Access Dock`, where `external` drops to `2.7–76.9 K`) or move farther from the star until `internal < overheat_at`.
+   - **Binary & multi-star systems:** Do not assume the heat source is at `(0, 0, 0)` (binary systems can have `S1` far out and `S2` much closer). Query `list_nearby(distance=1e14, group_ids=[6])` and call `get_direction` to the closest `Sun` (`d_sun`), then move to `rock_centre - d_sun * (radius + 250 m)` directly behind a `Shocked Ingot` for `2.7 K` total umbra.
+3. **Use a Thermal Salve (emergency / immobile)** — Find a `Thermal Salve` in `list_cargo` and call `use_item(item_id)`.
+   - Grants temporary heat immunity (`immune: true`, disarms `heat`) for roughly a minute, halting new Heat injuries.
+   - **Works while ship power is off** (`ship_powered: false`): if propulsion is unavailable (e.g., ship cannot power on yet due to post-spawn network sync refusal), Thermal Salve is the immediate defense against Shell loss.
+   - Once immunity expires, `heat` re-arms immediately if still exposed above `overheat_at`.
+   - **Crafting & limits:** `Thermal Salve` (`recipe_id: 121`, capped at `5` runs per batch) requires `Coolant Gel` (`63`: `Water` + `Silica`) + `Organics` carrying the `Adhesion` trait (`Debris` / `Mummified Corpse` `Organics` keeps `Adhesion`, whereas `Bitumen`-refined `Organics` loses `Adhesion`).
+   - **Wearable `Thermal Shroud` Raiment:** `Thermal Shroud` (`type_id: 93629`, `recipe_id: 116`, requires `Heat Reflector Layer` `recipe_id: 58`) is a wearable Shell Raiment fitted via `fit_raiment(item_id)` that raises heat tolerance (keeping `heat` disarmed past `500 K` in high-flux sunlight).
+   - **Never schedule long waits in direct sunlight:** Check `get_temperature()` before any `schedule` sleep. Move into shade (`external < 200 K`) or start `heat_watchdog.py` before waiting on multi-minute printer jobs in `> 480 K` systems.
+4. **Power throttling & trauma treatment** — Extreme overheating (`internal > ~1000 K`) throttles generator `power_output` (e.g., `1.81 MW` → `0.56 MW`) until cooled below `300 K`. Cooling down or using a Thermal Salve stops _new_ injuries; existing Heat injuries persist on the Shell until treated with a **Homeostatic Inoculation** (`recipe_id: 122`, needs `0.6316 kg C-Salt` + `Scavenger Catalyst`) via `use_item` (restores Shell to `100/100 Nominal`).
+
+## Observing Heat via MCP
+
+- **Instant state**: `get_temperature()` (kelvin readings, band, `overheat_at`) and `get_shell_status()` (condition, vitality, `heat` armed/grace/triggered/immune flags, injury count).
+- **Consumables**: `list_cargo()` to locate `Thermal Salve` or `Homeostatic Inoculation` `item_id`s.
+- **Cover & sun position**: `list_landmarks()` (Sun distance/position) and `list_nearby()` (nearby asteroids/objects for shade).
+- **Live events**: `wait_for_event` on `status_effect_armed`, `status_effect_triggered`, `status_effect_disarmed`, and `shell_injured`.
+
+## Automated Thermal Watchdog (Loop 1)
+
+Run `scripts/heat_watchdog.py` as a background daemon during active operations so overheating is caught automatically before Shell damage occurs:
+
+```bash
+python3 .agents/skills/heat/scripts/heat_watchdog.py --character "<CHARACTER>" --interval 3 --grace-salve 0.40 --grace-evac 0.95
+```
+
+The watchdog continuously polls `get_temperature()` and `get_shell_status()`, remembers the last confirmed cool-space position (`external < 200 K`), automatically applies a `Thermal Salve` from cargo once `heat` triggers or `grace >= --grace-salve` (`0.40`), and flies back to the last cool-space position if `grace >= --grace-evac` (`0.95`).

@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Loop 1 (System Zero) Leap-assisted transit script for EVE Frontier.
+
+Safely traverses medium-to-long intra-grid distances (e.g. 10-200 km) by:
+- Ensuring `inflight` view and zeroed manual inputs.
+- Aligning toward the target (`ball_id` or world `(x, y, z)`).
+- Verifying forward corridor clearance via `look_around(directions="six", width=30)`.
+- Engaging `Leap` while aligned, distance > stop_distance, and capacitor >= 100 GJ.
+- Monitoring distance, alignment drift, forward clearance, capacitor (>= 75 GJ),
+  external temperature (< 380 K), and hostile locks/attacks at ~1 Hz.
+- Releasing `Leap` with braking margin and completing the final approach via `fly_to`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from aoo import GameError, call  # noqa: E402
+
+ZERO_INPUT: dict[str, float] = {
+    "pitch": 0.0,
+    "yaw": 0.0,
+    "roll": 0.0,
+    "horizontal_strafe": 0.0,
+    "vertical_strafe": 0.0,
+    "brake": 0.0,
+}
+
+
+def _c(cmd: str, args: dict[str, Any] | None = None, *, character: str | None, program: str | None) -> dict[str, Any]:
+    return call(cmd, args or {}, character=character, program=program, timeout=20.0)
+
+
+def _find_leap_id(*, character: str | None, program: str | None) -> int | str | None:
+    mods = _c("list_modules", character=character, program=program).get("modules", [])
+    for m in mods:
+        if str(m.get("type_name") or "").strip().lower() == "leap" and m.get("online"):
+            return m["module_id"]
+    return None
+
+
+def _target_metrics(
+    *,
+    ball_id: str | None,
+    xyz: tuple[float, float, float] | None,
+    character: str | None,
+    program: str | None,
+) -> tuple[float, float]:
+    """Return (surface_or_point_distance_m, angle_off_nose_deg)."""
+    if ball_id:
+        d = _c("get_direction", {"ball_id": ball_id}, character=character, program=program)
+        return float(d.get("distance") or 0.0), float(d.get("angle_off_nose") or 0.0)
+
+    assert xyz is not None
+    ship = _c("get_ship_state", character=character, program=program)
+    fi = _c("get_flight_input", character=character, program=program)
+    pos = ship.get("position") or [0.0, 0.0, 0.0]
+    fwd = fi.get("forward") or [1.0, 0.0, 0.0]
+    dx, dy, dz = xyz[0] - pos[0], xyz[1] - pos[1], xyz[2] - pos[2]
+    dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if dist < 1e-6:
+        return 0.0, 0.0
+    dot = max(-1.0, min(1.0, (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist))
+    angle = math.degrees(math.acos(dot))
+    return dist, angle
+
+
+def _ahead_clear(*, min_clear_m: float = 1500.0, character: str | None, program: str | None) -> tuple[bool, str | None]:
+    look = _c(
+        "look_around",
+        {"directions": "six", "reach": max(3000.0, min_clear_m), "width": 30.0},
+        character=character,
+        program=program,
+    )
+    for row in look.get("looks") or []:
+        if row.get("name") == "ahead":
+            d = row.get("distance")
+            if d is not None and float(d) < min_clear_m:
+                return False, f"{row.get('type_name') or 'object'} at {d:.0f} m"
+    return True, None
+
+
+def _hostile_alert(*, character: str | None, program: str | None) -> str | None:
+    ships = _c("list_ships", character=character, program=program).get("ships", [])
+    for s in ships:
+        if s.get("attacking_me") or s.get("targeting_me"):
+            return f"{s.get('type_name') or 'Ship'} ({s.get('ball_id')}) locking/attacking at {s.get('distance', 0):.0f} m"
+    return None
+
+
+def _clear_cast_plot_if_suppressed(
+    exc: GameError,
+    *,
+    character: str | None,
+    program: str | None,
+) -> bool:
+    """Abort an active cast plot if it is suppressing flight/throttle commands."""
+    if "suppressed" not in str(exc).lower():
+        return False
+    try:
+        st = _c("get_cast_status", character=character, program=program)
+        if st.get("plotted"):
+            _c("cast_abort", character=character, program=program)
+            print("[leap_to] Aborted active cast plot suppressing flight input", flush=True)
+            return True
+    except GameError:
+        pass
+    return False
+
+
+def _disengage_leap(leap_id: int | str | None, *, character: str | None, program: str | None) -> None:
+    if leap_id is not None:
+        try:
+            _c("deactivate_module", {"module_id": leap_id}, character=character, program=program)
+        except GameError:
+            pass
+    try:
+        _c("set_throttle", {"fraction": 0.0}, character=character, program=program)
+    except GameError:
+        pass
+    try:
+        _c("stop", character=character, program=program)
+    except GameError:
+        pass
+
+
+def leap_to(
+    *,
+    character: str | None,
+    program: str | None,
+    ball_id: str | None,
+    xyz: tuple[float, float, float] | None,
+    stop_distance: float,
+    final_distance: float,
+    max_seconds: int,
+    cap_floor_gj: float,
+    cap_resume_gj: float,
+    allow_overheated: bool = False,
+) -> dict[str, Any]:
+    view = _c("get_view", character=character, program=program)
+    if view.get("view") != "inflight":
+        _c("open_view", {"view": "inflight"}, character=character, program=program)
+    try:
+        _c("set_flight_input", ZERO_INPUT, character=character, program=program)
+    except GameError as exc:
+        if _clear_cast_plot_if_suppressed(exc, character=character, program=program):
+            try:
+                _c("set_flight_input", ZERO_INPUT, character=character, program=program)
+            except GameError:
+                pass
+
+    leap_id = _find_leap_id(character=character, program=program)
+    leap_engaged = False
+    leaps_used = 0
+    abort_reason: str | None = None
+    deadline = time.time() + max_seconds
+
+    def _start_fly_to(dist_gap: float, go_around: bool = True) -> None:
+        args: dict[str, Any]
+        if ball_id:
+            args = {"ball_id": ball_id, "distance": dist_gap, "go_around": go_around}
+        else:
+            assert xyz is not None
+            args = {"ball_id": 0, "x": xyz[0], "y": xyz[1], "z": xyz[2], "distance": dist_gap, "go_around": go_around}
+        try:
+            _c("fly_to", args, character=character, program=program)
+        except GameError as exc:
+            if _clear_cast_plot_if_suppressed(exc, character=character, program=program):
+                _c("fly_to", args, character=character, program=program)
+            else:
+                raise
+
+    try:
+        dist, angle = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
+        print(f"[leap_to] Initial dist={dist:.0f} m angle={angle:.1f} deg leap_id={leap_id}", flush=True)
+
+        # Leap leg(s) while far from target
+        if leap_id is not None and dist > stop_distance:
+            _start_fly_to(final_distance, go_around=True)
+            align_wait_since = time.time()
+            while time.time() < deadline:
+                alert = _hostile_alert(character=character, program=program)
+                if alert:
+                    abort_reason = f"hostile_alert: {alert}"
+                    break
+
+                temp = _c("get_temperature", character=character, program=program)
+                overheat_at = float(temp.get("overheat_at") or 500.0)
+                ext_k = float(temp.get("external") or 0.0)
+                int_k = float(temp.get("internal") or 0.0)
+                if (not allow_overheated and int_k >= overheat_at + 10.0 and ext_k >= overheat_at) or temp.get("state") == "critical":
+                    abort_reason = f"thermal_danger: ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K state={temp.get('state')}"
+                    break
+
+                dist, angle = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
+                ship = _c("get_ship_state", character=character, program=program)
+                speed = float(ship.get("speed") or 0.0)
+                vitals = _c("get_vitals", character=character, program=program)
+                cap = float(vitals.get("capacitor") or 0.0)
+
+                dynamic_stop = max(stop_distance, speed * 2.8)
+                if dist <= dynamic_stop:
+                    if leap_engaged:
+                        print(f"[leap_to] Disengaging Leap at dist={dist:.0f} m speed={speed:.0f} m/s", flush=True)
+                        _disengage_leap(leap_id, character=character, program=program)
+                        leap_engaged = False
+                    break
+
+                if leap_engaged:
+                    clear, blocker = _ahead_clear(min_clear_m=max(1500.0, speed * 1.5), character=character, program=program)
+                    if not clear:
+                        print(f"[leap_to] Obstacle ahead ({blocker}); disengaging Leap!", flush=True)
+                        _disengage_leap(leap_id, character=character, program=program)
+                        leap_engaged = False
+                        _start_fly_to(final_distance, go_around=True)
+                        align_wait_since = time.time()
+                    elif cap < cap_floor_gj or angle > 25.0:
+                        print(f"[leap_to] Disengaging Leap (cap={cap:.1f} GJ, angle={angle:.1f} deg)", flush=True)
+                        _disengage_leap(leap_id, character=character, program=program)
+                        leap_engaged = False
+                        _start_fly_to(final_distance, go_around=True)
+                        align_wait_since = time.time()
+                else:
+                    if angle <= 10.0 and cap >= cap_resume_gj and dist > stop_distance + 2000.0:
+                        clear, blocker = _ahead_clear(min_clear_m=2000.0, character=character, program=program)
+                        if clear:
+                            try:
+                                act = _c("activate_module", {"module_id": leap_id}, character=character, program=program)
+                                if act.get("held") or act.get("active"):
+                                    leap_engaged = True
+                                    leaps_used += 1
+                                    print(f"[leap_to] Leap #{leaps_used} ENGAGED at dist={dist:.0f} m angle={angle:.1f} deg cap={cap:.1f} GJ", flush=True)
+                            except GameError as exc:
+                                print(f"[leap_to] Leap activate skipped: {exc}", flush=True)
+                        else:
+                            print(f"[leap_to] Waiting to clear obstacle ahead ({blocker})", flush=True)
+                    elif time.time() - align_wait_since > 20.0:
+                        # Re-issue fly_to if stalled aligning
+                        fi = _c("get_flight_input", character=character, program=program)
+                        if not (fi.get("guided") or {}).get("flight"):
+                            _start_fly_to(final_distance, go_around=True)
+                        align_wait_since = time.time()
+
+                time.sleep(0.8)
+
+        # Final precision approach via fly_to
+        if not abort_reason and dist > final_distance + 100.0 and time.time() < deadline:
+            # Wait briefly for speed to bleed off if coming out of Leap
+            for _ in range(8):
+                ship = _c("get_ship_state", character=character, program=program)
+                if float(ship.get("speed") or 0.0) < 120.0:
+                    break
+                time.sleep(0.5)
+            _start_fly_to(final_distance, go_around=True)
+            print(f"[leap_to] Final fly_to to {final_distance:.0f} m...", flush=True)
+            while time.time() < deadline:
+                alert = _hostile_alert(character=character, program=program)
+                if alert:
+                    abort_reason = f"hostile_alert: {alert}"
+                    break
+                fi = _c("get_flight_input", character=character, program=program)
+                guided = fi.get("guided") or {}
+                if not guided.get("flight"):
+                    print(f"[leap_to] Final fly_to ended: {guided.get('last_end')}", flush=True)
+                    break
+                time.sleep(1.0)
+    finally:
+        if leap_engaged:
+            _disengage_leap(leap_id, character=character, program=program)
+        try:
+            _c("set_flight_input", ZERO_INPUT, character=character, program=program)
+        except GameError:
+            pass
+        try:
+            _c("stop", character=character, program=program)
+        except GameError:
+            pass
+
+    final_dist, _ = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
+    return {
+        "target_ball_id": ball_id,
+        "target_xyz": list(xyz) if xyz else None,
+        "leaps_used": leaps_used,
+        "final_distance_m": round(final_dist, 1),
+        "abort_reason": abort_reason,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Loop 1 Leap-assisted transit script.")
+    parser.add_argument("--character", default=None, help="Character name")
+    parser.add_argument("--program", default=None, help="Paired ARMY OF ONE program name")
+    parser.add_argument("--ball-id", default=None, help="Exact 64-bit ball_id target")
+    parser.add_argument("--x", type=float, default=None)
+    parser.add_argument("--y", type=float, default=None)
+    parser.add_argument("--z", type=float, default=None)
+    parser.add_argument("--stop-distance", type=float, default=5000.0, help="Disengage Leap at this distance (m)")
+    parser.add_argument("--final-distance", type=float, default=1000.0, help="Final fly_to standoff (m)")
+    parser.add_argument("--max-seconds", type=int, default=180, help="Timeout (s)")
+    parser.add_argument("--cap-floor-gj", type=float, default=75.0)
+    parser.add_argument("--cap-resume-gj", type=float, default=105.0)
+    parser.add_argument("--allow-overheated", action="store_true", help="Only abort at critical (>=1500K) for thermal evacuation")
+    args = parser.parse_args()
+
+    xyz = None
+    if not args.ball_id:
+        if args.x is None or args.y is None or args.z is None:
+            parser.error("Provide --ball-id or all of --x --y --z")
+        xyz = (args.x, args.y, args.z)
+
+    try:
+        res = leap_to(
+            character=args.character,
+            program=args.program,
+            ball_id=args.ball_id,
+            xyz=xyz,
+            stop_distance=args.stop_distance,
+            final_distance=args.final_distance,
+            max_seconds=args.max_seconds,
+            cap_floor_gj=args.cap_floor_gj,
+            cap_resume_gj=args.cap_resume_gj,
+            allow_overheated=args.allow_overheated,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
+    except GameError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

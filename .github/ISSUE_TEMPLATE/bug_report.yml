@@ -1,0 +1,98 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Ghost Reaper
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please do not include private tokens, keys, or sensitive local `memory.db` contents.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including what you expected to happen and what actually happened.
+      placeholder: Tell us what you saw...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Provide numbered steps to reproduce the issue.
+      placeholder: |
+        1. Start Ghost Reaper with '...'
+        2. Open '...'
+        3. Observe error '...'
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Runtime / Component
+      description: Which part of Ghost Reaper were you using?
+      options:
+        - Go binary (single-file executable)
+        - Python dashboard (python -m dashboard serve)
+        - Shared SQLite memory / CLI
+        - Agent skills / automation scripts
+        - Build / release pipeline
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (x86_64)
+        - Linux (ARM64)
+        - WSL
+    validations:
+      required: true
+
+  - type: dropdown
+    id: server
+    attributes:
+      label: EVE Frontier Server
+      options:
+        - liminality
+        - stillness
+        - Not applicable
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or Commit
+      description: Output of `ghost-reaper --version`, release tag, or git commit SHA.
+      placeholder: e.g., v0.1.0 or commit SHA
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Error Output
+      description: Paste any relevant terminal output, HTTP errors, or screenshots.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission Checks
+      options:
+        - label: I searched existing issues to avoid filing a duplicate.
+          required: false
+        - label: I confirmed no credentials, private keys, or sensitive local data are included.
+          required: true

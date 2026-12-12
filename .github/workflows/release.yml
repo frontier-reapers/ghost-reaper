@@ -1,0 +1,207 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+# Serialize releases so concurrent runs never race on tags or releases.
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      semVer: ${{ steps.resolve.outputs.semVer }}
+      fullSemVer: ${{ steps.resolve.outputs.fullSemVer }}
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure git safe.directory
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Setup GitVersion
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: gittools/actions/gitversion/setup@220647997b450f3e9364b6cf6a357197f17d924b # v4.7.2
+        with:
+          versionSpec: "6.x"
+
+      - name: Execute GitVersion
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        id: gitversion
+        uses: gittools/actions/gitversion/execute@220647997b450f3e9364b6cf6a357197f17d924b # v4.7.2
+        with:
+          useConfigFile: true
+          configFilePath: GitVersion.yml
+
+      - name: Resolve Version Outputs
+        id: resolve
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            SEMVER="${TAG#v}"
+            echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+            echo "semVer=${SEMVER}" >> "${GITHUB_OUTPUT}"
+            echo "fullSemVer=${SEMVER}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "tag=v${{ steps.gitversion.outputs.semVer }}" >> "${GITHUB_OUTPUT}"
+            echo "semVer=${{ steps.gitversion.outputs.semVer }}" >> "${GITHUB_OUTPUT}"
+            echo "fullSemVer=${{ steps.gitversion.outputs.fullSemVer }}" >> "${GITHUB_OUTPUT}"
+          fi
+
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            cgo: "0"
+            extra_ldflags: ""
+            output: ghost-reaper-linux-amd64
+          - os: ubuntu-latest
+            goos: linux
+            goarch: arm64
+            cgo: "0"
+            extra_ldflags: ""
+            output: ghost-reaper-linux-arm64
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+            cgo: "0"
+            extra_ldflags: "-H=windowsgui"
+            output: ghost-reaper-windows-amd64.exe
+          - os: macos-latest
+            goos: darwin
+            goarch: arm64
+            cgo: "1"
+            extra_ldflags: ""
+            output: ghost-reaper-darwin-arm64
+          - os: macos-latest
+            goos: darwin
+            goarch: amd64
+            cgo: "1"
+            extra_ldflags: ""
+            output: ghost-reaper-darwin-amd64
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet and tests
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Build single binary
+        shell: bash
+        env:
+          CGO_ENABLED: ${{ matrix.cgo }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          EXTRA_LDFLAGS: ${{ matrix.extra_ldflags }}
+          OUT_NAME: ${{ matrix.output }}
+        run: |
+          mkdir -p dist
+          go build -trimpath \
+            -ldflags="-s -w ${EXTRA_LDFLAGS} -X main.version=${RELEASE_TAG}" \
+            -o "dist/${OUT_NAME}" \
+            ./cmd/ghost-reaper
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.output }}
+          path: dist/${{ matrix.output }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release & SLSA Provenance
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download all binary artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and SHA3-256SUMS.txt
+        working-directory: dist
+        run: |
+          python3 - <<'PY'
+          import glob, hashlib
+          files = sorted(glob.glob("ghost-reaper-*"))
+          for alg, out_name in [("sha256", "SHA256SUMS.txt"), ("sha3_256", "SHA3-256SUMS.txt")]:
+              lines = []
+              for path in files:
+                  h = hashlib.new(alg)
+                  with open(path, "rb") as f:
+                      for chunk in iter(lambda: f.read(65536), b""):
+                          h.update(chunk)
+                  lines.append(f"{h.hexdigest()}  {path}\n")
+              with open(out_name, "w", encoding="utf-8") as out:
+                  out.writelines(lines)
+              print(f"=== {out_name} ===")
+              print("".join(lines), end="")
+          PY
+
+      - name: Attest SLSA Build Provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: |
+            dist/ghost-reaper-*
+            dist/SHA256SUMS.txt
+            dist/SHA3-256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          FULL_SEMVER: ${{ needs.version.outputs.fullSemVer }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; skipping duplicate creation."
+            exit 0
+          fi
+          gh release create "${RELEASE_TAG}" dist/ghost-reaper-* dist/SHA256SUMS.txt dist/SHA3-256SUMS.txt \
+            --target "${GITHUB_SHA}" \
+            --title "Ghost Reaper ${RELEASE_TAG}" \
+            --notes "Automated release **${RELEASE_TAG}** (\`${FULL_SEMVER}\`). Verify downloads against \`SHA256SUMS.txt\`, \`SHA3-256SUMS.txt\`, and \`gh attestation verify\` before running." \
+            --generate-notes

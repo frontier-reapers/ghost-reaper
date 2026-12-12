@@ -1,0 +1,353 @@
+// Ghost Reaper single-binary dashboard & shared SQLite memory server with system tray.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"ghost-reaper/internal/collector"
+	"ghost-reaper/internal/db"
+	"ghost-reaper/internal/runner"
+	"ghost-reaper/internal/server"
+	"ghost-reaper/internal/tray"
+)
+
+// version is overridden at build time via -ldflags "-X main.version=vX.Y.Z".
+var version = "dev"
+
+func defaultDBPath() string {
+	// Prefer local ./data/memory.db if running inside a workspace; otherwise OS user config/data dir.
+	if cwd, err := os.Getwd(); err == nil {
+		if _, err := os.Stat(filepath.Join(cwd, "AGENTS.md")); err == nil {
+			return filepath.Join(cwd, "data", "memory.db")
+		}
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+		return filepath.Join(cfgDir, "ghost-reaper", "memory.db")
+	}
+	return filepath.Join("data", "memory.db")
+}
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "version", "--version", "-version":
+			fmt.Println(version)
+			os.Exit(0)
+		case "remember":
+			os.Exit(runRemember(os.Args[2:]))
+		case "recall":
+			os.Exit(runRecall(os.Args[2:]))
+		case "backup":
+			os.Exit(runBackup(os.Args[2:]))
+		case "serve":
+			os.Exit(runServe(os.Args[2:]))
+		}
+	}
+	os.Exit(runServe(os.Args[1:]))
+}
+
+func validateLoopbackHost(host string) error {
+	clean := strings.TrimSpace(host)
+	clean = strings.TrimPrefix(clean, "[")
+	clean = strings.TrimSuffix(clean, "]")
+	if clean == "" {
+		return fmt.Errorf("bind host cannot be empty; use 127.0.0.1, ::1, or localhost")
+	}
+	if strings.EqualFold(clean, "localhost") {
+		return nil
+	}
+	ip := net.ParseIP(clean)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("refusing non-loopback bind host %q: Ghost Reaper only supports loopback addresses (127.0.0.1, ::1, localhost) without authentication", host)
+	}
+	return nil
+}
+
+func runServe(args []string) int {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	host := fs.String("host", "127.0.0.1", "Bind host (loopback only: 127.0.0.1, ::1, or localhost)")
+	port := fs.Int("port", 8787, "Bind port")
+	dbPath := fs.String("db", defaultDBPath(), "Path to shared SQLite memory database")
+	eveServer := fs.String("server", "liminality", "EVE Frontier server (liminality|stillness)")
+	cliPath := fs.String("cli", "", "Optional explicit path to armyofone/swarm binary")
+	program := fs.String("program", "", "Optional ARMY OF ONE paired program name")
+	pollInterval := fs.Float64("poll-interval", 3.0, "Seconds between live telemetry polls")
+	noCollector := fs.Bool("no-collector", false, "Disable live armyofone polling")
+	noTray := fs.Bool("no-tray", false, "Run headless without system tray icon")
+	noOpen := fs.Bool("no-open", false, "Do not auto-open the dashboard in the browser on startup")
+	_ = fs.Parse(args)
+
+	if err := validateLoopbackHost(*host); err != nil {
+		log.Fatalf("%v", err)
+	}
+
+	store, err := db.Open(*dbPath)
+	if err != nil {
+		log.Fatalf("open sqlite db: %v", err)
+	}
+	defer store.Close()
+
+	broker := server.NewBroker()
+	resolvedCLI := *cliPath
+	if resolvedCLI == "" {
+		resolvedCLI = collector.ResolveCLI(*eveServer)
+	}
+
+	var col *collector.Collector
+	if !*noCollector {
+		col = collector.New(
+			store,
+			resolvedCLI,
+			*program,
+			time.Duration(*pollInterval*float64(time.Second)),
+			broker.Publish,
+		)
+		col.Start()
+		defer col.Stop()
+	}
+
+	defaultCwd, _ := os.Getwd()
+	logDir := filepath.Join(filepath.Dir(store.Path), "run-logs")
+	runnerMgr := runner.NewManager(defaultCwd, logDir, broker.Publish)
+	runnerMgr.SetTokenUsageCallback(func(rec runner.TokenUsageRecord) {
+		if _, err := store.RecordTokenUsage(db.TokenUsageInput{
+			RunID:          rec.RunID,
+			RunnerID:       rec.RunnerID,
+			CharacterName:  rec.CharacterName,
+			Model:          rec.Model,
+			ThinkingLevel:  rec.ThinkingLevel,
+			TokensIn:       rec.TokensIn,
+			TokensOut:      rec.TokensOut,
+			TokensCached:   rec.TokensCached,
+			TokensThinking: rec.TokensThinking,
+			Turns:          rec.Turns,
+		}); err == nil {
+			broker.Publish(map[string]any{
+				"type":      "statistics_update",
+				"kind":      "token_usage",
+				"run_id":    rec.RunID,
+				"runner_id": rec.RunnerID,
+			})
+		}
+	})
+	runnerMgr.SetMCPServersProvider(func() ([]runner.MCPServerConfig, error) {
+		list, err := store.ListMCPServers(true)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]runner.MCPServerConfig, 0, len(list))
+		for _, s := range list {
+			out = append(out, runner.MCPServerConfig{
+				Name:        s.Name,
+				Transport:   s.Transport,
+				Command:     s.Command,
+				Args:        s.Args,
+				Cwd:         s.Cwd,
+				URL:         s.URL,
+				Env:         s.Env,
+				Headers:     s.Headers,
+				Description: s.Description,
+			})
+		}
+		return out, nil
+	})
+
+	srv := server.New(store, col, broker, runnerMgr)
+	cleanHost := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(*host), "["), "]")
+	addr := net.JoinHostPort(cleanHost, strconv.Itoa(*port))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", addr, err)
+	}
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		srv.SetAllowedPort(tcpAddr.Port)
+	}
+	httpSrv := &http.Server{
+		Handler:           srv,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	url := fmt.Sprintf("http://%s", ln.Addr().String())
+	log.Printf("Ghost Reaper Dashboard running at %s", url)
+	log.Printf("Shared SQLite memory: %s", store.Path)
+	if !*noCollector {
+		log.Printf("ARMY OF ONE CLI: %s", resolvedCLI)
+	}
+
+	go func() {
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Printf("http server error: %v", err)
+		}
+	}()
+
+	if !*noOpen {
+		_ = tray.OpenBrowser(url)
+	}
+
+	shutdown := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(ctx)
+		runnerMgr.StopAll()
+		if col != nil {
+			col.Stop()
+		}
+		_ = store.Close()
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+
+	if *noTray {
+		<-sigCh
+		log.Printf("Shutting down Ghost Reaper...")
+		shutdown()
+		return 0
+	}
+
+	go func() {
+		<-sigCh
+		tray.Quit()
+	}()
+
+	tray.Run(tray.Callbacks{
+		DashboardURL: url,
+		OnPollNow: func() {
+			if col != nil {
+				col.PollOnce()
+			}
+		},
+		OnQuit: shutdown,
+	})
+	return 0
+}
+
+func runRemember(args []string) int {
+	fs := flag.NewFlagSet("remember", flag.ExitOnError)
+	dbPath := fs.String("db", defaultDBPath(), "Path to shared SQLite memory database")
+	category := fs.String("category", "fact", "intel|threat|infrastructure|goal|fact|incident|note")
+	key := fs.String("key", "", "Optional unique key for upsert")
+	sysID := fs.String("system-id", "", "Solar system ID")
+	sysName := fs.String("system-name", "", "Solar system name")
+	character := fs.String("character", "shared", "Character name or 'shared'")
+	tags := fs.String("tags", "", "Comma-separated tags")
+	confidence := fs.String("confidence", "observed", "observed|inferred|operator")
+	_ = fs.Parse(args)
+
+	if fs.NArg() < 2 {
+		fmt.Fprintln(os.Stderr, "Usage: ghost-reaper remember [flags] <title> <content>")
+		return 2
+	}
+	store, err := db.Open(*dbPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+
+	opt := func(s string) *string {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil
+		}
+		return &s
+	}
+	var tagList []string
+	for _, t := range strings.Split(*tags, ",") {
+		if s := strings.TrimSpace(t); s != "" {
+			tagList = append(tagList, s)
+		}
+	}
+
+	item, err := store.CreateMemory(db.MemoryInput{
+		Title:           fs.Arg(0),
+		Content:         fs.Arg(1),
+		Category:        *category,
+		Key:             opt(*key),
+		SolarSystemID:   opt(*sysID),
+		SolarSystemName: opt(*sysName),
+		CharacterName:   opt(*character),
+		Tags:            tagList,
+		Confidence:      *confidence,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(item)
+	return 0
+}
+
+func runRecall(args []string) int {
+	fs := flag.NewFlagSet("recall", flag.ExitOnError)
+	dbPath := fs.String("db", defaultDBPath(), "Path to shared SQLite memory database")
+	query := fs.String("query", "", "Substring search")
+	category := fs.String("category", "", "Filter by category")
+	character := fs.String("character", "", "Filter by character")
+	sysID := fs.String("system-id", "", "Filter by solar system ID")
+	limit := fs.Int("limit", 50, "Max results")
+	_ = fs.Parse(args)
+
+	store, err := db.Open(*dbPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+
+	items, err := store.ListMemories(*query, *category, *character, *sysID, *limit)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(items)
+	return 0
+}
+
+func runBackup(args []string) int {
+	fs := flag.NewFlagSet("backup", flag.ExitOnError)
+	dbPath := fs.String("db", defaultDBPath(), "Path to source SQLite memory database")
+	overwrite := fs.Bool("overwrite", false, "Overwrite destination file if it already exists")
+	_ = fs.Parse(args)
+
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "Usage: ghost-reaper backup [--db PATH] [--overwrite] <dest-path>")
+		return 2
+	}
+	dest := fs.Arg(0)
+
+	store, err := db.Open(*dbPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+
+	if err := store.Backup(dest, *overwrite); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	absDest, err := filepath.Abs(dest)
+	if err != nil {
+		absDest = dest
+	}
+	fmt.Printf("Backup written to %s\n", absDest)
+	return 0
+}

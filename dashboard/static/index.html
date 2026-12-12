@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ghost Reaper — Fleet Telemetry &amp; Shared Memory</title>
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" id="streamDot" aria-hidden="true">
+        <svg class="brand-logo" viewBox="0 0 16 16" width="32" height="32" shape-rendering="crispEdges" focusable="false" aria-hidden="true">
+          <!-- Stem -->
+          <g fill="var(--chilli-stem, #6ea86d)">
+            <rect x="13" y="1" width="2" height="1" />
+            <rect x="12" y="2" width="1" height="2" />
+          </g>
+          <!-- Calyx -->
+          <g fill="var(--chilli-calyx, #3d7545)">
+            <rect x="10" y="3" width="2" height="1" />
+            <rect x="13" y="3" width="1" height="1" />
+            <rect x="9" y="4" width="2" height="1" />
+            <rect x="12" y="4" width="2" height="1" />
+          </g>
+          <!-- Main chilli body -->
+          <g fill="var(--chilli-body, #ff4700)">
+            <rect x="11" y="4" width="1" height="1" />
+            <rect x="9" y="5" width="5" height="1" />
+            <rect x="8" y="6" width="7" height="2" />
+            <rect x="7" y="8" width="7" height="1" />
+            <rect x="6" y="9" width="8" height="1" />
+            <rect x="5" y="10" width="8" height="1" />
+            <rect x="4" y="11" width="8" height="1" />
+            <rect x="2" y="12" width="9" height="1" />
+            <rect x="1" y="13" width="8" height="1" />
+            <rect x="2" y="14" width="4" height="1" />
+          </g>
+          <!-- Underside shade -->
+          <g fill="var(--chilli-shade, #c43600)">
+            <rect x="14" y="6" width="1" height="2" />
+            <rect x="13" y="8" width="1" height="2" />
+            <rect x="12" y="10" width="1" height="1" />
+            <rect x="10" y="11" width="2" height="1" />
+            <rect x="8" y="12" width="3" height="1" />
+            <rect x="6" y="13" width="3" height="1" />
+            <rect x="4" y="14" width="2" height="1" />
+          </g>
+          <!-- Upper-curve highlight -->
+          <g fill="var(--chilli-highlight, #ff6226)">
+            <rect x="10" y="5" width="1" height="1" />
+            <rect x="9" y="6" width="1" height="2" />
+            <rect x="8" y="8" width="1" height="1" />
+          </g>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>GHOST REAPER</h1>
+        <p class="subtitle">EVE Frontier Multi-Character Telemetry &amp; Shared SQLite Memory</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="poll-meta">
+        <span id="serverPid" class="badge badge-muted tech" title="Ghost Reaper server process ID">PID --</span>
+        <span id="streamStatus" class="badge badge-muted" role="status" aria-live="polite">CONNECTING</span>
+        <span id="lastPoll" class="tech muted">LAST POLL: --</span>
+      </div>
+      <button id="pollNowBtn" class="btn btn-primary" type="button">POLL NOW</button>
+    </div>
+  </header>
+
+  <div class="workspace-shell">
+    <nav class="sidebar" aria-label="Workspace navigation">
+      <div class="sidebar-label">MODULES</div>
+      <div class="nav-list" role="tablist" aria-orientation="vertical">
+        <button class="nav-item active" data-tab="characters" role="tab" aria-selected="true" aria-controls="tab-characters" id="nav-characters" type="button">
+          <span class="nav-name">LIVE CHARACTERS</span>
+          <span class="nav-count tech" id="navCountCharacters">0/0</span>
+        </button>
+        <button class="nav-item" data-tab="objectives" role="tab" aria-selected="false" aria-controls="tab-objectives" id="nav-objectives" type="button">
+          <span class="nav-name">OBJECTIVES</span>
+          <span class="nav-count tech" id="navCountObjectives">0/0</span>
+        </button>
+        <button class="nav-item" data-tab="memory" role="tab" aria-selected="false" aria-controls="tab-memory" id="nav-memory" type="button">
+          <span class="nav-name">SHARED MEMORY</span>
+          <span class="nav-count tech" id="navCountMemories">0</span>
+        </button>
+        <button class="nav-item" data-tab="intel" role="tab" aria-selected="false" aria-controls="tab-intel" id="nav-intel" type="button">
+          <span class="nav-name">GALACTIC INTEL</span>
+          <span class="nav-count tech" id="navCountIntel">0</span>
+        </button>
+        <button class="nav-item" data-tab="statistics" role="tab" aria-selected="false" aria-controls="tab-statistics" id="nav-statistics" type="button">
+          <span class="nav-name">STATISTICS</span>
+          <span class="nav-count tech" id="navCountStatistics">0</span>
+        </button>
+        <button class="nav-item" data-tab="events" role="tab" aria-selected="false" aria-controls="tab-events" id="nav-events" type="button">
+          <span class="nav-name">EVENT FEED</span>
+          <span class="nav-count tech" id="navCountEvents">0</span>
+        </button>
+        <button class="nav-item" data-tab="agents" role="tab" aria-selected="false" aria-controls="tab-agents" id="nav-agents" type="button">
+          <span class="nav-name">AGENT RUNNER</span>
+          <span class="nav-count tech" id="navCountAgents">0</span>
+        </button>
+        <button class="nav-item" data-tab="mcps" role="tab" aria-selected="false" aria-controls="tab-mcps" id="nav-mcps" type="button">
+          <span class="nav-name">MCPS</span>
+          <span class="nav-count tech" id="navCountMcps">0/0</span>
+        </button>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-label">STORAGE</div>
+        <div class="sidebar-meta tech" id="sidebarDbPath">data/memory.db</div>
+      </div>
+    </nav>
+
+    <main class="workspace-main">
+      <div id="collectorErrorBanner" class="banner banner-error hidden" role="alert"></div>
+      <div id="toastStatus" class="toast hidden" role="status" aria-live="polite"></div>
+
+      <section class="kpi-strip" aria-label="Fleet summary metrics">
+        <div class="kpi-cell">
+          <span class="kpi-label">CONNECTED PILOTS</span>
+          <span class="kpi-value tech" id="kpiCharacters">0 / 0</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">KNOWN SYSTEMS</span>
+          <span class="kpi-value tech" id="kpiSystems">0</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">KNOWN STRUCTURES</span>
+          <span class="kpi-value tech" id="kpiStructures">0</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">SHARED MEMORIES</span>
+          <span class="kpi-value tech" id="kpiMemories">0</span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">RECORDED EVENTS</span>
+          <span class="kpi-value tech" id="kpiEvents">0</span>
+        </div>
+      </section>
+
+      <!-- MODULE: Live Characters -->
+      <section id="tab-characters" class="module-section active" role="tabpanel" aria-labelledby="nav-characters">
+        <div class="section-header">
+          <h2>LIVE CHARACTERS</h2>
+          <span class="muted small">ARMY OF ONE telemetry &amp; pairing (local CLI · full scopes incl. wallet)</span>
+        </div>
+        <div id="charactersGrid" class="characters-grid"></div>
+        <div id="charactersEmpty" class="empty-state hidden">
+          No characters observed yet. Launch an EVE Frontier client with <strong>Allow external programs</strong> enabled, or activate <strong>POLL NOW</strong>.
+        </div>
+      </section>
+
+      <!-- MODULE: Objectives -->
+      <section id="tab-objectives" class="module-section" role="tabpanel" aria-labelledby="nav-objectives">
+        <div class="section-header">
+          <h2>OBJECTIVES</h2>
+          <span class="muted small">Scoped fleet-wide and per-character directives stored in SQLite for autonomous agents</span>
+        </div>
+
+        <div class="memory-layout">
+          <div class="surface-block">
+            <div class="block-header">
+              <h3 id="objectiveFormTitle">ADD OBJECTIVE</h3>
+              <button id="objectiveCancelEditBtn" class="btn btn-ghost btn-xs hidden" type="button">CANCEL EDIT</button>
+            </div>
+            <form id="objectiveForm" class="stack-form">
+              <input type="hidden" id="objectiveId" value="" />
+              <div class="field">
+                <label for="objTitle">Title (required, max 160 chars)</label>
+                <input id="objTitle" type="text" required maxlength="160" placeholder="e.g. Harvest Bitumen for Thermal Salves in SYS-001" />
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="objScope">Scope</label>
+                  <select id="objScope">
+                    <option value="fleet" selected>Fleet-wide (all pilots)</option>
+                    <option value="character">Individual Character</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="objPriority">Priority</label>
+                  <select id="objPriority">
+                    <option value="critical">critical</option>
+                    <option value="high">high</option>
+                    <option value="normal" selected>normal</option>
+                    <option value="low">low</option>
+                  </select>
+                </div>
+              </div>
+              <div id="objCharacterField" class="field hidden">
+                <label for="objCharacterInput">Target Character (required for character scope)</label>
+                <input id="objCharacterInput" type="text" maxlength="80" list="objCharacterList" placeholder="Select or type character name..." />
+                <datalist id="objCharacterList"></datalist>
+              </div>
+              <div class="field">
+                <label for="objStatus">Status</label>
+                <select id="objStatus">
+                  <option value="active" selected>active</option>
+                  <option value="in_progress">in_progress</option>
+                  <option value="paused">paused</option>
+                  <option value="completed">completed</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="objDescription">Description / Acceptance Criteria</label>
+                <textarea id="objDescription" rows="4" maxlength="4000" placeholder="Specific instructions, target systems, quantities, or completion criteria..."></textarea>
+              </div>
+              <div class="field">
+                <label for="objNotes">Progress Notes (updated by operator or agents)</label>
+                <textarea id="objNotes" rows="2" maxlength="4000" placeholder="Current status, blockers, or handoff notes..."></textarea>
+              </div>
+              <div id="objectiveFormError" class="form-error hidden" role="alert"></div>
+              <button id="objectiveSubmitBtn" class="btn btn-primary" type="submit">SAVE OBJECTIVE</button>
+            </form>
+          </div>
+
+          <div class="memory-list-col">
+            <div class="obj-filter-bar">
+              <label class="sr-only" for="objSearch">Search objectives</label>
+              <input id="objSearch" type="search" placeholder="Search title, character, description, notes..." />
+              <label class="sr-only" for="objFilterScope">Filter by scope</label>
+              <select id="objFilterScope">
+                <option value="all">All scopes</option>
+                <option value="fleet">Fleet-wide</option>
+                <option value="character">Character-specific</option>
+              </select>
+              <label class="sr-only" for="objFilterStatus">Filter by status</label>
+              <select id="objFilterStatus">
+                <option value="open" selected>Open (active + in progress)</option>
+                <option value="all">All statuses</option>
+                <option value="active">active</option>
+                <option value="in_progress">in_progress</option>
+                <option value="paused">paused</option>
+                <option value="completed">completed</option>
+              </select>
+            </div>
+            <div id="objectivesList" class="memories-list"></div>
+            <div id="objectivesEmpty" class="empty-state hidden">
+              No objectives match the current filter.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODULE: Shared Memory -->
+      <section id="tab-memory" class="module-section" role="tabpanel" aria-labelledby="nav-memory">
+        <div class="section-header">
+          <h2>SHARED LONG-TERM MEMORY</h2>
+          <span id="dbPathLabel" class="tech muted small"></span>
+        </div>
+        <div class="memory-layout">
+          <div class="surface-block memory-form-panel">
+            <div class="block-header">
+              <h3 id="memoryFormTitle">ADD SHARED MEMORY</h3>
+              <button id="memoryCancelEditBtn" class="btn btn-ghost btn-xs hidden" type="button">CANCEL EDIT</button>
+            </div>
+            <form id="memoryForm" class="stack-form">
+              <input type="hidden" id="memId" value="" />
+              <div class="field">
+                <label for="memTitle">Title (required, max 160 chars)</label>
+                <input id="memTitle" type="text" required maxlength="160" placeholder="e.g. SYS-001 Refuge &amp; Network Node" />
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="memCategory">Category</label>
+                  <select id="memCategory">
+                    <option value="intel">intel</option>
+                    <option value="threat">threat</option>
+                    <option value="infrastructure">infrastructure</option>
+                    <option value="goal">goal</option>
+                    <option value="fact">fact</option>
+                    <option value="incident">incident</option>
+                    <option value="note" selected>note</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="memConfidence">Confidence</label>
+                  <select id="memConfidence">
+                    <option value="operator" selected>operator</option>
+                    <option value="observed">observed</option>
+                    <option value="inferred">inferred</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="memKey">Unique Key (optional upsert)</label>
+                  <input id="memKey" type="text" maxlength="100" placeholder="e.g. infra:30000001" />
+                </div>
+                <div class="field">
+                  <label for="memCharacter">Character / Scope</label>
+                  <input id="memCharacter" type="text" maxlength="80" value="shared" placeholder="shared or Pilot01" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="memSystemName">System Name</label>
+                  <input id="memSystemName" type="text" maxlength="80" placeholder="e.g. SYS-001" />
+                </div>
+                <div class="field">
+                  <label for="memSystemId">System ID</label>
+                  <input id="memSystemId" type="text" maxlength="40" placeholder="e.g. 30000001" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="memTags">Tags (comma-separated)</label>
+                <input id="memTags" type="text" maxlength="200" placeholder="refuge, fuel, mining" />
+              </div>
+              <div class="field">
+                <label for="memContent">Content (required)</label>
+                <textarea id="memContent" rows="5" required placeholder="Details shared across all agents and characters..."></textarea>
+              </div>
+              <div id="memoryFormError" class="form-error hidden" role="alert"></div>
+              <button id="memorySubmitBtn" class="btn btn-primary" type="submit">SAVE MEMORY</button>
+            </form>
+          </div>
+
+          <div class="memory-list-col">
+            <div class="filter-bar">
+              <label class="sr-only" for="memSearch">Search shared memories</label>
+              <input id="memSearch" type="search" placeholder="Search title, content, key, system, tags..." />
+              <label class="sr-only" for="memFilterCategory">Filter by category</label>
+              <select id="memFilterCategory">
+                <option value="all">All categories</option>
+                <option value="intel">intel</option>
+                <option value="threat">threat</option>
+                <option value="infrastructure">infrastructure</option>
+                <option value="goal">goal</option>
+                <option value="fact">fact</option>
+                <option value="incident">incident</option>
+                <option value="note">note</option>
+              </select>
+            </div>
+            <div id="memoriesList" class="memories-list"></div>
+            <div id="memoriesEmpty" class="empty-state hidden">
+              No shared memory entries match the current filter.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODULE: Galactic Intel -->
+      <section id="tab-intel" class="module-section" role="tabpanel" aria-labelledby="nav-intel">
+        <div class="section-header">
+          <h2>GALACTIC INTEL</h2>
+          <span class="muted small">Auto-indexed from all connected pilots</span>
+        </div>
+        <div class="intel-stack">
+          <div class="surface-block">
+            <div class="block-header">
+              <h3>DISCOVERED SOLAR SYSTEMS</h3>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>System</th>
+                    <th>ID</th>
+                    <th>Resources</th>
+                    <th>Infestation</th>
+                    <th>Crude</th>
+                    <th>Composition</th>
+                    <th>Discovered By</th>
+                    <th>Last Seen (UTC)</th>
+                  </tr>
+                </thead>
+                <tbody id="systemsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="surface-block">
+            <div class="block-header">
+              <h3>KNOWN STRUCTURES</h3>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Type</th>
+                    <th>System</th>
+                    <th>Owner</th>
+                    <th>Status</th>
+                    <th>Last Seen (UTC)</th>
+                  </tr>
+                </thead>
+                <tbody id="structuresBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODULE: Statistics -->
+      <section id="tab-statistics" class="module-section" role="tabpanel" aria-labelledby="nav-statistics">
+        <div class="section-header">
+          <h2>PILOT STATISTICS</h2>
+          <span class="muted small">Per-character lifetime metrics: combat, mining, industry, exploration &amp; playtime</span>
+        </div>
+        <div id="statsFleetSummary" class="stats-fleet-strip"></div>
+        <div id="statsTokensPanel" class="surface-block hidden"></div>
+        <div id="statsCharactersContainer" class="stats-characters-list"></div>
+        <div id="statsEmpty" class="empty-state hidden">
+          No character statistics recorded yet. Connect an EVE Frontier client or run <strong>POLL NOW</strong> to begin tracking.
+        </div>
+      </section>
+
+      <!-- MODULE: Event Feed -->
+      <section id="tab-events" class="module-section" role="tabpanel" aria-labelledby="nav-events">
+        <div class="section-header">
+          <h2>FLEET EVENT FEED</h2>
+          <span class="muted small">UTC ISO-8601 audit trail of state transitions &amp; alerts</span>
+        </div>
+        <div class="surface-block">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Timestamp (UTC)</th>
+                  <th>Severity</th>
+                  <th>Event</th>
+                  <th>Character</th>
+                  <th>Summary</th>
+                </tr>
+              </thead>
+              <tbody id="eventsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODULE: Agent Runner -->
+      <section id="tab-agents" class="module-section" role="tabpanel" aria-labelledby="nav-agents">
+        <div class="section-header">
+          <h2>CLI AGENT RUNNER (NDJSON STREAM)</h2>
+          <div class="badge-row">
+            <span class="muted small">Unattended headless execution &amp; live output streaming</span>
+            <button id="rescanRunnersBtn" class="btn btn-xs" type="button">RE-SCAN CLIS</button>
+          </div>
+        </div>
+
+        <div class="banner banner-warn" role="note">
+          <strong>COST NOTICE:</strong> Features on this page invoke external AI CLIs and may incur usage fees from model providers. Consider token costs when selecting models, thinking levels, or enabling the Ralph Loop.
+        </div>
+
+        <div id="runnersStrip" class="runners-strip"></div>
+
+        <div class="agents-layout">
+          <div class="surface-block">
+            <div class="block-header">
+              <h3>LAUNCH AGENT RUN</h3>
+            </div>
+            <form id="agentLaunchForm" class="stack-form">
+              <div class="form-row">
+                <div class="field">
+                  <label for="agentRunnerSelect">CLI Runner</label>
+                  <select id="agentRunnerSelect"></select>
+                </div>
+                <div class="field">
+                  <label for="agentCharacterSelect">Target Character (optional)</label>
+                  <select id="agentCharacterSelect">
+                    <option value="">(None / Fleet-wide)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="agentModelRow" class="form-row">
+                <div class="field">
+                  <label for="agentModelSelect">Model</label>
+                  <select id="agentModelSelect">
+                    <option value="">(CLI default)</option>
+                  </select>
+                  <div id="agentModelNote" class="muted small tech hidden"></div>
+                </div>
+                <div id="agentThinkingField" class="field">
+                  <label for="agentThinkingSelect">Thinking Level</label>
+                  <select id="agentThinkingSelect">
+                    <option value="">(CLI default)</option>
+                  </select>
+                  <div id="agentThinkingNote" class="muted small tech hidden"></div>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="agentPresetSelect">Prompt Preset</label>
+                <div class="preset-row">
+                  <select id="agentPresetSelect">
+                    <option value="">(Custom prompt)</option>
+                  </select>
+                  <button id="agentDeletePresetBtn" class="btn btn-danger btn-xs" type="button" disabled>DELETE</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="agentPresetName">Save / Update Preset Name</label>
+                <div class="preset-row">
+                  <input id="agentPresetName" type="text" maxlength="120" placeholder="Preset name to save current prompt..." />
+                  <button id="agentSavePresetBtn" class="btn btn-xs" type="button">SAVE PRESET</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="agentPromptInput">Prompt (supports <code>{{character}}</code>)</label>
+                <textarea id="agentPromptInput" rows="6" required placeholder="Enter unattended instructions for the selected CLI agent..."></textarea>
+              </div>
+
+              <div class="field">
+                <label for="agentWorkDirInput">Working Directory</label>
+                <input id="agentWorkDirInput" type="text" placeholder="Workspace root directory..." />
+              </div>
+
+              <div class="perm-box">
+                <label class="checkbox-row" for="agentSkipPermCheckbox">
+                  <input id="agentSkipPermCheckbox" type="checkbox" />
+                  <span>Auto-approve / skip interactive permissions</span>
+                </label>
+                <div id="agentPermNote" class="muted small tech"></div>
+              </div>
+
+              <div class="perm-box">
+                <label class="checkbox-row" for="agentRalphLoopCheckbox">
+                  <input id="agentRalphLoopCheckbox" type="checkbox" />
+                  <span>Ralph Loop (auto-restart with same prompt when agent stops)</span>
+                </label>
+                <div class="muted small tech">Off by default. Terminates if the agent stops 3 times within 5 minutes or is stopped manually.</div>
+              </div>
+
+              <div class="perm-box agent-mcp-box">
+                <div class="agent-mcp-head">
+                  <span class="small"><strong>Attached MCP Servers</strong></span>
+                  <button id="agentManageMcpsBtn" class="btn btn-ghost btn-xs" type="button">MANAGE MCPS</button>
+                </div>
+                <div id="agentMcpSummaryChips" class="chip-list"></div>
+                <div id="agentMcpNote" class="muted small tech"></div>
+              </div>
+
+              <div id="agentFormError" class="form-error hidden" role="alert"></div>
+              <div id="agentCharacterBusyWarn" class="banner banner-warn hidden" role="status"></div>
+              <button id="agentLaunchBtn" class="btn btn-primary" type="submit">LAUNCH AGENT</button>
+            </form>
+          </div>
+
+          <div class="agents-stream-col">
+            <div class="surface-block">
+              <div class="block-header">
+                <h3>ACTIVE &amp; RECENT RUNS</h3>
+                <span id="agentRunsCountLabel" class="muted small tech">0 runs</span>
+              </div>
+              <div id="agentRunsList" class="runs-list"></div>
+              <div id="agentRunsEmpty" class="empty-state">
+                No agent runs launched in this session yet. Select an available CLI and prompt on the left to start.
+              </div>
+            </div>
+
+            <div class="surface-block stream-panel">
+              <div class="block-header">
+                <div class="stream-title-wrap">
+                  <h3 id="agentStreamTitle">LIVE STREAM OUTPUT</h3>
+                  <div id="agentStreamMeta" class="muted small tech">Select a run to inspect live NDJSON output</div>
+                </div>
+                <div class="badge-row">
+                  <label class="checkbox-inline small" for="agentRawToggle">
+                    <input id="agentRawToggle" type="checkbox" />
+                    <span>RAW JSON</span>
+                  </label>
+                  <label class="checkbox-inline small" for="agentAutoScrollToggle">
+                    <input id="agentAutoScrollToggle" type="checkbox" checked />
+                    <span>AUTO-SCROLL</span>
+                  </label>
+                  <a id="agentOpenLogLink" class="btn btn-xs hidden" href="#" target="_blank" rel="noopener">OPEN LOG</a>
+                  <button id="agentStopRunBtn" class="btn btn-danger btn-xs" type="button" disabled>STOP RUN</button>
+                </div>
+              </div>
+              <div id="agentStreamOutput" class="stream-output tech" aria-live="polite"></div>
+
+              <div id="agentReplyPanel" class="reply-panel hidden">
+                <div id="agentDecisionBanner" class="decision-banner hidden">
+                  <div class="decision-head">
+                    <span class="badge badge-warn">DECISION REQUIRED</span>
+                    <span id="agentDecisionSource" class="badge badge-muted"></span>
+                  </div>
+                  <div id="agentDecisionQuestion" class="decision-question"></div>
+                  <div id="agentDecisionOptions" class="decision-options"></div>
+                </div>
+
+                <form id="agentReplyForm" class="reply-form">
+                  <div class="reply-input-row">
+                    <input id="agentReplyInput" type="text" placeholder="Type a reply or follow-up instruction..." />
+                    <button id="agentReplySendBtn" class="btn btn-primary" type="submit">SEND REPLY</button>
+                  </div>
+                  <div class="reply-meta-row">
+                    <label class="checkbox-inline small" for="agentReplySkipPerm">
+                      <input id="agentReplySkipPerm" type="checkbox" />
+                      <span>Auto-approve permissions</span>
+                    </label>
+                    <span id="agentReplyHint" class="muted small tech"></span>
+                  </div>
+                  <div id="agentReplyError" class="form-error hidden" role="alert"></div>
+                </form>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODULE: MCP Servers -->
+      <section id="tab-mcps" class="module-section" role="tabpanel" aria-labelledby="nav-mcps">
+        <div class="section-header">
+          <h2>MCP SERVERS</h2>
+          <span class="muted small">Configured servers are automatically injected into runs launched from Agent Runner</span>
+        </div>
+
+        <div class="memory-layout">
+          <div class="surface-block">
+            <div class="block-header">
+              <h3 id="mcpFormTitle">ADD MCP SERVER</h3>
+              <button id="mcpCancelEditBtn" class="btn btn-ghost btn-xs hidden" type="button">CANCEL EDIT</button>
+            </div>
+            <form id="mcpForm" class="stack-form">
+              <input type="hidden" id="mcpId" value="" />
+              <div class="form-row">
+                <div class="field">
+                  <label for="mcpName">Server Name (required)</label>
+                  <input id="mcpName" type="text" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}" placeholder="e.g. my-intel-mcp" />
+                </div>
+                <div class="field">
+                  <label for="mcpTransport">Transport</label>
+                  <select id="mcpTransport">
+                    <option value="stdio" selected>Local Stdio Command</option>
+                    <option value="http">Streamable HTTP</option>
+                    <option value="sse">SSE (Server-Sent Events)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="mcpStdioFields" class="stack-form">
+                <div class="field">
+                  <label for="mcpCommand">Command (required for stdio)</label>
+                  <input id="mcpCommand" type="text" placeholder="e.g. npx or C:\CCP\EVE Frontier\liminality\bin64\swarm.exe" />
+                </div>
+                <div class="field">
+                  <label for="mcpArgs">Arguments (one per line)</label>
+                  <textarea id="mcpArgs" rows="3" class="tech" placeholder="--program&#10;GhostReaper&#10;mcp"></textarea>
+                </div>
+                <div class="field">
+                  <label for="mcpCwd">Working Directory (optional)</label>
+                  <input id="mcpCwd" type="text" placeholder="Leave blank to inherit run working directory" />
+                </div>
+                <div class="field">
+                  <label for="mcpEnv">Environment Variables (KEY=VALUE, one per line)</label>
+                  <textarea id="mcpEnv" rows="3" class="tech" placeholder="API_KEY=secret"></textarea>
+                  <span class="muted small">Stored secret values display as •••••••• when editing; leave unchanged to keep the existing secret.</span>
+                </div>
+              </div>
+
+              <div id="mcpRemoteFields" class="stack-form hidden">
+                <div class="field">
+                  <label for="mcpUrl">Server URL (required for http/sse)</label>
+                  <input id="mcpUrl" type="url" placeholder="https://mcp.example.com/api/mcp" />
+                </div>
+                <div class="field">
+                  <label for="mcpHeaders">HTTP Headers (Header-Name: value, one per line)</label>
+                  <textarea id="mcpHeaders" rows="3" class="tech" placeholder="Authorization: Bearer ..."></textarea>
+                  <span class="muted small">Stored header values display as •••••••• when editing; leave unchanged to keep the existing secret.</span>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="mcpDescription">Description (optional)</label>
+                <input id="mcpDescription" type="text" maxlength="500" placeholder="Short note on tools provided by this server..." />
+              </div>
+
+              <div class="perm-box">
+                <label class="checkbox-row" for="mcpEnabled">
+                  <input id="mcpEnabled" type="checkbox" checked />
+                  <span>Enabled (automatically available to Agent Runner runs)</span>
+                </label>
+              </div>
+
+              <div id="mcpFormError" class="form-error hidden" role="alert"></div>
+              <button id="mcpSubmitBtn" class="btn btn-primary" type="submit">SAVE MCP SERVER</button>
+            </form>
+
+            <details class="mcp-import-box">
+              <summary class="small tech">IMPORT STANDARD mcpServers JSON</summary>
+              <div class="stack-form" style="margin-top: 0.65rem;">
+                <div class="field">
+                  <label for="mcpImportJson">Paste <code>{"mcpServers": {...}}</code> or a server map</label>
+                  <textarea id="mcpImportJson" rows="5" class="tech" placeholder='{"mcpServers":{"my-server":{"command":"npx","args":["-y","..."]}}}'></textarea>
+                </div>
+                <div id="mcpImportError" class="form-error hidden" role="alert"></div>
+                <button id="mcpImportBtn" class="btn btn-xs" type="button">IMPORT JSON</button>
+              </div>
+            </details>
+          </div>
+
+          <div class="memory-list-col">
+            <div class="filter-bar">
+              <label class="sr-only" for="mcpSearch">Search MCP servers</label>
+              <input id="mcpSearch" type="search" placeholder="Search name, command, URL, description..." />
+              <label class="sr-only" for="mcpFilterStatus">Filter by status</label>
+              <select id="mcpFilterStatus">
+                <option value="all">All servers</option>
+                <option value="enabled">Enabled only</option>
+                <option value="disabled">Disabled only</option>
+              </select>
+            </div>
+            <div id="mcpsList" class="memories-list"></div>
+            <div id="mcpsEmpty" class="empty-state hidden">
+              No MCP servers configured yet. Add a local stdio command or remote HTTP/SSE MCP server on the left.
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Cancel-first native confirmation dialog for destructive memory deletion -->
+  <dialog id="confirmDeleteDialog" class="tactical-dialog" aria-labelledby="confirmDeleteHeading">
+    <div class="dialog-header">
+      <h3 id="confirmDeleteHeading">CONFIRM MEMORY DELETION</h3>
+      <button id="confirmDeleteClose" class="btn btn-ghost btn-xs" type="button" aria-label="Close confirmation dialog">✕</button>
+    </div>
+    <p id="confirmDeleteBody" class="dialog-body"></p>
+    <div class="dialog-actions">
+      <button id="confirmDeleteCancel" class="btn" type="button">CANCEL</button>
+      <button id="confirmDeleteProceed" class="btn btn-danger" type="button">DELETE MEMORY</button>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
