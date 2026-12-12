@@ -1,8 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestValidateLoopbackHost(t *testing.T) {
@@ -67,5 +71,46 @@ func TestBuildRunnerEVEEnv(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gotNoExport, wantNoExport) {
 		t.Fatalf("buildRunnerEVEEnv(exportCLI=false) = %v, want %v", gotNoExport, wantNoExport)
+	}
+}
+
+func TestRunShutdownStepLogsWaitingHeartbeatAndDone(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		logs []string
+	)
+	logf := func(format string, args ...any) {
+		mu.Lock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+		mu.Unlock()
+	}
+
+	runShutdownStep(logf, "telemetry collector to stop", 15*time.Millisecond, func() {
+		time.Sleep(55 * time.Millisecond)
+	})
+
+	mu.Lock()
+	snapshot := append([]string(nil), logs...)
+	mu.Unlock()
+
+	if len(snapshot) < 3 {
+		t.Fatalf("expected Waiting, Still waiting heartbeat(s), and Done logs, got %v", snapshot)
+	}
+	if snapshot[0] != "Waiting for telemetry collector to stop..." {
+		t.Fatalf("unexpected first log: %q", snapshot[0])
+	}
+	hasHeartbeat := false
+	for _, entry := range snapshot[1 : len(snapshot)-1] {
+		if strings.HasPrefix(entry, "Still waiting for telemetry collector to stop (") {
+			hasHeartbeat = true
+			break
+		}
+	}
+	if !hasHeartbeat {
+		t.Fatalf("expected at least one Still waiting heartbeat log, got %v", snapshot)
+	}
+	last := snapshot[len(snapshot)-1]
+	if !strings.HasPrefix(last, "Done: telemetry collector to stop (") {
+		t.Fatalf("unexpected final log: %q", last)
 	}
 }

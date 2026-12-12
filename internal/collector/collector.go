@@ -259,6 +259,8 @@ type Collector struct {
 	mu            sync.Mutex
 	running       bool
 	stopCh        chan struct{}
+	stopCtx       context.Context
+	stopCancel    context.CancelFunc
 	wg            sync.WaitGroup
 	lastPollAt    string
 	lastError     string
@@ -331,6 +333,16 @@ func (c *Collector) Status() map[string]any {
 	return out
 }
 
+func (c *Collector) baseContext() context.Context {
+	c.mu.Lock()
+	ctx := c.stopCtx
+	c.mu.Unlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
 func (c *Collector) Start() {
 	c.mu.Lock()
 	if c.running {
@@ -339,6 +351,7 @@ func (c *Collector) Start() {
 	}
 	c.running = true
 	c.stopCh = make(chan struct{})
+	c.stopCtx, c.stopCancel = context.WithCancel(context.Background())
 	c.wg.Add(1)
 	c.mu.Unlock()
 
@@ -367,16 +380,25 @@ func (c *Collector) Stop() {
 		return
 	}
 	c.running = false
+	cancel := c.stopCancel
+	c.stopCancel = nil
 	close(c.stopCh)
 	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	c.wg.Wait()
 }
 
 func (c *Collector) listClients() ([]map[string]any, error) {
+	base := c.baseContext()
+	if err := base.Err(); err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(c.cliPath); err != nil {
 		return nil, fmt.Errorf("Ghost Protocol / ARMY OF ONE CLI not found at %s", c.cliPath)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(base, 10*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, c.cliPath, "list")
@@ -414,7 +436,11 @@ func (c *Collector) callCommand(character, program, command string) (map[string]
 }
 
 func (c *Collector) callCommandWithArgs(character, program, command string, arguments map[string]any) (map[string]any, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	base := c.baseContext()
+	if err := base.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(base, 15*time.Second)
 	defer cancel()
 
 	args := []string{"--character", character}
@@ -495,6 +521,9 @@ func (c *Collector) PollOnce() map[string]any {
 
 	activeIDs := map[string]bool{}
 	for _, client := range clients {
+		if err := c.baseContext().Err(); err != nil {
+			return map[string]any{"ok": false, "error": err.Error(), "cancelled": true}
+		}
 		if client["character_id"] == nil || client["character_name"] == nil {
 			continue
 		}
@@ -576,6 +605,10 @@ func (c *Collector) PollOnce() map[string]any {
 		}
 	}
 
+	if err := c.baseContext().Err(); err != nil {
+		return map[string]any{"ok": false, "error": err.Error(), "cancelled": true}
+	}
+
 	if disconnected, err := c.db.MarkDisconnectedExcept(activeIDs); err == nil {
 		for _, name := range disconnected {
 			_ = c.db.RecordEvent("client_disconnected", "warn", fmt.Sprintf("%s disconnected from local client list", name), "", name, nil)
@@ -649,6 +682,9 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 	}
 
 	for _, tc := range telemetryCommands {
+		if c.baseContext().Err() != nil {
+			break
+		}
 		res, err := c.callCommand(charName, effectiveProgram, tc.name)
 		if err != nil {
 			errs[tc.key] = err.Error()

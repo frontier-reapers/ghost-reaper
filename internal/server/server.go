@@ -30,8 +30,9 @@ const maxBodyBytes = 262_144 // 256 KiB
 
 // Broker fans out live SSE events to connected dashboard tabs.
 type Broker struct {
-	mu   sync.Mutex
-	subs map[chan map[string]any]struct{}
+	mu     sync.Mutex
+	subs   map[chan map[string]any]struct{}
+	closed bool
 }
 
 func NewBroker() *Broker {
@@ -41,6 +42,11 @@ func NewBroker() *Broker {
 func (b *Broker) Subscribe() chan map[string]any {
 	ch := make(chan map[string]any, 32)
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		close(ch)
+		return ch
+	}
 	b.subs[ch] = struct{}{}
 	b.mu.Unlock()
 	return ch
@@ -48,14 +54,34 @@ func (b *Broker) Subscribe() chan map[string]any {
 
 func (b *Broker) Unsubscribe(ch chan map[string]any) {
 	b.mu.Lock()
-	delete(b.subs, ch)
+	if _, ok := b.subs[ch]; ok {
+		delete(b.subs, ch)
+		close(ch)
+	}
 	b.mu.Unlock()
-	close(ch)
+}
+
+// Close terminates all active SSE subscriber channels so streaming HTTP handlers exit promptly on shutdown.
+func (b *Broker) Close() {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.closed = true
+	for ch := range b.subs {
+		delete(b.subs, ch)
+		close(ch)
+	}
+	b.mu.Unlock()
 }
 
 func (b *Broker) Publish(evt map[string]any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
 	for ch := range b.subs {
 		select {
 		case ch <- evt:

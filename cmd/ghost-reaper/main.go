@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -268,31 +269,68 @@ func runServe(args []string) int {
 		_ = tray.OpenBrowser(url)
 	}
 
+	var shutdownOnce sync.Once
 	shutdown := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(ctx)
-		upd.Stop()
-		runnerMgr.StopAll()
-		if col != nil {
-			col.Stop()
-		}
-		_ = store.Close()
+		shutdownOnce.Do(func() {
+			totalStart := time.Now()
+			log.Printf("Shutting down Ghost Reaper...")
+
+			runShutdownStep(log.Printf, "active agent runs to stop", 2*time.Second, func() {
+				runnerMgr.StopAll()
+			})
+
+			runShutdownStep(log.Printf, "HTTP server and SSE streams to close", 2*time.Second, func() {
+				broker.Close()
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := httpSrv.Shutdown(ctx); err != nil {
+					log.Printf("HTTP server graceful shutdown incomplete (%v); forcing close...", err)
+					_ = httpSrv.Close()
+				}
+			})
+
+			runShutdownStep(log.Printf, "release update checker to stop", 2*time.Second, func() {
+				upd.Stop()
+			})
+
+			if col != nil {
+				runShutdownStep(log.Printf, "telemetry collector to stop", 2*time.Second, func() {
+					col.Stop()
+				})
+			}
+
+			runShutdownStep(log.Printf, "SQLite database to close", 2*time.Second, func() {
+				if err := store.Close(); err != nil {
+					log.Printf("SQLite close warning: %v", err)
+				}
+			})
+
+			log.Printf("Ghost Reaper shutdown complete (%s).", time.Since(totalStart).Round(time.Millisecond))
+		})
 	}
 
-	sigCh := make(chan os.Signal, 1)
+	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
 	if *noTray {
-		<-sigCh
-		log.Printf("Shutting down Ghost Reaper...")
+		sig := <-sigCh
+		log.Printf("Received signal (%v); starting graceful shutdown (press Ctrl+C again to force exit)...", sig)
+		go func() {
+			sig2 := <-sigCh
+			log.Printf("Received second signal (%v); forcing immediate exit.", sig2)
+			os.Exit(130)
+		}()
 		shutdown()
 		return 0
 	}
 
 	go func() {
-		<-sigCh
+		sig := <-sigCh
+		log.Printf("Received signal (%v); requesting tray shutdown (press Ctrl+C again to force exit)...", sig)
 		tray.Quit()
+		sig2 := <-sigCh
+		log.Printf("Received second signal (%v); forcing immediate exit.", sig2)
+		os.Exit(130)
 	}()
 
 	tray.Run(tray.Callbacks{
@@ -311,6 +349,41 @@ func runServe(args []string) int {
 		OnQuit: shutdown,
 	})
 	return 0
+}
+
+func runShutdownStep(logf func(string, ...any), label string, heartbeat time.Duration, fn func()) {
+	start := time.Now()
+	logf("Waiting for %s...", label)
+
+	var (
+		stopCh chan struct{}
+		doneCh chan struct{}
+	)
+	if heartbeat > 0 {
+		stopCh = make(chan struct{})
+		doneCh = make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			ticker := time.NewTicker(heartbeat)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopCh:
+					return
+				case <-ticker.C:
+					logf("Still waiting for %s (%s)...", label, time.Since(start).Round(time.Millisecond))
+				}
+			}
+		}()
+	}
+
+	fn()
+
+	if stopCh != nil {
+		close(stopCh)
+		<-doneCh
+	}
+	logf("Done: %s (%s)", label, time.Since(start).Round(time.Millisecond))
 }
 
 func runRemember(args []string) int {

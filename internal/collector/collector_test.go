@@ -1,8 +1,11 @@
 package collector
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestResolveCLIEnvAndPrecedence(t *testing.T) {
@@ -184,4 +187,31 @@ func TestResolveCLIInfoAndServerInference(t *testing.T) {
 
 func osErrNotExist() error {
 	return filepath.ErrBadPattern
+}
+
+func TestCollectorStopCancelsBaseContextAndCommands(t *testing.T) {
+	c := New(nil, `C:\nonexistent\ghostprotocol.exe`, "ghost-reaper", time.Second, nil)
+
+	// Simulate Start() context lifecycle without spawning background polling loop.
+	c.mu.Lock()
+	c.running = true
+	c.stopCh = make(chan struct{})
+	c.stopCtx, c.stopCancel = context.WithCancel(context.Background())
+	c.mu.Unlock()
+
+	if err := c.baseContext().Err(); err != nil {
+		t.Fatalf("expected active baseContext before Stop, got %v", err)
+	}
+
+	c.Stop()
+
+	if err := c.baseContext().Err(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled after Stop, got %v", err)
+	}
+	if _, err := c.listClients(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected listClients to abort with context.Canceled, got %v", err)
+	}
+	if _, err := c.callCommandWithArgs("Pilot", "ghost-reaper", "get_ship_state", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected callCommandWithArgs to abort with context.Canceled, got %v", err)
+	}
 }

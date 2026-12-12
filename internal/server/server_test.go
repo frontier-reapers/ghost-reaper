@@ -1090,3 +1090,29 @@ func TestCharacterActivityAPIAndAssets(t *testing.T) {
 		t.Fatalf("expected cleared activity, got %+v", cleared)
 	}
 }
+
+func TestBrokerCloseIdempotentAndWakesSubscribers(t *testing.T) {
+	b := NewBroker()
+	sub1 := b.Subscribe()
+	sub2 := b.Subscribe()
+
+	b.Close()
+
+	if _, ok := <-sub1; ok {
+		t.Fatal("expected sub1 to be closed after Broker.Close()")
+	}
+	if _, ok := <-sub2; ok {
+		t.Fatal("expected sub2 to be closed after Broker.Close()")
+	}
+
+	// Idempotent Close, post-Close Unsubscribe, and Publish must not panic.
+	b.Close()
+	b.Unsubscribe(sub1)
+	b.Publish(map[string]any{"type": "noop"})
+
+	// Subscribe after Close returns an already-closed channel.
+	subAfter := b.Subscribe()
+	if _, ok := <-subAfter; ok {
+		t.Fatal("expected Subscribe after Close to return a closed channel")
+	}
+}
