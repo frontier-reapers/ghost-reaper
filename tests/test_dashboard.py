@@ -69,25 +69,25 @@ class TestMemoryDB(unittest.TestCase):
     def test_memory_crud_and_key_upsert(self) -> None:
         created = self.db.create_memory(
             title="Home Base",
-            content="3 Refuges in SYS-002",
+            content="3 Assemblies in SYS-002",
             category="infrastructure",
             key="infra:SYS-002",
             solar_system_id="30000002",
             solar_system_name="SYS-002",
             character_name="shared",
-            tags=["refuge", "network-node"],
+            tags=["assembly", "network-node"],
             confidence="observed",
         )
         self.assertEqual(created["category"], "infrastructure")
-        self.assertEqual(created["tags"], ["refuge", "network-node"])
+        self.assertEqual(created["tags"], ["assembly", "network-node"])
 
         # Upsert via same key updates in place
         upserted = self.db.create_memory(
             title="Home Base Updated",
-            content="3 Refuges + 1 Network Node",
+            content="3 Assemblies + 1 Network Node",
             category="infrastructure",
             key="infra:SYS-002",
-            tags=["refuge"],
+            tags=["assembly"],
             confidence="operator",
         )
         self.assertEqual(upserted["id"], created["id"])
@@ -122,7 +122,7 @@ class TestMemoryDB(unittest.TestCase):
             priority="high",
         )
         other_obj = self.db.create_objective(
-            title="Hold Refuge",
+            title="Hold Base Assembly",
             scope="character",
             character_name="Pilot02",
             priority="critical",
@@ -272,8 +272,8 @@ class TestMemoryDB(unittest.TestCase):
             [
                 {
                     "structure_id": "9223372036854418277",
-                    "name": "Home Refuge",
-                    "type_name": "Refuge",
+                    "name": "Base Assembly",
+                    "type_name": "Assembly",
                     "orbital_id": "orb-2",
                     "orbital_name": "Safe Dock",
                 }

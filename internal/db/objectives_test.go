@@ -49,7 +49,7 @@ func TestScopedObjectivesCRUDAndOrdering(t *testing.T) {
 
 	// Create character-specific objective for another pilot (must be excluded for Pilot01)
 	otherChar, err := store.CreateObjective(ObjectiveInput{
-		Title:         "Guard Refuge",
+		Title:         "Guard Base Assembly",
 		Scope:         "character",
 		CharacterName: "Pilot02",
 		Priority:      "critical",

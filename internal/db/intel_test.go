@@ -284,8 +284,8 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 	if err := store.UpsertStructures([]map[string]any{
 		{
 			"structure_id": "9223372036854418277",
-			"name":         "Home Refuge",
-			"type_name":    "Refuge",
+			"name":         "Base Assembly",
+			"type_name":    "Assembly",
 			"orbital_id":   "orb-2",
 			"orbital_name": "Access Dock Alpha",
 		},

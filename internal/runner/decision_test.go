@@ -56,7 +56,7 @@ func TestDetectPendingDecisionStructuredBlock(t *testing.T) {
 
 func TestDetectPendingDecisionHeuristicAndNil(t *testing.T) {
 	evs := []StreamEvent{
-		{Kind: "text", Delta: true, Text: "I found a Refuge nearby. "},
+		{Kind: "text", Delta: true, Text: "I found a Base Assembly nearby. "},
 		{Kind: "text", Delta: true, Text: "Should I dock and power down?"},
 	}
 	dec := DetectPendingDecision(evs)

@@ -811,7 +811,7 @@ func TestGalacticIntelAPI(t *testing.T) {
 		{"/api/intel/resources", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","resource_name":"Debris","resource_category":"salvage","seen_by":"Pilot02"}`},
 		{"/api/intel/npcs", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","npc_type":"Ostler","attacked_player":true,"seen_by":"Pilot01"}`},
 		{"/api/intel/rifts", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","rift_id":"rift-1","rift_name":"Unstable Rift","destination_system_name":"J51|221","seen_by":"Pilot01"}`},
-		{"/api/intel/structures", `{"structure_id":"9223372036854418277","name":"Home Refuge","type_name":"Refuge","solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","is_owned":true}`},
+		{"/api/intel/structures", `{"structure_id":"9223372036854418277","name":"Base Assembly","type_name":"Assembly","solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","is_owned":true}`},
 	} {
 		req = newLocalRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
 		rec = httptest.NewRecorder()

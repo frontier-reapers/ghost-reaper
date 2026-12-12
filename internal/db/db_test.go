@@ -72,10 +72,10 @@ func TestMemoryCRUDAndKeyUpsert(t *testing.T) {
 	key := "infra:30000002"
 	created, err := store.CreateMemory(MemoryInput{
 		Title:      "Home Base",
-		Content:    "3 Refuges in SYS-002",
+		Content:    "3 Assemblies in SYS-002",
 		Category:   "infrastructure",
 		Key:        &key,
-		Tags:       []string{"refuge", "network-node"},
+		Tags:       []string{"assembly", "network-node"},
 		Confidence: "observed",
 	})
 	if err != nil {
@@ -84,10 +84,10 @@ func TestMemoryCRUDAndKeyUpsert(t *testing.T) {
 
 	upserted, err := store.CreateMemory(MemoryInput{
 		Title:      "Home Base Updated",
-		Content:    "3 Refuges + 1 Network Node",
+		Content:    "3 Assemblies + 1 Network Node",
 		Category:   "infrastructure",
 		Key:        &key,
-		Tags:       []string{"refuge"},
+		Tags:       []string{"assembly"},
 		Confidence: "operator",
 	})
 	if err != nil {
