@@ -1,8 +1,12 @@
 package db
 
 import (
+	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	_ "modernc.org/sqlite"
 )
 
 func TestCharacterUpsertAndDisconnect(t *testing.T) {
@@ -305,5 +309,130 @@ func TestIsHostileShipCycle8(t *testing.T) {
 	}
 	if chars[0]["hostiles_count"] != 1 {
 		t.Fatalf("expected hostiles_count=1, got %v", chars[0]["hostiles_count"])
+	}
+}
+
+func TestSetCharacterActivityAndPreservation(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "activity.db")
+
+	// Simulate a legacy DB missing activity_* columns to verify migration.
+	rawConn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy sqlite: %v", err)
+	}
+	_, err = rawConn.Exec(`
+		CREATE TABLE characters (
+			character_id TEXT PRIMARY KEY,
+			character_name TEXT NOT NULL,
+			connected INTEGER NOT NULL DEFAULT 0,
+			instance_id TEXT,
+			solar_system_id TEXT,
+			solar_system_name TEXT,
+			ship_item_id TEXT,
+			ship_name TEXT,
+			ship_type TEXT,
+			berthed INTEGER,
+			in_space INTEGER,
+			hull_hp REAL,
+			hull_damage REAL,
+			fuel REAL,
+			fuel_capacity REAL,
+			capacitor REAL,
+			capacitor_capacity REAL,
+			power_output REAL,
+			power_load REAL,
+			cargo_used REAL,
+			cargo_capacity REAL,
+			temp_internal REAL,
+			temp_external REAL,
+			temp_state TEXT,
+			shell_condition TEXT,
+			shell_vitality INTEGER,
+			warp_scrambled INTEGER,
+			hostiles_count INTEGER NOT NULL DEFAULT 0,
+			state_json TEXT NOT NULL DEFAULT '{}',
+			last_seen_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+		INSERT INTO characters (character_id, character_name, connected, last_seen_at, updated_at)
+		VALUES ('2112000148', 'Pilot01', 1, '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z');
+	`)
+	_ = rawConn.Close()
+	if err != nil {
+		t.Fatalf("seed legacy characters table: %v", err)
+	}
+
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open migrated db: %v", err)
+	}
+	defer store.Close()
+
+	// Unknown character returns nil, nil
+	missing, err := store.SetCharacterActivity("NoSuchPilot", "working", "Mining", "agent")
+	if err != nil || missing != nil {
+		t.Fatalf("expected nil, nil for unknown character, got %+v, err=%v", missing, err)
+	}
+
+	// Validation errors
+	if _, err := store.SetCharacterActivity("Pilot01", "working", "   ", "agent"); err == nil {
+		t.Fatalf("expected error for working status with empty text")
+	}
+	if _, err := store.SetCharacterActivity("Pilot01", "working", strings.Repeat("x", 241), "agent"); err == nil {
+		t.Fatalf("expected error for >240 rune text")
+	}
+	if _, err := store.SetCharacterActivity("Pilot01", "bogus", "Mining", "agent"); err == nil {
+		t.Fatalf("expected error for invalid status")
+	}
+	if _, err := store.SetCharacterActivity("Pilot01", "working", "Mining", "unknown_src"); err == nil {
+		t.Fatalf("expected error for invalid source")
+	}
+
+	// Set working by case-insensitive name
+	res, err := store.SetCharacterActivity("pilot01", "working", "Mining for Bitumen to build a Doblidoo", "agent")
+	if err != nil {
+		t.Fatalf("SetCharacterActivity working: %v", err)
+	}
+	if res["character_id"] != "2112000148" || res["activity_status"] != "working" || res["activity_source"] != "agent" {
+		t.Fatalf("unexpected activity result: %+v", res)
+	}
+	if res["activity_updated_at"] == nil {
+		t.Fatalf("expected activity_updated_at to be populated")
+	}
+
+	// Live telemetry UpsertCharacterState must preserve explicit activity_* columns
+	if err := store.UpsertCharacterState(map[string]any{
+		"character_id":   "2112000148",
+		"character_name": "Pilot01",
+		"connected":      true,
+		"system":         map[string]any{"solar_system_id": 30020687, "solar_system_name": "UV3|911"},
+	}); err != nil {
+		t.Fatalf("UpsertCharacterState: %v", err)
+	}
+	chars, err := store.ListCharacters()
+	if err != nil || len(chars) != 1 {
+		t.Fatalf("ListCharacters: %v", err)
+	}
+	if chars[0]["activity_status"] != "working" || chars[0]["activity_text"] != "Mining for Bitumen to build a Doblidoo" {
+		t.Fatalf("expected activity preserved across telemetry upsert, got %+v", chars[0])
+	}
+
+	// Set idle by character_id
+	idleRes, err := store.SetCharacterActivity("2112000148", "idle", "Waiting for fuel resupply", "operator")
+	if err != nil {
+		t.Fatalf("SetCharacterActivity idle: %v", err)
+	}
+	if idleRes["activity_status"] != "idle" || idleRes["activity_text"] != "Waiting for fuel resupply" || idleRes["activity_source"] != "operator" {
+		t.Fatalf("unexpected idle result: %+v", idleRes)
+	}
+
+	// Clear activity
+	clrRes, err := store.SetCharacterActivity("2112000148", "clear", "", "")
+	if err != nil {
+		t.Fatalf("SetCharacterActivity clear: %v", err)
+	}
+	if clrRes["activity_status"] != "" || clrRes["activity_text"] != "" || clrRes["activity_source"] != "" || clrRes["activity_updated_at"] != nil {
+		t.Fatalf("expected cleared activity fields, got %+v", clrRes)
 	}
 }

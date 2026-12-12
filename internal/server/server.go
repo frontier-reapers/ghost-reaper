@@ -286,6 +286,7 @@ func (s *Server) routes() {
 	})
 
 	s.mux.HandleFunc("/api/overview", s.handleOverview)
+	s.mux.HandleFunc("/api/characters/", s.handleCharacterByID)
 	s.mux.HandleFunc("/api/intel/summary", s.handleIntelSummary)
 	s.mux.HandleFunc("/api/intel/", s.handleIntel)
 	s.mux.HandleFunc("/api/poll", s.handlePoll)
@@ -371,6 +372,67 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	ov["memory_confidences"] = sortedKeys(db.ValidConfidence)
 	ov["required_pair_scopes"] = collector.RequiredPairScopes()
 	writeJSON(w, http.StatusOK, ov)
+}
+
+func (s *Server) handleCharacterByID(w http.ResponseWriter, r *http.Request) {
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/characters/"), "/")
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] != "activity" {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	identifier, err := url.PathUnescape(parts[0])
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid character identifier")
+		return
+	}
+
+	var updated map[string]any
+	switch r.Method {
+	case http.MethodDelete:
+		updated, err = s.DB.SetCharacterActivity(identifier, "clear", "", "")
+	case http.MethodPut, http.MethodPost:
+		var body map[string]any
+		body, err = readJSONBody(r)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		status, _ := body["status"].(string)
+		text, _ := body["text"].(string)
+		if strings.TrimSpace(text) == "" {
+			if alt, ok := body["activity"].(string); ok {
+				text = alt
+			}
+		}
+		source, _ := body["source"].(string)
+		if strings.TrimSpace(source) == "" {
+			source = "operator"
+		}
+		updated, err = s.DB.SetCharacterActivity(identifier, status, text, source)
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if updated == nil {
+		writeErr(w, http.StatusNotFound, "character not found")
+		return
+	}
+	if s.Broker != nil {
+		s.Broker.Publish(map[string]any{
+			"type":            "activity_update",
+			"character_id":    updated["character_id"],
+			"character_name":  updated["character_name"],
+			"activity_status": updated["activity_status"],
+			"activity_text":   updated["activity_text"],
+		})
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {

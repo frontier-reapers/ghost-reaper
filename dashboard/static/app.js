@@ -24,6 +24,8 @@ const state = {
   activeTab: "characters",
   pendingDelete: null,
   deleteTriggerEl: null,
+  activityDialogTarget: null,
+  activityDialogTriggerEl: null,
   toastTimer: null,
   dismissedUpdateVersion: null,
   intel: {
@@ -813,8 +815,465 @@ function fmtDurationMins(mins) {
   return `${Math.round(m)}m`;
 }
 
+function fmtRelativeTime(iso) {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (sec < 10) return "just now";
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  return `${Math.floor(hr / 24)}d ago`;
+}
+
+function findCharacterRuns(charName) {
+  const cname = String(charName || "").trim().toLowerCase();
+  if (!cname || !Array.isArray(state.runs)) {
+    return { activeRun: null, decisionRun: null };
+  }
+  let activeRun = null;
+  let decisionRun = null;
+  for (const r of state.runs) {
+    if (!r || !r.character_name) continue;
+    if (String(r.character_name).trim().toLowerCase() !== cname) continue;
+    if (!activeRun && r.status === "running") {
+      activeRun = r;
+    }
+    if (!decisionRun && r.status !== "running" && r.pending_decision && r.pending_decision.question) {
+      decisionRun = r;
+    }
+  }
+  return { activeRun, decisionRun };
+}
+
+function findCharacterObjectives(ch, live) {
+  const cname = String(ch.character_name || "").trim().toLowerCase();
+  const dbObjs = Array.isArray(state.objectives) ? state.objectives : [];
+  let inProgressObj = null;
+  let queuedObj = null;
+
+  for (const o of dbObjs) {
+    if (!o) continue;
+    if (o.status !== "in_progress" && o.status !== "active") continue;
+    const isCharMatch =
+      o.scope === "character" && String(o.character_name || "").trim().toLowerCase() === cname;
+    const isFleetClaimed =
+      o.scope === "fleet" &&
+      o.status === "in_progress" &&
+      cname &&
+      String(o.notes || "").toLowerCase().includes(cname);
+    if (!isCharMatch && !isFleetClaimed) continue;
+
+    if (o.status === "in_progress" && !inProgressObj) {
+      inProgressObj = o;
+    } else if (o.status === "active" && !queuedObj) {
+      queuedObj = o;
+    }
+  }
+
+  if (!queuedObj) {
+    for (const o of dbObjs) {
+      if (o && o.scope === "fleet" && (o.status === "active" || o.status === "in_progress")) {
+        queuedObj = o;
+        break;
+      }
+    }
+  }
+
+  const rawInGame = (live.objectives && live.objectives.objectives) || [];
+  let inGameObj = null;
+  for (const o of rawInGame) {
+    if (o && !o.completed) {
+      inGameObj = o;
+      break;
+    }
+  }
+  return { inProgressObj, queuedObj, inGameObj };
+}
+
+function describeTelemetryAction(
+  ch,
+  live,
+  ship,
+  modules,
+  shipPowered,
+  warpPhase,
+  flightMode,
+  castLabel,
+  isDocked,
+  isDocking,
+  respawnState
+) {
+  const sysName = ch.solar_system_name || "current system";
+  if (respawnState && respawnState !== "none") {
+    return { kind: "respawn", text: `Respawning (${respawnState})` };
+  }
+
+  const activeMods = Array.isArray(modules)
+    ? modules.filter((m) => {
+        if (!m || m.active !== true) return false;
+        const tn = String(m.type_name || "").toLowerCase();
+        return !tn.includes("headlight") && !tn.includes("mass displacement shield");
+      })
+    : [];
+
+  const shipsNearby = (live.ships && live.ships.ships) || [];
+  const hostile = shipsNearby.find(
+    (s) => s && (s.attacking_me || s.targeting_me || s.hostile || s.npc || s.is_npc)
+  );
+
+  for (const m of activeMods) {
+    const tn = String(m.type_name || "").toLowerCase();
+    if (
+      tn.includes("turret") ||
+      tn.includes("railgun") ||
+      tn.includes("needle") ||
+      tn.includes("blaster") ||
+      tn.includes("weapon") ||
+      tn.includes("cannon") ||
+      tn.includes("beam")
+    ) {
+      const targetName = hostile ? hostile.name || hostile.type_name || "hostile" : "";
+      return {
+        kind: "combat",
+        text: targetName ? `Engaging ${targetName}` : `In combat in ${sysName}`,
+      };
+    }
+  }
+
+  for (const m of activeMods) {
+    const tn = String(m.type_name || "").toLowerCase();
+    if (
+      tn.includes("cutting laser") ||
+      tn.includes("mining") ||
+      tn.includes("extractor") ||
+      tn.includes("harvester") ||
+      tn.includes("scoop")
+    ) {
+      if (tn.includes("extractor") || tn.includes("crude")) {
+        return { kind: "mining", text: "Extracting Crude Matter" };
+      }
+      return { kind: "mining", text: "Mining" };
+    }
+  }
+
+  const indModules = (live.industry && live.industry.modules) || [];
+  for (const m of indModules) {
+    if (!m || !m.job) continue;
+    const jState = String(m.job.state || "").toLowerCase();
+    if (["ready", "completed", "stopped", "cancelled", "failed"].includes(jState)) continue;
+    const item =
+      m.job.output_name ||
+      m.job.product_name ||
+      m.job.recipe_name ||
+      m.job.item_name ||
+      m.job.name ||
+      "";
+    const fac = String(m.name || "").toLowerCase();
+    let verb = "Processing";
+    if (fac.includes("printer")) verb = "Printing";
+    else if (fac.includes("processor") || fac.includes("refin")) verb = "Refining";
+    else if (fac.includes("assembler") || fac.includes("builder")) verb = "Building";
+    return {
+      kind: "industry",
+      text: item ? `${verb} ${item}` : `${verb} in ${m.name || "industry module"}`,
+    };
+  }
+
+  if (castLabel || warpPhase) {
+    const castObj = live.cast || {};
+    const targetName =
+      (castObj.target && (castObj.target.name || castObj.target.solar_system_name)) ||
+      castObj.target_name ||
+      "";
+    if (castObj.charging === true) {
+      return { kind: "cast", text: targetName ? `Charging Cast to ${targetName}` : "Charging Cast jump" };
+    }
+    if (castObj.plotted === true) {
+      return { kind: "cast", text: targetName ? `Plotting Cast to ${targetName}` : "Plotting Cast trajectory" };
+    }
+    if (castObj.static && castObj.static.field) {
+      return {
+        kind: "cast",
+        text: castObj.static.inside ? "Executing Slingshot cast" : "Approaching Slingshot field",
+      };
+    }
+    if (warpPhase) {
+      return { kind: "cast", text: `Warping in ${sysName}` };
+    }
+    return { kind: "cast", text: `Casting in ${sysName}` };
+  }
+
+  for (const m of activeMods) {
+    const tn = String(m.type_name || "").toLowerCase();
+    if (tn.includes("analyzer")) {
+      return { kind: "scan", text: "Analyzing asteroid" };
+    }
+    if (tn.includes("scanner")) {
+      return { kind: "scan", text: `Scanning ${sysName}` };
+    }
+    if (tn.includes("repair")) {
+      return { kind: "repair", text: "Repairing hull" };
+    }
+    if (tn.includes("leap")) {
+      return { kind: "transit", text: `Leaping across ${sysName}` };
+    }
+  }
+
+  if (isDocking) {
+    return { kind: "docking", text: `Docking in ${sysName}` };
+  }
+
+  const speed = Number(ship.speed || 0);
+  const fMode = String(flightMode || "").toLowerCase();
+  const isFlightAuto =
+    ch.in_space &&
+    shipPowered &&
+    fMode &&
+    !["stop", "stopped", "manual", "idle", "none"].includes(fMode);
+
+  if ((ch.in_space && speed > 1) || isFlightAuto) {
+    if (fMode === "orbit") {
+      return { kind: "flight", text: `Orbiting in ${sysName} (${fmtNum(speed, 0)} m/s)` };
+    }
+    if (fMode === "approach" || fMode === "follow" || fMode === "fly_to") {
+      return { kind: "flight", text: `Flying to target in ${sysName} (${fmtNum(speed, 0)} m/s)` };
+    }
+    return { kind: "flight", text: `In transit in ${sysName} (${fmtNum(speed, 0)} m/s)` };
+  }
+
+  if (activeMods.length > 0) {
+    return { kind: "module", text: `Operating ${activeMods[0].type_name || "module"}` };
+  }
+
+  return null;
+}
+
+function summarizePromptSnippet(prompt) {
+  const firstLine = String(prompt || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!firstLine) return "";
+  return firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine;
+}
+
+function combineActionAndGoal(actionText, goalText) {
+  const act = String(actionText || "").trim();
+  const goal = String(goalText || "").trim();
+  if (!goal) return act;
+  if (!act) return goal;
+  if (goal.toLowerCase().includes(act.toLowerCase())) return goal;
+  return `${act} — ${goal}`;
+}
+
+function resolveCharacterActivity(ch, ctx) {
+  const {
+    live,
+    ship,
+    modules,
+    shipPowered,
+    warpPhase,
+    flightMode,
+    castLabel,
+    isDocked,
+    isDocking,
+    respawnState,
+    viewName,
+    isNotPaired,
+    mdsActive,
+  } = ctx;
+
+  const sysName = ch.solar_system_name || ch.solar_system_id || "unknown space";
+  const explicitStatus = String(ch.activity_status || "").trim().toLowerCase();
+  const explicitText = String(ch.activity_text || "").trim();
+  const explicitSource = String(ch.activity_source || "").trim().toLowerCase();
+  const relUpdated = fmtRelativeTime(ch.activity_updated_at);
+
+  if (!ch.connected) {
+    return {
+      state: "offline",
+      label: "OFFLINE",
+      text: "Offline",
+      detail: explicitText
+        ? `Last reported: ${explicitText}`
+        : ch.solar_system_name
+          ? `Last seen in ${ch.solar_system_name}`
+          : "",
+      sourceLabel: "",
+      isActive: false,
+    };
+  }
+
+  const { activeRun, decisionRun } = findCharacterRuns(ch.character_name);
+  const { inProgressObj, queuedObj, inGameObj } = findCharacterObjectives(ch, live);
+  const liveAction = describeTelemetryAction(
+    ch,
+    live,
+    ship,
+    modules,
+    shipPowered,
+    warpPhase,
+    flightMode,
+    castLabel,
+    isDocked,
+    isDocking,
+    respawnState
+  );
+
+  if (decisionRun) {
+    const q = String(decisionRun.pending_decision.question || "").trim();
+    const truncatedQ = q.length > 140 ? `${q.slice(0, 137)}...` : q;
+    const runnerLabel = decisionRun.runner_label || decisionRun.runner_id || "Agent";
+    return {
+      state: "waiting",
+      label: "NEEDS INPUT",
+      text: `Waiting for decision: ${truncatedQ}`,
+      detail: explicitText || `Agent Runner (${runnerLabel}) paused for operator input`,
+      sourceLabel: "AGENT RUNNER",
+      isActive: true,
+    };
+  }
+
+  if (explicitStatus === "working" && explicitText) {
+    const srcTag = explicitSource === "operator" ? "OPERATOR" : "REPORTED";
+    const sourceLabel = relUpdated ? `${srcTag} · ${relUpdated}` : srcTag;
+    const detailParts = [];
+    if (liveAction && !explicitText.toLowerCase().includes(liveAction.text.toLowerCase())) {
+      detailParts.push(`Live: ${liveAction.text}`);
+    }
+    if (activeRun) {
+      const rName = activeRun.runner_label || activeRun.runner_id || "Agent";
+      detailParts.push(
+        activeRun.current_activity ? `${rName}: ${activeRun.current_activity}` : `Agent: ${rName}`
+      );
+    }
+    return {
+      state: "working",
+      label: "WORKING",
+      text: explicitText,
+      detail: detailParts.join(" · "),
+      sourceLabel,
+      isActive: true,
+    };
+  }
+
+  if (explicitStatus === "idle" && !activeRun && !liveAction) {
+    const srcTag = explicitSource === "operator" ? "OPERATOR" : "REPORTED";
+    const sourceLabel = relUpdated ? `${srcTag} · ${relUpdated}` : srcTag;
+    return {
+      state: "idle",
+      label: "IDLE",
+      text: explicitText ? `Idle — ${explicitText}` : "Idle",
+      detail: queuedObj ? `Next queued objective: ${queuedObj.title}` : "",
+      sourceLabel,
+      isActive: false,
+    };
+  }
+
+  if (liveAction) {
+    const goalText =
+      (inProgressObj && inProgressObj.title) ||
+      (activeRun && activeRun.current_activity) ||
+      (activeRun && queuedObj && queuedObj.title) ||
+      (inGameObj && (inGameObj.title || inGameObj.name)) ||
+      "";
+    const detailParts = [];
+    if (activeRun) {
+      const rName = activeRun.runner_label || activeRun.runner_id || "Agent";
+      detailParts.push(`Agent: ${rName}`);
+    }
+    if (inProgressObj && inProgressObj.notes) {
+      detailParts.push(inProgressObj.notes);
+    }
+    return {
+      state: "working",
+      label: "WORKING",
+      text: combineActionAndGoal(liveAction.text, goalText),
+      detail: detailParts.join(" · "),
+      sourceLabel: activeRun ? "TELEMETRY + AGENT" : "TELEMETRY",
+      isActive: true,
+    };
+  }
+
+  if (activeRun) {
+    const runnerLabel = activeRun.runner_label || activeRun.runner_id || "Agent";
+    const runText =
+      (activeRun.current_activity && String(activeRun.current_activity).trim()) ||
+      (inProgressObj &&
+        (inProgressObj.notes
+          ? `${inProgressObj.title} — ${inProgressObj.notes}`
+          : inProgressObj.title)) ||
+      (queuedObj && `Working toward: ${queuedObj.title}`) ||
+      (activeRun.prompt_name && String(activeRun.prompt_name).trim()) ||
+      summarizePromptSnippet(activeRun.prompt) ||
+      `Running ${runnerLabel} task`;
+    return {
+      state: "working",
+      label: "WORKING",
+      text: runText,
+      detail: `Agent: ${runnerLabel}${ch.solar_system_name ? ` · ${ch.solar_system_name}` : ""}`,
+      sourceLabel: "AGENT RUNNER",
+      isActive: true,
+    };
+  }
+
+  if (inProgressObj) {
+    return {
+      state: "working",
+      label: "WORKING",
+      text: inProgressObj.notes
+        ? `${inProgressObj.title} — ${inProgressObj.notes}`
+        : inProgressObj.title,
+      detail: `Objective #${inProgressObj.id} · ${sysName}`,
+      sourceLabel: "OBJECTIVE",
+      isActive: true,
+    };
+  }
+
+  let idleText = "Idle";
+  if (viewName === "charsel") {
+    idleText = "Idle — At character select";
+  } else if (isNotPaired) {
+    idleText = "Idle — Not paired with Ghost Reaper";
+  } else if (ch.berthed) {
+    idleText = `Idle — Berthed in ${sysName}`;
+  } else if (isDocked) {
+    idleText = `Idle — Docked in ${sysName}`;
+  } else if (mdsActive) {
+    idleText = `Idle — Shielded (MDS active) in ${sysName}`;
+  } else if (ch.in_space && !shipPowered) {
+    idleText = `Idle — Unpowered in ${sysName}`;
+  } else if (ch.in_space) {
+    idleText = `Idle — Holding position in ${sysName}`;
+  }
+
+  let nextDetail = "";
+  if (queuedObj) {
+    nextDetail = `Next queued objective: ${queuedObj.title}`;
+  } else if (inGameObj && (inGameObj.title || inGameObj.name)) {
+    nextDetail = `In-game objective: ${inGameObj.title || inGameObj.name}`;
+  }
+
+  return {
+    state: "idle",
+    label: "IDLE",
+    text: idleText,
+    detail: nextDetail,
+    sourceLabel: "",
+    isActive: false,
+  };
+}
+
 function isCharacterActive(ch, live, ship, modules, shipPowered, warpPhase, flightMode, castLabel) {
   if (!ch.connected) return false;
+
+  if (String(ch.activity_status || "").trim().toLowerCase() === "working" && String(ch.activity_text || "").trim() !== "") {
+    return true;
+  }
 
   const cname = String(ch.character_name || "").trim().toLowerCase();
   if (
@@ -880,13 +1339,19 @@ function isCharacterActive(ch, live, ship, modules, shipPowered, warpPhase, flig
 function renderCharacters(characters, pairings = []) {
   const grid = document.getElementById("charactersGrid");
   const empty = document.getElementById("charactersEmpty");
+  const summaryEl = document.getElementById("charactersActivitySummary");
   grid.replaceChildren();
 
   if (!characters.length) {
+    if (summaryEl) summaryEl.textContent = "0 WORKING · 0 IDLE";
     empty.classList.remove("hidden");
     return;
   }
   empty.classList.add("hidden");
+
+  let workingCount = 0;
+  let idleCount = 0;
+  let offlineCount = 0;
 
   const sortedCharacters = [...characters].sort((a, b) =>
     compareCharacterIds(a.character_id, b.character_id)
@@ -1179,6 +1644,46 @@ function renderCharacters(characters, pairings = []) {
     }
     footerActions.push(toggleBtn);
 
+    const activity = resolveCharacterActivity(ch, {
+      live,
+      ship,
+      modules,
+      shipPowered,
+      warpPhase,
+      flightMode,
+      castLabel,
+      isDocked,
+      isDocking,
+      respawnState,
+      viewName,
+      isNotPaired,
+      mdsActive,
+    });
+    if (activity.state === "offline") offlineCount++;
+    else if (activity.state === "idle") idleCount++;
+    else workingCount++;
+
+    const activityBox = el("div", { class: `char-activity ${activity.state}` }, [
+      el("div", { class: "char-activity-head" }, [
+        el("div", { class: "char-activity-status" }, [
+          el("span", { class: "char-activity-dot", "aria-hidden": "true" }),
+          el("span", { class: "char-activity-label", text: activity.label }),
+          activity.sourceLabel
+            ? el("span", { class: "char-activity-source tech", text: `· ${activity.sourceLabel}` })
+            : null,
+        ]),
+        el("button", {
+          class: "btn btn-ghost btn-xs char-activity-edit-btn",
+          type: "button",
+          title: "Set or clear explicit rider activity status",
+          text: "EDIT",
+          onclick: (ev) => openRiderActivityDialog(ch, ev.currentTarget),
+        }),
+      ]),
+      el("div", { class: "char-activity-text", text: activity.text }),
+      activity.detail ? el("div", { class: "char-activity-detail small", text: activity.detail }) : null,
+    ]);
+
     const cardChildren = [
       el("div", { class: "char-header" }, [
         el("div", {}, [
@@ -1190,6 +1695,7 @@ function renderCharacters(characters, pairings = []) {
         ]),
         el("span", { class: "tech muted small", text: `#${ch.character_id}` }),
       ]),
+      activityBox,
       el("div", { class: "badge-row" }, badges),
       el("div", { class: "metrics-grid" }, [
         makeBar("Hull", `${fmtNum(hullRem, 0)} / ${fmtNum(hullHp, 0)}`, hullPct, hullTone),
@@ -1432,16 +1938,18 @@ function renderCharacters(characters, pairings = []) {
       cardChildren.push(el("div", { class: "details-box" }, detailSections));
     }
 
-    const isActive = isCharacterActive(
-      ch,
-      live,
-      ship,
-      modules,
-      shipPowered,
-      warpPhase,
-      flightMode,
-      castLabel
-    );
+    const isActive =
+      activity.isActive ||
+      isCharacterActive(
+        ch,
+        live,
+        ship,
+        modules,
+        shipPowered,
+        warpPhase,
+        flightMode,
+        castLabel
+      );
     const cardClass = !ch.connected
       ? "char-card offline"
       : isActive
@@ -1452,6 +1960,12 @@ function renderCharacters(characters, pairings = []) {
       cardAttrs.style = `animation-delay: -${((Date.now() % 1800) / 1000).toFixed(3)}s`;
     }
     grid.appendChild(el("article", cardAttrs, cardChildren));
+  }
+
+  if (summaryEl) {
+    const parts = [`${workingCount} WORKING`, `${idleCount} IDLE`];
+    if (offlineCount > 0) parts.push(`${offlineCount} OFFLINE`);
+    summaryEl.textContent = parts.join(" · ");
   }
 }
 
@@ -2763,6 +3277,113 @@ function setupDeleteDialog() {
       showToast(`DELETE FAILED: ${err.message}`);
     } finally {
       proceedBtn.disabled = false;
+    }
+  });
+}
+
+function openRiderActivityDialog(ch, triggerEl) {
+  state.activityDialogTarget = ch;
+  state.activityDialogTriggerEl = triggerEl || null;
+  const dialog = document.getElementById("riderActivityDialog");
+  const subj = document.getElementById("riderActivitySubject");
+  const statusSel = document.getElementById("riderActivityStatus");
+  const textInput = document.getElementById("riderActivityText");
+  const errEl = document.getElementById("riderActivityError");
+  if (!dialog) return;
+
+  subj.textContent = `${ch.character_name} (#${ch.character_id})`;
+  statusSel.value = ch.activity_status || "working";
+  textInput.value = ch.activity_text || "";
+  errEl.classList.add("hidden");
+  dialog.showModal();
+  textInput.focus();
+}
+
+function closeRiderActivityDialog() {
+  const dialog = document.getElementById("riderActivityDialog");
+  if (dialog && dialog.open) dialog.close();
+  state.activityDialogTarget = null;
+  if (state.activityDialogTriggerEl && document.contains(state.activityDialogTriggerEl)) {
+    state.activityDialogTriggerEl.focus();
+  }
+  state.activityDialogTriggerEl = null;
+}
+
+function setupRiderActivityDialog() {
+  const dialog = document.getElementById("riderActivityDialog");
+  const form = document.getElementById("riderActivityForm");
+  const closeBtn = document.getElementById("riderActivityClose");
+  const cancelBtn = document.getElementById("riderActivityCancel");
+  const clearBtn = document.getElementById("riderActivityClear");
+  const saveBtn = document.getElementById("riderActivitySave");
+  const statusSel = document.getElementById("riderActivityStatus");
+  const textInput = document.getElementById("riderActivityText");
+  const errEl = document.getElementById("riderActivityError");
+  if (!dialog || !form) return;
+
+  closeBtn.addEventListener("click", closeRiderActivityDialog);
+  cancelBtn.addEventListener("click", closeRiderActivityDialog);
+  dialog.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    closeRiderActivityDialog();
+  });
+
+  clearBtn.addEventListener("click", async () => {
+    const ch = state.activityDialogTarget;
+    if (!ch) return;
+    errEl.classList.add("hidden");
+    clearBtn.disabled = true;
+    saveBtn.disabled = true;
+    try {
+      await fetchJSON(`/api/characters/${encodeURIComponent(ch.character_id)}/activity`, {
+        method: "DELETE",
+      });
+      closeRiderActivityDialog();
+      await loadOverview();
+      showToast(`CLEARED ACTIVITY FOR ${ch.character_name} (AUTO-DETECT)`);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    } finally {
+      clearBtn.disabled = false;
+      saveBtn.disabled = false;
+    }
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const ch = state.activityDialogTarget;
+    if (!ch) return;
+    errEl.classList.add("hidden");
+
+    const mode = statusSel.value;
+    const text = textInput.value.trim();
+
+    clearBtn.disabled = true;
+    saveBtn.disabled = true;
+    try {
+      if (mode === "") {
+        await fetchJSON(`/api/characters/${encodeURIComponent(ch.character_id)}/activity`, {
+          method: "DELETE",
+        });
+        closeRiderActivityDialog();
+        await loadOverview();
+        showToast(`SET ${ch.character_name} TO AUTO-DETECT`);
+      } else {
+        await fetchJSON(`/api/characters/${encodeURIComponent(ch.character_id)}/activity`, {
+          method: "PUT",
+          body: JSON.stringify({ status: mode, text, source: "operator" }),
+        });
+        closeRiderActivityDialog();
+        await loadOverview();
+        showToast(`UPDATED ACTIVITY FOR ${ch.character_name}`);
+      }
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    } finally {
+      clearBtn.disabled = false;
+      saveBtn.disabled = false;
     }
   });
 }
@@ -4449,6 +5070,9 @@ async function loadObjectives() {
     const data = await fetchJSON("/api/objectives");
     state.objectives = data.objectives || [];
     renderObjectives();
+    if (state.overview) {
+      renderCharacters(state.overview.characters || [], state.overview.pairings || []);
+    }
   } catch (err) {
     console.error("Failed to load objectives:", err);
   }
@@ -4764,8 +5388,27 @@ setInterval(() => {
   }
 }, 1000);
 
+function setupTopbarHeightSync() {
+  const topbar = document.querySelector(".topbar");
+  if (!topbar) return;
+  const sync = () => {
+    const height = topbar.getBoundingClientRect().height;
+    if (height > 0) {
+      document.documentElement.style.setProperty("--topbar-height", `${height}px`);
+    }
+  };
+  sync();
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(sync);
+    ro.observe(topbar);
+  }
+  window.addEventListener("resize", sync);
+}
+
+setupTopbarHeightSync();
 setupTabs();
 setupDeleteDialog();
+setupRiderActivityDialog();
 setupFormsAndControls();
 loadOverview();
 loadMemories();

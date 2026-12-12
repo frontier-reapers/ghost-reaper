@@ -33,7 +33,7 @@ python3 .agents/skills/mining/scripts/mine_asteroid.py --character "<CHARACTER>"
 - **`Shocked Ingot` → `Bloom` (`22`, per unit):** `6,664 kg Nickel-iron`, `293 kg Iron sulfide`, `287 kg Schreibersite`, `177 kg Tetrataenite`; **`Brimstone` (`19`, per unit):** `1,717 kg Iron sulfide`, `612 kg Pyroxene`, `510 kg Nickel-iron`, `292 kg Chromite-spinel`, `261 kg Olivine`, `163 kg Copper`.
 - **`Debris` (`158`, per 10 units):** `3 Control Frame`, `1,089.2 kg Organics`, `830.55 kg Silica`, `604.2 kg Nickel-iron`, `392 kg Copper`.
 - **`Mummified Corpse` (`270`, per unit):** `1 Phase-Stable Wrap`, `11 kg Organics`, `3 kg Water`.
-- **`Crude Matter` (`298`, per 30 units):** `24,360 kg C-Fuel`, `24,360 kg C-Salt`, `24,360 kg Brine` (sole refining source of `C-Salt` and `Brine`; `Greenstone` `14` and `Evaporite` `27` yield `Salts`, not `C-Salt`).
+- **`Crude Matter` (`298` on `Emergency Printer`, not `Emergency Processor`, per 30 units):** `24,360 kg C-Fuel`, `24,360 kg C-Salt`, `24,360 kg Brine` (sole refining source of `C-Salt` and `Brine`; `Greenstone` `14` and `Evaporite` `27` yield `Salts`, not `C-Salt`).
 
 ## Cycle 8 Fuel Bays, Generators & Stellar Array
 

@@ -34,6 +34,8 @@ VALID_SEVERITY = {"info", "warn", "critical"}
 VALID_OBJECTIVE_SCOPES = {"fleet", "character"}
 VALID_OBJECTIVE_PRIORITIES = {"critical", "high", "normal", "low"}
 VALID_OBJECTIVE_STATUSES = {"active", "in_progress", "completed", "paused"}
+VALID_ACTIVITY_STATUSES = {"", "working", "idle"}
+VALID_ACTIVITY_SOURCES = {"", "agent", "operator", "runner"}
 VALID_SAFETY_STATUSES = {"safe", "caution", "dangerous", "unknown"}
 VALID_SAFETY_SOURCES = {"auto", "agent", "operator"}
 VALID_RESOURCE_CATEGORIES = {"ore", "salvage", "wreck", "crude", "ice", "gas", "other"}
@@ -180,6 +182,10 @@ CREATE TABLE IF NOT EXISTS characters (
     shell_vitality INTEGER,
     warp_scrambled INTEGER,
     hostiles_count INTEGER NOT NULL DEFAULT 0,
+    activity_status TEXT NOT NULL DEFAULT '',
+    activity_text TEXT NOT NULL DEFAULT '',
+    activity_source TEXT NOT NULL DEFAULT '',
+    activity_updated_at TEXT,
     state_json TEXT NOT NULL DEFAULT '{}',
     last_seen_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -420,6 +426,7 @@ class MemoryDB:
     def _init_schema(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            self._migrate_characters_schema(conn)
             self._migrate_intel_schema(conn)
             self._backfill_intel_schema(conn)
             conn.execute(
@@ -440,6 +447,18 @@ class MemoryDB:
         for col, col_def in defs.items():
             if col.lower() not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+
+    def _migrate_characters_schema(self, conn: sqlite3.Connection) -> None:
+        self._ensure_columns(
+            conn,
+            "characters",
+            {
+                "activity_status": "TEXT NOT NULL DEFAULT ''",
+                "activity_text": "TEXT NOT NULL DEFAULT ''",
+                "activity_source": "TEXT NOT NULL DEFAULT ''",
+                "activity_updated_at": "TEXT",
+            },
+        )
 
     def _migrate_intel_schema(self, conn: sqlite3.Connection) -> None:
         self._ensure_columns(
@@ -738,6 +757,74 @@ class MemoryDB:
             )
             results.append(item)
         return results
+
+    def set_character_activity(
+        self,
+        identifier: str,
+        status: str = "",
+        text: str = "",
+        source: str = "agent",
+    ) -> dict[str, Any] | None:
+        ident = str(identifier or "").strip()
+        if not ident:
+            raise ValueError("character identifier is required")
+
+        clean_text = str(text or "").strip()
+        if len(clean_text) > 240:
+            raise ValueError("activity text must be <= 240 characters")
+
+        clean_status = str(status or "").strip().lower()
+        clearing = clean_status in ("clear", "auto") or (clean_status == "" and clean_text == "")
+        if clearing:
+            clean_status = ""
+            clean_text = ""
+            clean_source = ""
+            updated_at: str | None = None
+        else:
+            if clean_status == "" and clean_text != "":
+                clean_status = "working"
+            if clean_status not in VALID_ACTIVITY_STATUSES:
+                raise ValueError("status must be one of: working, idle, clear")
+            if clean_status == "working" and clean_text == "":
+                raise ValueError("activity text is required when status is working")
+            clean_source = str(source or "").strip().lower() or "agent"
+            if clean_source not in VALID_ACTIVITY_SOURCES:
+                raise ValueError("source must be one of: agent, operator, runner")
+            updated_at = utc_now()
+
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT character_id, character_name
+                FROM characters
+                WHERE character_id = ? OR LOWER(character_name) = LOWER(?)
+                LIMIT 1
+                """,
+                (ident, ident),
+            ).fetchone()
+            if not row:
+                return None
+            char_id = str(row["character_id"])
+            char_name = str(row["character_name"])
+            conn.execute(
+                """
+                UPDATE characters
+                SET activity_status = ?,
+                    activity_text = ?,
+                    activity_source = ?,
+                    activity_updated_at = ?
+                WHERE character_id = ?
+                """,
+                (clean_status, clean_text, clean_source, updated_at, char_id),
+            )
+        return {
+            "character_id": char_id,
+            "character_name": char_name,
+            "activity_status": clean_status,
+            "activity_text": clean_text,
+            "activity_source": clean_source,
+            "activity_updated_at": updated_at,
+        }
 
     # ------------------------------------------------------------------
     # Shared Galactic Intel: Systems & Structures

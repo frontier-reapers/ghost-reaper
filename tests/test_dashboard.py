@@ -357,6 +357,104 @@ class TestMemoryDB(unittest.TestCase):
             ["Fuel Bay", "Field Generator", "Cast Vector Controller", "Material Analyzer"],
         )
 
+    def test_character_activity_db_and_cli(self) -> None:
+        self.db.upsert_character_state(
+            {
+                "character_id": "2112000148",
+                "character_name": "Pilot01",
+                "connected": True,
+                "system": {"solar_system_id": 30020687, "solar_system_name": "UV3|911"},
+            }
+        )
+
+        # Direct MemoryDB set/idle/clear + preservation across telemetry upsert
+        rec = self.db.set_character_activity(
+            "pilot01",
+            status="working",
+            text="Mining for Bitumen to build a Doblidoo",
+            source="agent",
+        )
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec["activity_status"], "working")
+        self.assertEqual(rec["activity_text"], "Mining for Bitumen to build a Doblidoo")
+
+        self.db.upsert_character_state(
+            {
+                "character_id": "2112000148",
+                "character_name": "Pilot01",
+                "connected": True,
+                "system": {"solar_system_id": 30020687, "solar_system_name": "UV3|911"},
+            }
+        )
+        ch = self.db.list_characters()[0]
+        self.assertEqual(ch["activity_status"], "working")
+        self.assertEqual(ch["activity_text"], "Mining for Bitumen to build a Doblidoo")
+
+        script = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "pilot" / "scripts" / "activity.py"
+        set_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "set",
+                "--no-api",
+                "--db",
+                str(self.db_path),
+                "--character",
+                "Pilot01",
+                "--text",
+                "Scouting UV3|911 for Rifts",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        set_data = json.loads(set_proc.stdout)
+        self.assertEqual(set_data["activity_status"], "working")
+        self.assertEqual(set_data["activity_text"], "Scouting UV3|911 for Rifts")
+
+        show_proc = subprocess.run(
+            [sys.executable, str(script), "show", "--db", str(self.db_path), "--character", "Pilot01", "--json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        show_data = json.loads(show_proc.stdout)
+        self.assertEqual(show_data["characters"][0]["activity_text"], "Scouting UV3|911 for Rifts")
+
+        idle_proc = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "idle",
+                "--no-api",
+                "--db",
+                str(self.db_path),
+                "--character",
+                "2112000148",
+                "--text",
+                "Waiting for fuel resupply",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        idle_data = json.loads(idle_proc.stdout)
+        self.assertEqual(idle_data["activity_status"], "idle")
+        self.assertEqual(idle_data["activity_text"], "Waiting for fuel resupply")
+
+        clear_proc = subprocess.run(
+            [sys.executable, str(script), "clear", "--no-api", "--db", str(self.db_path), "--character", "Pilot01", "--json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        clear_data = json.loads(clear_proc.stdout)
+        self.assertEqual(clear_data["activity_status"], "")
+        self.assertEqual(clear_data["activity_text"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

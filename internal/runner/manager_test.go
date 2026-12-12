@@ -940,3 +940,101 @@ func TestReplyRunReleasesReservationOnFailure(t *testing.T) {
 	}
 	waitRunDone(t, mgr, run2.ID, 1)
 }
+
+func TestManagerCurrentActivityTracking(t *testing.T) {
+	var eventsMu sync.Mutex
+	var events []map[string]any
+	mgr := NewManager(t.TempDir(), filepath.Join(t.TempDir(), "run-logs"), func(evt map[string]any) {
+		eventsMu.Lock()
+		events = append(events, evt)
+		eventsMu.Unlock()
+	})
+	rs := &runState{
+		summary: RunSummary{
+			ID:     "run-activity-1",
+			Status: "running",
+		},
+	}
+
+	// 1. Fallback MCP activity before explicit update_focus
+	mgr.recordEventEffects(rs, StreamEvent{
+		At:       "2026-12-12T19:00:00Z",
+		Kind:     "tool_start",
+		ToolName: "call_mcp_tool",
+		ToolArgs: map[string]any{"ServerName": "eve-frontier", "ToolName": "start_mining"},
+	})
+	rs.mu.Lock()
+	got := rs.summary.CurrentActivity
+	rs.mu.Unlock()
+	if got != "Mining asteroid" {
+		t.Fatalf("expected fallback MCP activity 'Mining asteroid', got %q", got)
+	}
+
+	// 2. Explicit update_focus overrides and locks out later MCP fallback overwrites
+	mgr.recordEventEffects(rs, StreamEvent{
+		At:       "2026-12-12T19:00:05Z",
+		Kind:     "tool_start",
+		ToolName: "update_focus",
+		Summary:  "Mining for Bitumen to build a Doblidoo",
+	})
+	mgr.recordEventEffects(rs, StreamEvent{
+		At:       "2026-12-12T19:00:06Z",
+		Kind:     "tool_start",
+		ToolName: "call_mcp_tool",
+		ToolArgs: map[string]any{"ServerName": "eve-frontier", "ToolName": "directional_scan"},
+	})
+	rs.mu.Lock()
+	got = rs.summary.CurrentActivity
+	rs.mu.Unlock()
+	if got != "Mining for Bitumen to build a Doblidoo" {
+		t.Fatalf("expected explicit focus to be preserved across MCP calls, got %q", got)
+	}
+
+	// 3. update_steps extracts active step title (and ignores bare "2/2 done")
+	mgr.recordEventEffects(rs, StreamEvent{
+		At:       "2026-12-12T19:00:10Z",
+		Kind:     "tool_start",
+		ToolName: "update_steps",
+		Summary:  "Refining Bitumen cargo (1/2 done)",
+	})
+	rs.mu.Lock()
+	got = rs.summary.CurrentActivity
+	rs.mu.Unlock()
+	if got != "Refining Bitumen cargo" {
+		t.Fatalf("expected update_steps title 'Refining Bitumen cargo', got %q", got)
+	}
+
+	mgr.recordEventEffects(rs, StreamEvent{
+		At:       "2026-12-12T19:00:12Z",
+		Kind:     "tool_start",
+		ToolName: "update_steps",
+		Summary:  "2/2 done",
+	})
+	rs.mu.Lock()
+	got = rs.summary.CurrentActivity
+	rs.mu.Unlock()
+	if got != "Refining Bitumen cargo" {
+		t.Fatalf("expected bare '2/2 done' not to overwrite activity, got %q", got)
+	}
+
+	eventsMu.Lock()
+	notifyCount := len(events)
+	eventsMu.Unlock()
+	if notifyCount < 3 {
+		t.Fatalf("expected at least 3 run_update SSE notifications for activity changes, got %d", notifyCount)
+	}
+
+	// 4. Full subprocess run clears CurrentActivity on completion
+	runMgr := newTestManager(t, "agy_dedup_and_idle")
+	run, err := runMgr.StartRun(StartRequest{
+		RunnerID: "agy",
+		Prompt:   "Check status",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	done := waitRunDone(t, runMgr, run.ID, 1)
+	if done.CurrentActivity != "" {
+		t.Fatalf("expected CurrentActivity cleared on completion, got %q", done.CurrentActivity)
+	}
+}

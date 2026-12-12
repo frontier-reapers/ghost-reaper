@@ -256,3 +256,31 @@ func TestNormalizeOpenCodeAndGrok(t *testing.T) {
 		t.Fatalf("grok message_delta mismatch: %+v", evs)
 	}
 }
+
+func TestNormalizeUpdateFocusAndMCPActivity(t *testing.T) {
+	evs := NormalizeLine("agy", `{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"update_focus","tool_info":{"name":"update_focus","parameters":{"focus":"Mining for Bitumen to build a Doblidoo"}}}}`)
+	if len(evs) != 1 || evs[0].Kind != "tool_start" || evs[0].ToolName != "update_focus" {
+		t.Fatalf("expected tool_start for update_focus, got %+v", evs)
+	}
+	if evs[0].Summary != "Mining for Bitumen to build a Doblidoo" {
+		t.Fatalf("unexpected update_focus summary: %q", evs[0].Summary)
+	}
+
+	cases := []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"call_mcp_tool", map[string]any{"ServerName": "eve-frontier", "ToolName": "start_mining"}, "Mining asteroid"},
+		{"call_mcp_tool", map[string]any{"ServerName": "eve-frontier", "ToolName": "call_command", "Arguments": map[string]any{"name": "cast_plot"}}, "Plotting Cast jump"},
+		{"call_mcp_tool", map[string]any{"ServerName": "eve-frontier", "ToolName": "fly_to"}, "Navigating in space"},
+		{"call_mcp_tool", map[string]any{"ServerName": "eve-frontier", "ToolName": "start_job"}, "Running industry job"},
+		{"call_mcp_tool", map[string]any{"ServerName": "eve-frontier", "ToolName": "directional_scan"}, "Scanning space"},
+		{"call_mcp_tool", map[string]any{"ServerName": "other-mcp", "ToolName": "start_mining"}, ""},
+	}
+	for _, tc := range cases {
+		if got := summarizeMCPActivity(tc.tool, tc.args); got != tc.want {
+			t.Fatalf("summarizeMCPActivity(%s, %+v) = %q, want %q", tc.tool, tc.args, got, tc.want)
+		}
+	}
+}

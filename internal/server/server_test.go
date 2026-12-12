@@ -106,6 +106,9 @@ func TestServerOverviewAndMemoryAPI(t *testing.T) {
 	if !strings.Contains(appJS, "compareCharacterIds") || !strings.Contains(appJS, "isCharacterActive") {
 		t.Fatalf("expected stable character sorting and activity detection in /static/app.js")
 	}
+	if !strings.Contains(appJS, "setupTopbarHeightSync") || !strings.Contains(appJS, "--topbar-height") {
+		t.Fatalf("expected topbar height sync for sticky sidebar in /static/app.js")
+	}
 
 	// Embedded styles.css serves active pulsing and inactive dimmed border styles
 	req = newLocalRequest(http.MethodGet, "/static/styles.css", nil)
@@ -115,7 +118,7 @@ func TestServerOverviewAndMemoryAPI(t *testing.T) {
 		t.Fatalf("GET /static/styles.css expected 200, got %d", rec.Code)
 	}
 	stylesCSS := rec.Body.String()
-	for _, tok := range []string{"char-border-pulse", ".char-card.active", ".char-card.inactive"} {
+	for _, tok := range []string{"char-border-pulse", ".char-card.active", ".char-card.inactive", "--topbar-height", "position: sticky"} {
 		if !strings.Contains(stylesCSS, tok) {
 			t.Fatalf("expected %q in /static/styles.css", tok)
 		}
@@ -968,5 +971,115 @@ func TestUpdateStatusAPI(t *testing.T) {
 	}
 	if !st.UpdateAvailable || st.LatestVersion != "v0.2.0" || st.IntervalHours != 4 {
 		t.Fatalf("unexpected update status after check: %+v", st)
+	}
+}
+
+func TestCharacterActivityAPIAndAssets(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "char_act.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.UpsertCharacterState(map[string]any{
+		"character_id":   "2112000148",
+		"character_name": "Pilot01",
+		"connected":      true,
+		"system":         map[string]any{"solar_system_id": 30020687, "solar_system_name": "UV3|911"},
+	}); err != nil {
+		t.Fatalf("UpsertCharacterState: %v", err)
+	}
+
+	srv := New(store, nil, NewBroker(), runner.NewManager(t.TempDir(), t.TempDir(), nil))
+	srv.SetAllowedPort(8787)
+
+	// Embedded assets expose prominent rider activity UI & dialog
+	req := newLocalRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / expected 200, got %d", rec.Code)
+	}
+	for _, tok := range []string{"riderActivityDialog", "charactersActivitySummary"} {
+		if !strings.Contains(rec.Body.String(), tok) {
+			t.Fatalf("expected %q in index.html", tok)
+		}
+	}
+
+	req = newLocalRequest(http.MethodGet, "/static/app.js", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "resolveCharacterActivity") {
+		t.Fatalf("expected resolveCharacterActivity in /static/app.js")
+	}
+
+	req = newLocalRequest(http.MethodGet, "/static/styles.css", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), ".char-activity") {
+		t.Fatalf("expected .char-activity in /static/styles.css")
+	}
+
+	// Cross-origin rejected
+	req = newLocalRequest(http.MethodPut, "/api/characters/Pilot01/activity", bytes.NewBufferString(`{"status":"working","text":"Mining"}`))
+	req.Header.Set("Origin", "https://evil.example.com")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin PUT, got %d", rec.Code)
+	}
+
+	// Missing character returns 404
+	req = newLocalRequest(http.MethodPut, "/api/characters/UnknownPilot/activity", bytes.NewBufferString(`{"status":"working","text":"Mining"}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown character, got %d", rec.Code)
+	}
+
+	// Empty working text returns 400
+	req = newLocalRequest(http.MethodPut, "/api/characters/Pilot01/activity", bytes.NewBufferString(`{"status":"working","text":""}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty working text, got %d", rec.Code)
+	}
+
+	// PUT by character name sets working activity
+	req = newLocalRequest(http.MethodPut, "/api/characters/Pilot01/activity", bytes.NewBufferString(`{"status":"working","text":"Mining for Bitumen to build a Doblidoo","source":"agent"}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT activity expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Overview includes activity_* fields
+	req = newLocalRequest(http.MethodGet, "/api/overview", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/overview expected 200, got %d", rec.Code)
+	}
+	var ov struct {
+		Characters []map[string]any `json:"characters"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ov); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if len(ov.Characters) != 1 || ov.Characters[0]["activity_status"] != "working" || ov.Characters[0]["activity_text"] != "Mining for Bitumen to build a Doblidoo" || ov.Characters[0]["activity_source"] != "agent" {
+		t.Fatalf("unexpected character activity in overview: %+v", ov.Characters)
+	}
+
+	// DELETE clears activity back to auto-detect
+	req = newLocalRequest(http.MethodDelete, "/api/characters/2112000148/activity", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE activity expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var cleared map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &cleared)
+	if cleared["activity_status"] != "" || cleared["activity_text"] != "" {
+		t.Fatalf("expected cleared activity, got %+v", cleared)
 	}
 }

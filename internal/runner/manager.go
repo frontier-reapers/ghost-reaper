@@ -98,15 +98,18 @@ type RunSummary struct {
 	TokensThinking  int64            `json:"tokens_thinking"`
 	TurnCount       int              `json:"turn_count"`
 	SessionID       string           `json:"session_id,omitempty"`
-	CanResume       bool             `json:"can_resume"`
-	MCPServers      []string         `json:"mcp_servers,omitempty"`
-	PendingDecision *PendingDecision `json:"pending_decision,omitempty"`
+	CanResume         bool             `json:"can_resume"`
+	MCPServers        []string         `json:"mcp_servers,omitempty"`
+	PendingDecision   *PendingDecision `json:"pending_decision,omitempty"`
+	CurrentActivity   string           `json:"current_activity,omitempty"`
+	CurrentActivityAt string           `json:"current_activity_at,omitempty"`
 }
 
 type runState struct {
 	mu                sync.Mutex
 	summary           RunSummary
 	cliThinking       string
+	hasExplicitFocus  bool
 	events            []StreamEvent
 	truncated         bool
 	nextSeq           int64
@@ -1048,6 +1051,9 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 								rs.summary.Error = ""
 								rs.summary.SessionID = ""
 								rs.summary.PendingDecision = nil
+								rs.summary.CurrentActivity = ""
+								rs.summary.CurrentActivityAt = ""
+								rs.hasExplicitFocus = false
 								rs.summary.MCPServers = prepMCP.ServerNames
 								rs.summary.CommandPreview = buildCommandPreview(spec, redactedRunOptions(restartOpts, prepMCP))
 								rs.summary.RalphRestarts++
@@ -1102,6 +1108,9 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 		rs.summary.Error = errMsg
 		rs.summary.FinishedAt = nowUTC()
 		rs.summary.PendingDecision = decision
+		rs.summary.CurrentActivity = ""
+		rs.summary.CurrentActivityAt = ""
+		rs.hasExplicitFocus = false
 		rs.done = true
 		finishedAt := rs.summary.FinishedAt
 		charName := rs.summary.CharacterName
@@ -1190,13 +1199,31 @@ func maxInt64(a, b int64) int64 {
 	return b
 }
 
+func extractActiveStepTitle(summary string) string {
+	s := strings.TrimSpace(summary)
+	if s == "" {
+		return ""
+	}
+	// Ignore pure "N/M done" without an active step title
+	if idx := strings.LastIndex(s, " ("); idx > 0 && strings.HasSuffix(s, " done)") {
+		return strings.TrimSpace(s[:idx])
+	}
+	if strings.HasSuffix(s, " done") && strings.Contains(s, "/") {
+		return ""
+	}
+	return s
+}
+
 func (m *Manager) recordEventEffects(rs *runState, ev StreamEvent) {
 	var (
-		rec         TokenUsageRecord
-		shouldEmit  bool
+		rec             TokenUsageRecord
+		shouldEmit      bool
+		activityChanged bool
+		runID           string
 	)
 
 	rs.mu.Lock()
+	runID = rs.summary.ID
 	if ev.SessionID != "" && rs.summary.SessionID == "" {
 		rs.summary.SessionID = ev.SessionID
 	}
@@ -1204,6 +1231,38 @@ func (m *Manager) recordEventEffects(rs *runState, ev StreamEvent) {
 		rs.summary.Model = ev.Model
 		if rs.summary.ThinkingLevel == "" {
 			rs.summary.ThinkingLevel = InferEncodedThinking(ev.Model)
+		}
+	}
+	if ev.Kind == "tool_start" {
+		switch ev.ToolName {
+		case "update_focus":
+			if f := strings.TrimSpace(ev.Summary); f != "" {
+				rs.hasExplicitFocus = true
+				if rs.summary.CurrentActivity != f {
+					rs.summary.CurrentActivity = f
+					rs.summary.CurrentActivityAt = ev.At
+					activityChanged = true
+				}
+			}
+		case "update_steps":
+			if title := extractActiveStepTitle(ev.Summary); title != "" {
+				rs.hasExplicitFocus = true
+				if rs.summary.CurrentActivity != title {
+					rs.summary.CurrentActivity = title
+					rs.summary.CurrentActivityAt = ev.At
+					activityChanged = true
+				}
+			}
+		case "call_mcp_tool":
+			if !rs.hasExplicitFocus {
+				if act := summarizeMCPActivity(ev.ToolName, ev.ToolArgs); act != "" {
+					if rs.summary.CurrentActivity != act {
+						rs.summary.CurrentActivity = act
+						rs.summary.CurrentActivityAt = ev.At
+						activityChanged = true
+					}
+				}
+			}
 		}
 	}
 	if ev.Usage != nil {
@@ -1254,6 +1313,9 @@ func (m *Manager) recordEventEffects(rs *runState, ev StreamEvent) {
 		if cb != nil {
 			cb(rec)
 		}
+	}
+	if activityChanged {
+		m.notifyRunUpdate(runID, "running")
 	}
 }
 
@@ -1422,6 +1484,9 @@ func (m *Manager) ReplyRun(id string, req ReplyRequest) (*RunSummary, error) {
 	rs.summary.Error = ""
 	rs.summary.FinishedAt = ""
 	rs.summary.PendingDecision = nil
+	rs.summary.CurrentActivity = ""
+	rs.summary.CurrentActivityAt = ""
+	rs.hasExplicitFocus = false
 	committed = true
 	rs.mu.Unlock()
 	m.mu.Unlock()

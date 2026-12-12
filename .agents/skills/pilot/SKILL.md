@@ -25,6 +25,7 @@ Execute open database objectives first (updating `status`/`notes` as you progres
 - `scripts/leap_to.py`: Loop 1 multi-hop `Leap` transit controller with `inflight` view setup, alignment, `look_around` obstacle avoidance, capacitor reserve floor (`--cap-floor-gj` / `--cap-resume-gj`), hostile abort guard, and `--allow-overheated` thermal evacuation override.
 - `scripts/sync_galactic_intel.py`: Persists current-system telemetry, orbitals/locations, orbital-attributed resources, NPC sightings, structures, any sighted Rifts, and all visible star-map systems (`list_known_systems`, `get_map_info`, `get_system_map`) into `data/memory.db`.
 - `scripts/intel.py`: Query and record structured Galactic Intel (`summary`, paginated/filterable/sortable `list` across `systems|orbitals|resources|npcs|rifts|structures|safety`, `record-orbital`, `record-resource`, `record-npc`, `record-rift`, and `set-safety`).
+- `scripts/activity.py`: Set, mark idle, inspect, or clear prominent per-rider activity text on the Ghost Reaper dashboard (`set`, `idle`, `clear`, `show`).
 - `scripts/fleet_explore.py`: Runs parallel control verification, optional flight-pulse test, and system recon across all connected characters, persisting discovered system intel into `data/memory.db`.
 
 ## Usage
@@ -51,6 +52,10 @@ python .agents/skills/pilot/scripts/intel.py set-safety --type orbital --id "<OR
 
 # Parallel fleet recon across all connected clients
 python3 .agents/skills/pilot/scripts/fleet_explore.py --program ghost-reaper --no-flight
+
+# Report prominent rider activity status to the dashboard
+python3 .agents/skills/pilot/scripts/activity.py set --character "<CHARACTER>" --text "Mining for Bitumen to build a Doblidoo"
+python3 .agents/skills/pilot/scripts/activity.py idle --character "<CHARACTER>"
 ```
 
 ## Cycle 8 Scanning, Casting & Client Diagnostics

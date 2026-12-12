@@ -30,6 +30,7 @@ Because cargo, fuel, and power modules live physically on specific sections:
 
 ## 4. Mass Displacement Shield (Replaces Refuge)
 
-- **60-second activation:** Built via digital chemistry (`Emergency Printer`, `recipe_id: 342`, `5.0 kg Brine`) and fitted internally. Once activated, it takes **60 seconds** to come up and negates damage while active.
+- **Only offline protection in Cycle 8:** Built via digital chemistry (`Emergency Printer`, `recipe_id: 342`, `5.0 kg Brine`, `128 m³` volume, `~10.43 t` mass) and fitted internally. Once activated, it takes **60 seconds** to come up and makes the ship **invulnerable** while active, **but locks out movement and all other modules**.
 - **Must stay powered and fueled:** Unlike legacy Refuge berthing, **do not power down** while relying on a Mass Displacement Shield — it persists while logged out only as long as the assembly remains powered (`ship_powered: true`) and fueled.
-- **Crèche warning:** Starter Crèche **Scavenger Drones** can reclaim debris and logged-out assemblies left there.
+- **Crèche warning:** Starter Crèche **Scavenger Drones** can reclaim debris and unshielded logged-out assemblies left there.
+- **Full build & pre-logout guide:** See the `displacement-shield` skill (`.agents/skills/displacement-shield/SKILL.md`) for the complete `recipe_id: 342` input/Crude Matter chain, `128 m³` / `10.43 t` fitting checks, and pre-logout invulnerability checklist.

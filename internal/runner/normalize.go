@@ -244,6 +244,13 @@ func summarizeToolCall(toolName string, params any) string {
 				return first
 			}
 		}
+	case "update_focus":
+		if f := strings.TrimSpace(strField(pm, "focus")); f != "" {
+			if len(f) > 120 {
+				return f[:117] + "..."
+			}
+			return f
+		}
 	case "update_steps":
 		steps := sliceField(pm, "steps")
 		if len(steps) > 0 {
@@ -322,6 +329,56 @@ func summarizeToolCall(toolName string, params any) string {
 		}
 	}
 	return ""
+}
+
+// summarizeMCPActivity translates common eve-frontier MCP tool invocations into concise,
+// human-readable activity phrases suitable for fallback live runner status display.
+func summarizeMCPActivity(toolName string, params any) string {
+	pm, ok := params.(map[string]any)
+	if !ok {
+		return ""
+	}
+	mcpTool := ""
+	switch toolName {
+	case "call_mcp_tool":
+		srv := strField(pm, "ServerName")
+		if srv != "" && srv != "eve-frontier" {
+			return ""
+		}
+		mcpTool = strField(pm, "ToolName")
+		if mcpTool == "call_command" {
+			if args, ok := pm["Arguments"].(map[string]any); ok {
+				if cmd := strField(args, "name"); cmd != "" {
+					mcpTool = cmd
+				}
+			}
+		}
+	default:
+		mcpTool = toolName
+	}
+	low := strings.ToLower(strings.TrimSpace(mcpTool))
+	switch low {
+	case "":
+		return ""
+	case "start_mining", "aim_mining", "get_rock_analysis", "get_beam_state":
+		return "Mining asteroid"
+	case "cast_plot", "cast_commit", "initiate_static_cast", "get_cast_quote":
+		return "Plotting Cast jump"
+	case "fly_to", "leap", "align_to", "approach", "orbit":
+		return "Navigating in space"
+	case "start_job", "collect_output", "list_recipes":
+		return "Running industry job"
+	case "directional_scan", "look_around", "list_signatures":
+		return "Scanning space"
+	case "dock", "take_from_dock":
+		return "Docking / transferring cargo"
+	case "list_objectives", "list_markers", "get_guidance":
+		return "Reviewing objectives"
+	case "plan_section", "construct_planned_section", "merge_section", "install_module", "install_exterior_module":
+		return "Configuring assembly"
+	default:
+		return ""
+	}
 }
 
 func summarizeMCPArgs(args map[string]any) string {

@@ -155,7 +155,10 @@
       <section id="tab-characters" class="module-section active" role="tabpanel" aria-labelledby="nav-characters">
         <div class="section-header">
           <h2>LIVE CHARACTERS</h2>
-          <span class="muted small">Ghost Protocol / ARMY OF ONE telemetry &amp; pairing (local CLI · full scopes incl. wallet)</span>
+          <div class="badge-row">
+            <span id="charactersActivitySummary" class="badge badge-muted tech">0 WORKING · 0 IDLE</span>
+            <span class="muted small">Ghost Protocol / ARMY OF ONE telemetry &amp; pairing (local CLI · full scopes incl. wallet)</span>
+          </div>
         </div>
         <div id="charactersGrid" class="characters-grid"></div>
         <div id="charactersEmpty" class="empty-state hidden">
@@ -872,6 +875,35 @@
       <div class="dialog-actions">
         <button id="intelSafetyCancel" class="btn" type="button">CANCEL</button>
         <button id="intelSafetySave" class="btn btn-primary" type="submit">SAVE RATING</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Rider activity modal dialog -->
+  <dialog id="riderActivityDialog" class="tactical-dialog" aria-labelledby="riderActivityHeading">
+    <div class="dialog-header">
+      <h3 id="riderActivityHeading">SET RIDER ACTIVITY</h3>
+      <button id="riderActivityClose" class="btn btn-ghost btn-xs" type="button" aria-label="Close activity dialog">✕</button>
+    </div>
+    <p id="riderActivitySubject" class="dialog-body tech small"></p>
+    <form id="riderActivityForm" class="stack-form">
+      <div class="field">
+        <label for="riderActivityStatus">Activity Mode</label>
+        <select id="riderActivityStatus">
+          <option value="working">Working on a task</option>
+          <option value="idle">Idle / Standby</option>
+          <option value="">Auto-detect from telemetry, runs &amp; objectives</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="riderActivityText">Explanatory Status (max 240 chars)</label>
+        <textarea id="riderActivityText" rows="3" maxlength="240" placeholder="e.g. Mining for Bitumen to build a Doblidoo"></textarea>
+      </div>
+      <div id="riderActivityError" class="form-error hidden" role="alert"></div>
+      <div class="dialog-actions">
+        <button id="riderActivityClear" class="btn btn-ghost" type="button">CLEAR / AUTO</button>
+        <button id="riderActivityCancel" class="btn" type="button">CANCEL</button>
+        <button id="riderActivitySave" class="btn btn-primary" type="submit">SAVE ACTIVITY</button>
       </div>
     </form>
   </dialog>

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -35,6 +36,17 @@ var (
 		"info":     true,
 		"warn":     true,
 		"critical": true,
+	}
+	ValidActivityStatuses = map[string]bool{
+		"":        true,
+		"working": true,
+		"idle":    true,
+	}
+	ValidActivitySources = map[string]bool{
+		"":         true,
+		"agent":    true,
+		"operator": true,
+		"runner":   true,
 	}
 )
 
@@ -72,6 +84,10 @@ CREATE TABLE IF NOT EXISTS characters (
     shell_vitality INTEGER,
     warp_scrambled INTEGER,
     hostiles_count INTEGER NOT NULL DEFAULT 0,
+    activity_status TEXT NOT NULL DEFAULT '',
+    activity_text TEXT NOT NULL DEFAULT '',
+    activity_source TEXT NOT NULL DEFAULT '',
+    activity_updated_at TEXT,
     state_json TEXT NOT NULL DEFAULT '{}',
     last_seen_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -178,6 +194,10 @@ func Open(dbPath string) (*MemoryDB, error) {
 	if _, err := conn.Exec(schemaSQL); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
+	}
+	if err := migrateCharactersSchema(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("migrate characters schema: %w", err)
 	}
 	if _, err := conn.Exec(statsSchemaSQL); err != nil {
 		_ = conn.Close()
@@ -631,6 +651,7 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 			temp_internal, temp_external, temp_state,
 			shell_condition, shell_vitality,
 			warp_scrambled, hostiles_count,
+			activity_status, activity_text, activity_source, activity_updated_at,
 			state_json, last_seen_at, updated_at
 		FROM characters
 		ORDER BY CAST(character_id AS INTEGER) ASC, character_id ASC
@@ -644,6 +665,7 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 	for rows.Next() {
 		var (
 			charID, charName, stateJSON, lastSeen, updatedAt string
+			actStatus, actText, actSource                    string
 			connected, hostiles                              int
 			instanceID, sysID, sysName                       sql.NullString
 			shipItemID, shipName, shipType                   sql.NullString
@@ -651,7 +673,7 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 			hullHP, hullDmg, fuel, fuelCap                   sql.NullFloat64
 			cap, capCap, pwrOut, pwrLoad                     sql.NullFloat64
 			cargoUsed, cargoCap, tempInt, tempExt            sql.NullFloat64
-			tempState, shellCond                             sql.NullString
+			tempState, shellCond, actUpdatedAt               sql.NullString
 		)
 		if err := rows.Scan(
 			&charID, &charName, &connected, &instanceID,
@@ -663,6 +685,7 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 			&tempInt, &tempExt, &tempState,
 			&shellCond, &shellVit,
 			&warpScrambled, &hostiles,
+			&actStatus, &actText, &actSource, &actUpdatedAt,
 			&stateJSON, &lastSeen, &updatedAt,
 		); err != nil {
 			return nil, err
@@ -672,40 +695,137 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 			stateObj = map[string]any{}
 		}
 		out = append(out, map[string]any{
-			"character_id":       charID,
-			"character_name":     charName,
-			"connected":          connected != 0,
-			"instance_id":        nullStr(instanceID),
-			"solar_system_id":    nullStr(sysID),
-			"solar_system_name":  nullStr(sysName),
-			"ship_item_id":       nullStr(shipItemID),
-			"ship_name":          nullStr(shipName),
-			"ship_type":          nullStr(shipType),
-			"berthed":            nullBool(berthed),
-			"in_space":           nullBool(inSpace),
-			"hull_hp":            nullFloat(hullHP),
-			"hull_damage":        nullFloat(hullDmg),
-			"fuel":               nullFloat(fuel),
-			"fuel_capacity":      nullFloat(fuelCap),
-			"capacitor":          nullFloat(cap),
-			"capacitor_capacity": nullFloat(capCap),
-			"power_output":       nullFloat(pwrOut),
-			"power_load":         nullFloat(pwrLoad),
-			"cargo_used":         nullFloat(cargoUsed),
-			"cargo_capacity":     nullFloat(cargoCap),
-			"temp_internal":      nullFloat(tempInt),
-			"temp_external":      nullFloat(tempExt),
-			"temp_state":         nullStr(tempState),
-			"shell_condition":    nullStr(shellCond),
-			"shell_vitality":     nullInt(shellVit),
-			"warp_scrambled":     nullBool(warpScrambled),
-			"hostiles_count":     hostiles,
-			"state":              stateObj,
-			"last_seen_at":       lastSeen,
-			"updated_at":         updatedAt,
+			"character_id":        charID,
+			"character_name":      charName,
+			"connected":           connected != 0,
+			"instance_id":         nullStr(instanceID),
+			"solar_system_id":     nullStr(sysID),
+			"solar_system_name":   nullStr(sysName),
+			"ship_item_id":        nullStr(shipItemID),
+			"ship_name":           nullStr(shipName),
+			"ship_type":           nullStr(shipType),
+			"berthed":             nullBool(berthed),
+			"in_space":            nullBool(inSpace),
+			"hull_hp":             nullFloat(hullHP),
+			"hull_damage":         nullFloat(hullDmg),
+			"fuel":                nullFloat(fuel),
+			"fuel_capacity":       nullFloat(fuelCap),
+			"capacitor":           nullFloat(cap),
+			"capacitor_capacity":  nullFloat(capCap),
+			"power_output":        nullFloat(pwrOut),
+			"power_load":          nullFloat(pwrLoad),
+			"cargo_used":          nullFloat(cargoUsed),
+			"cargo_capacity":      nullFloat(cargoCap),
+			"temp_internal":       nullFloat(tempInt),
+			"temp_external":       nullFloat(tempExt),
+			"temp_state":          nullStr(tempState),
+			"shell_condition":     nullStr(shellCond),
+			"shell_vitality":      nullInt(shellVit),
+			"warp_scrambled":      nullBool(warpScrambled),
+			"hostiles_count":      hostiles,
+			"activity_status":     actStatus,
+			"activity_text":       actText,
+			"activity_source":     actSource,
+			"activity_updated_at": nullStr(actUpdatedAt),
+			"state":               stateObj,
+			"last_seen_at":        lastSeen,
+			"updated_at":          updatedAt,
 		})
 	}
 	return out, rows.Err()
+}
+
+func migrateCharactersSchema(conn *sql.DB) error {
+	return ensureTableColumns(conn, "characters", map[string]string{
+		"activity_status":     "TEXT NOT NULL DEFAULT ''",
+		"activity_text":       "TEXT NOT NULL DEFAULT ''",
+		"activity_source":     "TEXT NOT NULL DEFAULT ''",
+		"activity_updated_at": "TEXT",
+	})
+}
+
+// SetCharacterActivity sets, updates, or clears the explicit explanatory activity status for a character
+// matched by character_id or case-insensitive character_name. Returns nil, nil if no matching character exists.
+func (m *MemoryDB) SetCharacterActivity(identifier, status, text, source string) (map[string]any, error) {
+	ident := strings.TrimSpace(identifier)
+	if ident == "" {
+		return nil, errors.New("character identifier is required")
+	}
+
+	var charID, charName string
+	err := m.sql.QueryRow(`
+		SELECT character_id, character_name
+		FROM characters
+		WHERE character_id = ? OR LOWER(character_name) = LOWER(?)
+		LIMIT 1
+	`, ident, ident).Scan(&charID, &charName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	cleanText := strings.TrimSpace(text)
+	if utf8.RuneCountInString(cleanText) > 240 {
+		return nil, errors.New("activity text must be <= 240 characters")
+	}
+
+	cleanStatus := strings.ToLower(strings.TrimSpace(status))
+	clearing := cleanStatus == "clear" || cleanStatus == "auto" || (cleanStatus == "" && cleanText == "")
+	if clearing {
+		cleanStatus = ""
+		cleanText = ""
+	} else {
+		if cleanStatus == "" && cleanText != "" {
+			cleanStatus = "working"
+		}
+		if !ValidActivityStatuses[cleanStatus] {
+			return nil, errors.New("status must be one of: working, idle, clear")
+		}
+		if cleanStatus == "working" && cleanText == "" {
+			return nil, errors.New("activity text is required when status is working")
+		}
+	}
+
+	cleanSource := strings.ToLower(strings.TrimSpace(source))
+	var updatedAt any
+	if clearing {
+		cleanSource = ""
+		updatedAt = nil
+	} else {
+		if cleanSource == "" {
+			cleanSource = "operator"
+		}
+		if !ValidActivitySources[cleanSource] {
+			return nil, errors.New("source must be one of: agent, operator, runner")
+		}
+		updatedAt = UTCNow()
+	}
+
+	if _, err := m.sql.Exec(`
+		UPDATE characters
+		SET activity_status = ?,
+		    activity_text = ?,
+		    activity_source = ?,
+		    activity_updated_at = ?
+		WHERE character_id = ?
+	`, cleanStatus, cleanText, cleanSource, updatedAt, charID); err != nil {
+		return nil, err
+	}
+
+	var actUpdatedOut any
+	if s, ok := updatedAt.(string); ok && s != "" {
+		actUpdatedOut = s
+	}
+	return map[string]any{
+		"character_id":        charID,
+		"character_name":      charName,
+		"activity_status":     cleanStatus,
+		"activity_text":       cleanText,
+		"activity_source":     cleanSource,
+		"activity_updated_at": actUpdatedOut,
+	}, nil
 }
 
 // UpsertSystem records discovered solar system intel.

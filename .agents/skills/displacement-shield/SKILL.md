@@ -1,0 +1,75 @@
+---
+name: displacement-shield
+description: Build, fit, activate, and maintain a Cycle 8 Mass Displacement Shield (`Displacement Shield`, `type_id: 99034`) in EVE Frontier. Use when crafting a Displacement Shield (`recipe_id: 342`), sourcing `Brine` / `Crude Matter` and intermediates, completing the `Shelter` (`system_shelter`) objective, or preparing a ship for safe offline/logged-out invulnerability.
+---
+
+# Mass Displacement Shield (Offline Protection)
+
+## Why It Matters — The Only Offline Protection in Cycle 8
+
+> [!IMPORTANT]
+> In Cycle 8, the **Mass Displacement Shield** (`Displacement Shield`, `type_id: 99034`) replaces legacy Refuge berthing and is the **only offline/logged-out protection in the game**.
+
+- **Invulnerable while raised and powered:** Takes **60 seconds** to rise. Once active, **nothing can damage your ship**, including while logged out — **only as long as the ship stays powered ON (`ship_powered: true`) with fuel in an online `Fuel Bay`**.
+- **Ship lockout while active:** While the shield is up, your ship **cannot move or use other modules**. Lower it before resuming flight, mining, combat, or industry.
+- **Power-off or empty fuel drops protection:** Calling `set_ship_power(on=false)` or letting fuel reach `0.0` immediately drops the shield and leaves the assembly completely exposed. Starter Crèche **Scavenger Drones** actively reclaim debris and unshielded logged-out assemblies.
+
+## Module Specs & Prerequisites
+
+Verified via `show_info(type_id=99034)`:
+
+- **Item:** `Displacement Shield` (`type_id: 99034`)
+- **Volume:** **`128 m³`** — requires a cargo bay with `>= 128 m³` free space. An unmerged starter Root Assembly's `12.3 m³` `Cargo Bin` cannot hold it; merge an `Assembly` first (for `362.1 m³` capacity) or expand storage before printing.
+- **Mass:** **`10,425.04 kg` (`~10.43 t`)** — inspect section connector load limits (`list_sections().sections[].load_t / limit_t`) before installing so connector load limits are not exceeded.
+- **Powergrid usage:** **`0.01 MW`** — minimal power draw, enabling long offline endurance once non-essential modules are offlined.
+- **Fitting slot:** Internal module (`list_fit_spots(item_id)` → `install_module(...)`).
+- **In-game objective:** Completes **`Shelter`** (`system_shelter`: *Print Displacement Shield* + *Install the Displacement Shield*).
+
+## How to Build One (`Emergency Printer`, `recipe_id: 342`)
+
+Print **`Mass Displacement Shield`** (`recipe_id: 342`) on an `Emergency Printer` (`type_id: 95302`): `40 s` run time, `max_runs: 5`, outputs `1× Displacement Shield` (`99034`) per run.
+
+### Verified Inputs & Sourcing
+
+| Input (`type_id`) | Qty / Run | How to Source or Craft |
+| --- | --- | --- |
+| `Structural Plate` (`98214`) | **970 units** | `Emergency Printer` `recipe_id: 69` (`150 units/run`, `5 s/run`, 7 runs = 1,050 units). Per run: `~1,354 kg` `Structural` + `Structural Metal Density` metal (e.g., `Nickel-iron`, `Copper`, `Platinoids`, `Tetrataenite`) and `~451 kg` `Reinforcement` + `Rock and Metal Density` mineral/metal (e.g., `Feldspar`, `Silica`, `Chromite-spinel`, `Olivine`, `Nickel-iron`). |
+| `Conductor Winding` (`98211`) | **40 units** | `Emergency Printer` `recipe_id: 66` (`20 units/run`, `10 s/run`, 2 runs). Per run: `1,032 kg` `Electrical Conduction` + `Metal Density` (e.g., `Nickel-iron`, `Copper`, `Schreibersite`, `Tetrataenite`, `Platinoids`). |
+| `Control Frame` (`98376`) | **3 units** | Fastest via `Emergency Processor` salvage refining (`Debris` `recipe_id: 158`, 10 units → 3 frames, `3 s`; `Cargo Debris` `157`, 5 → 8; `Industrial Waste` `154`, 5 → 8; `Salvaged Materials` `131`, 2 → 5; `Fossilized Exotronics` `130`, 1 → 10) or wreck loot. Alternatively print `Control Board` (`Emergency Printer` `recipe_id: 198`, `60 s` → 3 frames) using `1× Logic Die` (`recipe_id: 197`) + `0.0282 kg` `Feldspar`/`Silica` + `0.0207 kg` conductive metal. |
+| `Sensor Proof Mass` (`98183`) | **16 units** | `Emergency Printer` `recipe_id: 38` (`Proof Mass (Sensor)`, `1 unit/run`, `81 s/run`, **`max_runs: 5`** — queue as `5 + 5 + 5 + 1`). Per run: `46.7 kg` `Dense Stiffness` (e.g., `Nickel-iron`, `Copper`, `Chromite-spinel`, `Schreibersite`, `Tetrataenite`, `Ilmenite`, `Magnetite`, `Platinoids`). Printing all 16 takes ~21.6 minutes: verify cool shade (`external < 200 K`) or run `heat_watchdog.py` first in hot systems. |
+| `Brine` (`99483`) | **5.0 kg** | *(Key progression bottleneck.)* Refined via **`Crude Ore processing` (`recipe_id: 298`) on the `Emergency Printer`** (NOT `Emergency Processor`, which returns `unknown_recipe`): `30 units Crude Matter` (`99388`, `3 s/run`, `max_runs: 2`) → `24,360 kg C-Fuel`, `24,360 kg C-Salt`, and `24,360 kg Brine`. |
+
+### Sourcing `Crude Matter` for `Brine`
+
+- Check shared fleet intel first for known active Rifts:
+  ```bash
+  python3 .agents/skills/pilot/scripts/intel.py list rifts --status active
+  ```
+- Harvest `Crude Matter` (`type_id: 99388`) from a **Crude Rift** using an exterior **`Crude Matter Extractor`** (`95503`):
+  - Printed on `Emergency Printer` via `Crude Extractor` (`recipe_id: 102`, `100 s`): `1× Extractor Beam Head` (`recipe_id: 46`) + `83× Structural Plate` + `3× Control Frame` + `18× Signal Wiring` (`recipe_id: 65`).
+  - Loads a **Rift Mining Lens** (`charge group 4763`), **not** `Recycled M-Lens` (`83463`, which only fits `Cutting Laser`).
+
+### Build & Install Steps
+
+1. **Check space & thermal safety:** Verify `>= 128 m³` free capacity in a single bay via `list_cargo().containers` and confirm cool shade via `get_temperature()` (`external < 200 K`).
+2. **Verify recipe & dry-run:** Inspect inputs with `list_recipes(module_id=<printer_id>, recipe_id=342)` and run `preview_recipe(module_id=<printer_id>, recipe_id=342, runs=1)`.
+3. **Print & collect:** Start with `start_job(module_id=<printer_id>, recipe_id=342, runs=1)`, poll `list_industry()` until `state == "ready"` (or `wait_for_event(["industry_job_ready"])`), then call `collect_output(module_id=<printer_id>)`.
+4. **Check load limits & fit internally:** Locate the printed `Displacement Shield` `item_id` in `list_cargo()`, confirm section connector capacity via `list_sections()`, query `list_fit_spots(item_id=<shield_item_id>)`, and install via `install_module(...)`.
+5. **Inspect controls before enabling:** Check `list_modules()` and `list_abilities()` for the fitted shield. Do **not** switch it on until you are parked and ready to lock down the ship.
+
+## Pre-Logout / Going-Offline Invulnerability Checklist
+
+1. **Park in a safe, cool location:** Confirm `get_temperature()` shows safe shade (`external < 200 K`, never near a `Sun` or above `overheat_at`) and `list_ships()` shows `0` hostiles able to attack during the 60-second spool-up. Avoid parking starter assemblies inside the Crèche (`Scavenger Drones`).
+2. **Top off fuel & verify burn runway:** Check `get_vitals()` (`fuel`, per-tank breakdown, and fuel burn rate). Refuel (`refuel` / `refuel_at_dock`) so online `Fuel Bay`(s) cover your entire planned offline duration. Keep at least one `Fuel Bay` and a matching generator (`Emergency Generator` = `C-Fuel`/`D-Fuel`, `Crude Generator` = `C-Fuel`, `Field Generator` = `D-Fuel`) online — **never take all `Fuel Bay`s offline** (deadlocks breaker restart).
+3. **Shed non-essential power load:** Because the `Displacement Shield` draws only `0.01 MW` and locks out all other modules while raised anyway, offline high-draw optional modules (weapons, lasers, thrusters, scanners, printers) via `set_module_online(module_id, online=false)` to stretch fuel endurance while keeping **ship power ON**, at least one **Fuel Bay** online, and your **Generator** online.
+4. **Confirm ship power stays ON:** Verify `list_modules().ship_powered == true` and `power_load <= power_output` so the main breaker cannot trip.
+5. **Raise the shield & wait the full 60 seconds:** Inspect `list_modules()` and `list_abilities()` for the fitted `Displacement Shield` — switch it on via `set_module_online(module_id, online=true)` (if controlled by `power_switch`) and/or `activate_module(module_id)` (if it exposes an active ability) — then wait the full **60 seconds** and confirm it is active/raised before logging out or ending the session. Your ship remains vulnerable during the 60-second rise.
+6. **Resuming after login:** Check `get_vitals()`, `get_temperature()`, and `list_ships()` while still protected; once ready to maneuver or work, lower the shield (`deactivate_module` / `set_module_online(online=false)` per `list_modules()`/`list_abilities()`), bring required modules back online, call `open_view(view="inflight")`, and resume operations.
+
+## Pitfalls & Guardrails
+
+- **Never `set_ship_power(on=false)` when relying on the shield:** Powering off drops the Displacement Shield immediately.
+- **Zero-fuel drops protection & locks recovery:** Running a `Fuel Bay` to `0.0` drops the shield and triggers `Breaker tripped: No fuel`, blocking power-on and movement until refueled (`take`) or respawned.
+- **60 s rise is not an instant panic button:** You take full damage during the 60-second spool-up — relocate or clear hostiles first.
+- **`Crude Ore processing` (`298`) runs on `Emergency Printer`:** Calling it on `Emergency Processor` fails with `unknown_recipe`.
+- **Never auto-online in `power_up.py`:** Do not add `Displacement Shield` to `CORE_MODULE_PREFIXES` in `.agents/skills/pilot/scripts/aoo.py`, because raising it locks out propulsion and all other modules on startup.
