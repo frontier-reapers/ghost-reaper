@@ -13,7 +13,7 @@ Check `get_vitals()` (`fuel`, `fuel_capacity`, `fuel_burn_per_minute`, `fuel_min
 | --- | --- | --- |
 | **Green (Nominal)** | `>= 35%` capacity AND `>= 400 kg` (`>= 250 kg` single-bay starter hull) AND `>= 45 min` runway | Normal operations |
 | **Yellow (Caution)** | `< 35%` capacity OR `< 400 kg` (`< 200 kg` single-bay) OR `< 30 min` runway OR cannot cover round-trip Cast + 25% reserve | **Stop starting new expeditions.** Finish current safe step and refuel before any new Cast, stargate jump, combat, or long industrial job |
-| **Red (Critical Emergency)** | `< 15%` capacity (matches Ghost Reaper `fuel_low` alert and client `fuel_low` event) OR `< 200 kg` multi-bay (`< 100 kg` single-bay) OR `< 15 min` runway | **Immediate priority override:** preempt all non-survival objectives, update rider status (`python .agents/skills/pilot/scripts/activity.py set --character "<CHARACTER>" --text "CRITICAL FUEL: sourcing fuel in <SYSTEM>"`), shed non-essential modules, and make sourcing fuel the #1 goal until above Yellow |
+| **Red (Critical Emergency)** | `< 15%` capacity (matches Ghost Reaper `fuel_low` alert and client `fuel_low` event) OR `< 200 kg` multi-bay (`< 100 kg` single-bay) OR `< 15 min` runway | **Immediate autonomous priority override (do NOT pause to ask permission):** preempt all non-survival objectives, update rider status (`python .agents/skills/pilot/scripts/activity.py set --character "<CHARACTER>" --text "CRITICAL FUEL: sourcing fuel in <SYSTEM>"`), shed non-essential modules (and `jettison(item_ids=[...])` heavy common bulk ore if `payload_kg` makes a fuel-site Cast unaffordable), and make sourcing fuel the #1 goal until above Yellow |
 | **Black (Zero Fuel / Stranded)** | `fuel == 0` (`Breaker tripped: No fuel`) | Run immediate dead-ship checks: cargo `refuel`, offline `Fuel Bay` recovery, fitted `Stellar Array` with free cargo space, unpowered `take` within `2.5 km`, or confirmed swarm mutual aid; if none apply, transition immediately to the `self-destruct` skill |
 
 ### Mandatory Fuel Checkpoints
@@ -48,12 +48,13 @@ A powered ship burns fuel **continuously** — while flying, parked in space, **
 - **Cast / warp burn:** `warp_burn_per_second` plus `get_cast_quote().fuel_kg` / `fuel_travel_kg` (scales with ship `payload_kg` and distance). Casting with `arrival == 0.0` burns fuel while leaving the ship in place — always verify `arrival >= 1.0`.
 - **Powering off (`set_ship_power(on=false)`):** Stops fuel burn completely, **but** immediately drops a `Mass Displacement Shield` and leaves starter assemblies exposed to Crèche `Scavenger Drones`. Only power down when unshielded in verified safe, cool shade (`external < 200 K`, `0` hostiles).
 
-### Emergency Burn-Reduction Checklist
+### Emergency Burn-Reduction & Mass-Shedding Checklist
 
-1. Offline optional modules (`Cutting Laser`, weapons, scanners, `Emergency Printer`, `Emergency Processor`, `Cast Torch`es, `Leap Booster`s) via `set_module_online(module_id, online=false)` while keeping **at least one `Fuel Bay`** and your **Generator** online.
-2. Avoid `Leap` bursts; use standard sublight `fly_to` for short local hops.
-3. Keep `payload_kg` lean over the long term by stowing surplus materials/spares in depot storage (`storage` skill).
-4. If unshielded in verified cool safe shade while waiting or planning, call `set_ship_power(on=false)` to freeze burn.
+1. **Emergency mass shedding (`jettison`) — autonomous:** Hauling hundreds of tonnes of heavy common minerals (`Nickel-iron`, `Iron sulfide`, `Feldspar`, `Silica`, `Schreibersite`, `Tetrataenite`, `Pyroxene`) balloons `get_cast_quote().payload_kg` and can push in-system Cast fuel cost above `140–150+ kg`. When fuel is Yellow/Red and `get_cast_quote().fuel_short == true` (or Cast fuel exceeds remaining tank), **autonomously batch-jettison heavy common bulk ores via `jettison(item_ids=[...])`** without pausing for permission (one call accepts up to `200` stacks and counts once against the game's `5` jettisons per `5` minutes limit; keep `Organics`, `Water`, `Light Volatiles`, `Oxidiser`, `C-Salt`, `Brine`, modules, lenses, and rare salvage), then re-check `get_cast_quote()` and Cast to the fuel site immediately. If a fitted `Stellar Array` is stalled by a full hold on a dead/low-fuel ship, autonomously jettison a small low-value stack so `D-Fuel` can accumulate.
+2. Offline optional modules (`Cutting Laser`, weapons, scanners, `Emergency Printer`, `Emergency Processor`, `Cast Torch`es, `Leap Booster`s) via `set_module_online(module_id, online=false)` while keeping **at least one `Fuel Bay`** and your **Generator** online.
+3. Avoid `Leap` bursts; use standard sublight `fly_to` for short local hops.
+4. Keep `payload_kg` lean over the long term by stowing surplus materials/spares in depot storage (`storage` skill).
+5. If unshielded in verified cool safe shade while waiting or planning, call `set_ship_power(on=false)` to freeze burn.
 
 ## 4. Where to Get More Fuel (Ranked Fastest → Self-Sufficient)
 

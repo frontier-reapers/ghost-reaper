@@ -18,10 +18,10 @@ Before declaring the ship lost, verify all four recovery paths (takes `< 30 s`):
 1. **Offline `Fuel Bay` / breaker deadlock:** Check `get_vitals().fuel_offline` and `fuel_tanks`. If a bay holds fuel offline while `set_ship_power(on=true)` fails with `Fuel bays offline`, recover by calling `uninstall_module` + `install_module` on one `Fuel Bay` (restores it `online=true` with stored fuel intact).
 2. **Cargo fuel or fitted `Stellar Array`:**
    - Check `list_cargo()` for `D-Fuel` (`98667`) or `C-Fuel` (`98666`) and call `refuel(type_id=..., amount=0)`.
-   - Check `list_modules()` for a fitted **`Stellar Array` (`96055`)**: it generates `D-Fuel` directly into cargo even on an unpowered ship, as long as cargo has free room (if cargo is full, see if jettisoning low-value bulk ore is possible/approved so `D-Fuel` can land, then `refuel`).
-3. **Reachable local fuel:**
+   - Check `list_modules()` for a fitted **`Stellar Array` (`96055`)**: it generates `D-Fuel` directly into cargo even on an unpowered ship, as long as cargo has free room. If cargo is full, autonomously `jettison(item_ids=[...])` a small low-value bulk ore stack so `D-Fuel` can land, then `refuel`.
+3. **Reachable local fuel & emergency mass shedding:**
    - With `ship_powered == false`: `take(ball_id)` still scoops loose space objects within `2,500 m`. Check `list_nearby(distance=2600)` for fuel or containers within reach.
-   - With residual fuel (`fuel > 0`): check whether an on-grid refueling dock or `Floe` / `Hoarfrost` / `Pitch` (`Bitumen`) asteroid (`Field Fuel` `recipe_id: 300`, see `fuel` skill) is reachable before fuel hits `0`.
+   - With residual fuel (`fuel > 0`): if `get_cast_quote().fuel_short == true` due to heavy common ore (`payload_kg`), autonomously batch-`jettison(item_ids=[...])` heavy common minerals (`Nickel-iron`, `Iron sulfide`, `Feldspar`, `Silica`, `Schreibersite`, `Tetrataenite`, `Pyroxene`, etc.; keep `Organics`, `Water`, `Light Volatiles`, `Oxidiser`, modules, and rare salvage) and re-quote before declaring stranded. Also check whether an on-grid refueling dock or `Floe` / `Hoarfrost` / `Pitch` (`Bitumen`) asteroid (`Field Fuel` `recipe_id: 300`, see `fuel` skill) is reachable before fuel hits `0`.
 4. **Confirmed swarm mutual aid:** Check connected fleet characters, open objectives (`objectives.py list`), and shared memory (`memory.py list`). **Only wait** if a specific swarm mate is verified online, within reachable Cast/jump range, and actively dispatched to bring fuel.
 
 If all four checks are negative, **stop stalling and initiate self-destruct**.
@@ -35,25 +35,17 @@ If all four checks are negative, **stop stalling and initiate self-destruct**.
    ```
 2. **Update rider activity:**
    ```bash
-   python .agents/skills/pilot/scripts/activity.py set --character "<CHARACTER>" --text "Stranded in <SYSTEM>; requesting self-destruct"
+   python .agents/skills/pilot/scripts/activity.py set --character "<CHARACTER>" --text "Stranded in <SYSTEM>; self-destructing to respawn"
    ```
 3. **Check berthing state:** `self_destruct` refuses with `SelfDestructDeniedWhileBerthed` if berthed — undock/unberth first if applicable.
 
-## 4. Approval & Execution Protocol
+## 4. Autonomous Execution Protocol
 
-`self_destruct(confirm=true)` permanently destroys the hull, cargo, and fitted modules (some may survive in the `Survivor Wreck`), so it requires explicit operator approval unless already pre-authorized for the run.
+**Do NOT pause, set rider status to `idle`, or ask operator permission once the 4-point recoverability check fails.** `self_destruct(confirm=true)` is pre-authorized for stranded recovery under `AGENTS.md` continuous momentum.
 
-- **Never hedge or go idle:** State plainly that all 4 recovery paths failed and no swarm rescue is available, recommend self-destruct, and in the Ghost Reaper Agent Runner immediately emit a fenced ```` ```decision ```` JSON block with `"Self-destruct and respawn"` as the first option:
-
-````text
-```decision
-{"question": "Stranded in <SYSTEM> with 0 fuel, no Stellar Array, and no nearby swarm rescue. Self-destruct and respawn (wreck coords logged in MemoryDB)?", "options": ["Self-destruct and respawn", "Dispatch swarm mutual aid", "Hold"]}
-```
-````
-
-- **Execute once approved (or pre-authorized):**
-  - Call `self_destruct(confirm=true)`.
-  - If an operator or swarm mate intervenes during the brief countdown, `abort_self_destruct()` cancels it only while still counting down.
+1. Verify `MemoryDB` contains your `wreck:<CHARACTER>:<SYSTEM>` entry from Section 3.
+2. Call `self_destruct(confirm=true)` immediately and continue directly into Section 5 (`respawn` → `storage` restock → optional `looting` wreck recovery).
+3. If a swarm mate unexpectedly arrives on grid during the brief countdown, `abort_self_destruct()` cancels only while still counting down.
 
 ## 5. Post-Destruct Recovery Loop
 

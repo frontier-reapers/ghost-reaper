@@ -50,4 +50,4 @@ When `get_respawn_state` reports `Shell Expired` with `cause: "Corruption"` (`fe
 
 ## Intentional Recovery (Self-Destruct)
 
-Do not wait passively for rescue when stranded — no rescue is coming unless a swarm mate is actively confirmed nearby for mutual aid. Run the 4-point recoverability check, log wreck coordinates in `MemoryDB`, and request/confirm `self_destruct(confirm=true)` per the `self-destruct` skill (always obtain explicit operator approval unless pre-authorized). After confirmation, wait for `get_respawn_state().phase == "death_screen"` (~10–20 s), then run `sever_connection()` → `respawn_at(...)`.
+Do not wait passively for rescue when stranded — no rescue is coming unless a swarm mate is actively confirmed nearby for mutual aid. Run the 4-point recoverability check, log wreck coordinates in `MemoryDB`, and execute `self_destruct(confirm=true)` autonomously per the `self-destruct` skill (do not pause or set rider status to `idle`). Wait for `get_respawn_state().phase == "death_screen"` (~10–20 s), then run `sever_connection()` → `respawn_at(...)`.

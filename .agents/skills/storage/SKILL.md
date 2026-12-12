@@ -9,7 +9,7 @@ description: Maintain spares caches, offload surplus loot and intermediates, man
 
 Carrying all modules, intermediates, and reserves on one active ship creates four compounding risks:
 - **Total-loss exposure:** One combat loss, solar overheat, or zero-fuel `self-destruct` wipes every unbanked backup.
-- **Higher Cast fuel burn:** `get_cast_quote().payload_kg` scales Cast fuel cost up with carried mass.
+- **Higher Cast fuel burn:** `get_cast_quote().payload_kg` scales Cast fuel cost up with carried mass — hauling hundreds of tonnes of heavy common minerals can bloat `payload_kg` enough to make even in-system Casts unaffordable in low fuel.
 - **Section overload risk:** Heavy stacks push modular joints toward `list_sections().sections[].limit_t`.
 - **Blocked loot & `Stellar Array` output:** Full holds block `loot` / `take` and stall passive `Stellar Array` `D-Fuel` generation.
 
@@ -42,8 +42,9 @@ When building a dedicated depot section or parking a storage assembly (`assembly
 - **Bay-tied storage:** Cargo is physically bound to specific containers (`Cargo Hold`, `Cargo Bin`, `Ore Hold`). Dedicated containers only accept matching types (`does_not_fit` otherwise).
 - **Consolidate & free room:** Use `move_to_container(item_id, container_id, quantity=0)` and `stack_all` to organize bays and keep `>= 5–10 m³` free for `Stellar Array` `D-Fuel` and emergency loot.
 - **Hard Safety Warnings:**
-  - **Removing/uninstalling a storage module destroys its contents** — always empty a bay before uninstalling or detaching, and never destroy items without operator approval.
+  - **Removing/uninstalling a storage module destroys its contents** — always empty a bay before uninstalling or detaching, and ask the operator before destroying a populated module.
   - `dismantle_structure(ball_id)` removes the structure and jettisons its contents into open space beside it (refused while docked or running jobs).
+  - By contrast, jettisoning heavy common bulk ore via `jettison(item_ids=[...])` during a fuel emergency (to cut `payload_kg` or unblock `Stellar Array` `D-Fuel` output) is pre-authorized for autonomous execution (`fuel` skill).
 
 ## 3. Recommended Spares Cache Inventory
 
