@@ -1,5 +1,5 @@
 // Package collector polls connected EVE Frontier clients via the local
-// ARMY OF ONE CLI (armyofone / swarm) and syncs read-only telemetry to MemoryDB.
+// Ghost Protocol / ARMY OF ONE CLI (ghostprotocol / armyofone / swarm) and syncs read-only telemetry to MemoryDB.
 package collector
 
 import (
@@ -23,6 +23,19 @@ const (
 	DefaultPairScopes = "observe,nav,cargo,player,ship,combat,fleet,industry,build,character,social,ui,wallet"
 )
 
+// RequiredPairScopes returns the canonical list of ARMY OF ONE pairing scopes
+// required for full Ghost Reaper automation.
+func RequiredPairScopes() []string {
+	parts := strings.Split(DefaultPairScopes, ",")
+	out := make([]string, 0, len(parts))
+	for _, s := range parts {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
 type telemetryCmd struct {
 	key  string
 	name string
@@ -36,6 +49,10 @@ var telemetryCommands = []telemetryCmd{
 	{"temperature", "get_temperature"},
 	{"system", "get_system_map"},
 	{"modules", "list_modules"},
+	{"sections", "list_sections"},
+	{"cast", "get_cast_status"},
+	{"dock", "get_dock_status"},
+	{"industry", "list_industry"},
 	{"cargo", "list_cargo"},
 	{"ships", "list_ships"},
 	{"my_structures", "list_my_structures"},
@@ -43,56 +60,77 @@ var telemetryCommands = []telemetryCmd{
 	{"respawn", "get_respawn_state"},
 }
 
-// ResolveCLI locates the ARMY OF ONE binary across Windows, macOS, WSL, and Linux/Wine.
+// ResolveCLI locates the Ghost Protocol / ARMY OF ONE binary across Windows, macOS, WSL, and Linux/Wine.
 func ResolveCLI(serverName string) string {
-	if env := strings.TrimSpace(os.Getenv("ARMYOFONE_CLI")); env != "" {
-		return env
-	}
+	return resolveCLIWith(runtime.GOOS, os.Getenv, func(p string) bool {
+		_, err := os.Stat(p)
+		return err == nil
+	}, serverName)
+}
+
+func resolveCLICandidates(goos, home, winePrefix, serverName string) []string {
 	if serverName == "" {
-		serverName = "liminality"
+		serverName = "stillness"
+	}
+	otherServer := "stillness"
+	if strings.EqualFold(serverName, "stillness") {
+		otherServer = "liminality"
 	}
 
 	var candidates []string
-	home, _ := os.UserHomeDir()
-
-	switch runtime.GOOS {
+	switch goos {
 	case "windows":
-		candidates = append(candidates,
-			filepath.Join(`C:\CCP\EVE Frontier`, serverName, "bin64", "armyofone.exe"),
-			filepath.Join(`C:\CCP\EVE Frontier`, serverName, "bin64", "swarm.exe"),
-			filepath.Join(`C:\CCP\EVE Frontier\stillness\bin64\armyofone.exe`),
-			filepath.Join(`C:\CCP\EVE Frontier\liminality\bin64\armyofone.exe`),
-		)
+		for _, srv := range []string{serverName, otherServer} {
+			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
+				candidates = append(candidates, filepath.Join(`C:\CCP\EVE Frontier`, srv, "bin64", bin))
+			}
+		}
 	case "darwin":
-		candidates = append(candidates,
-			filepath.Join(home, "Library", "Application Support", "EVE Frontier", serverName, "bin64", "armyofone"),
-			filepath.Join(home, "Library", "Application Support", "EVE Frontier", serverName, "bin64", "swarm"),
-			"/Applications/EVE Frontier.app/Contents/Resources/bin64/armyofone",
-			"/Applications/EVE Frontier.app/Contents/Resources/bin64/swarm",
-		)
+		for _, srv := range []string{serverName, otherServer} {
+			for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
+				candidates = append(candidates, filepath.Join(home, "Library", "Application Support", "EVE Frontier", srv, "bin64", bin))
+			}
+		}
+		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
+			candidates = append(candidates, "/Applications/EVE Frontier.app/Contents/Resources/bin64/"+bin)
+		}
 	default: // linux / WSL
-		candidates = append(candidates,
-			filepath.Join("/mnt/c/CCP/EVE Frontier", serverName, "bin64", "armyofone.exe"),
-			filepath.Join("/mnt/c/CCP/EVE Frontier", serverName, "bin64", "swarm.exe"),
-			"/mnt/c/CCP/EVE Frontier/liminality/bin64/armyofone.exe",
-			"/mnt/c/CCP/EVE Frontier/stillness/bin64/armyofone.exe",
-		)
-		if wp := strings.TrimSpace(os.Getenv("WINEPREFIX")); wp != "" {
-			candidates = append(candidates,
-				filepath.Join(wp, "drive_c", "CCP", "EVE Frontier", serverName, "bin64", "armyofone.exe"),
-			)
+		for _, srv := range []string{serverName, otherServer} {
+			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
+				candidates = append(candidates,
+					"/mnt/c/CCP/EVE Frontier/"+srv+"/bin64/"+bin,
+					"/c/CCP/EVE Frontier/"+srv+"/bin64/"+bin,
+				)
+			}
+		}
+		if wp := strings.TrimSpace(winePrefix); wp != "" {
+			for _, srv := range []string{serverName, otherServer} {
+				for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
+					candidates = append(candidates, filepath.Join(wp, "drive_c", "CCP", "EVE Frontier", srv, "bin64", bin))
+				}
+			}
 		}
 	}
+	return candidates
+}
 
+func resolveCLIWith(goos string, getenv func(string) string, exists func(string) bool, serverName string) string {
+	for _, envKey := range []string{"GHOSTPROTOCOL_CLI", "ARMYOFONE_CLI"} {
+		if env := strings.TrimSpace(getenv(envKey)); env != "" {
+			return env
+		}
+	}
+	home, _ := os.UserHomeDir()
+	candidates := resolveCLICandidates(goos, home, getenv("WINEPREFIX"), serverName)
 	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
+		if exists(c) {
 			return c
 		}
 	}
 	if len(candidates) > 0 {
 		return candidates[0]
 	}
-	return "armyofone"
+	return "ghostprotocol"
 }
 
 type Collector struct {
@@ -113,6 +151,7 @@ type Collector struct {
 	prevAlerts          map[string]map[string]bool
 	pairingInFlight     map[string]bool
 	statsSurveyedSystem map[string]string
+	lastIntelScan       map[string]time.Time
 }
 
 func New(
@@ -124,6 +163,9 @@ func New(
 ) *Collector {
 	if pollInterval < time.Second {
 		pollInterval = time.Second
+	}
+	if program == "" {
+		program = strings.TrimSpace(os.Getenv("GHOSTPROTOCOL_PROGRAM"))
 	}
 	if program == "" {
 		program = strings.TrimSpace(os.Getenv("ARMYOFONE_PROGRAM"))
@@ -139,6 +181,7 @@ func New(
 		prevAlerts:          map[string]map[string]bool{},
 		pairingInFlight:     map[string]bool{},
 		statsSurveyedSystem: map[string]string{},
+		lastIntelScan:       map[string]time.Time{},
 	}
 }
 
@@ -204,7 +247,7 @@ func (c *Collector) Stop() {
 
 func (c *Collector) listClients() ([]map[string]any, error) {
 	if _, err := os.Stat(c.cliPath); err != nil {
-		return nil, fmt.Errorf("ARMY OF ONE CLI not found at %s", c.cliPath)
+		return nil, fmt.Errorf("Ghost Protocol / ARMY OF ONE CLI not found at %s", c.cliPath)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -223,10 +266,10 @@ func (c *Collector) listClients() ([]map[string]any, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, fmt.Errorf("armyofone list failed: %s", msg)
+		return nil, fmt.Errorf("ghostprotocol list failed: %s", msg)
 	}
 
-	raw := strings.TrimSpace(stdout.String())
+	raw := strings.TrimSpace(strings.TrimPrefix(stdout.String(), "\ufeff"))
 	if raw == "" {
 		return nil, nil
 	}
@@ -234,7 +277,7 @@ func (c *Collector) listClients() ([]map[string]any, error) {
 	dec.UseNumber()
 	var clients []map[string]any
 	if err := dec.Decode(&clients); err != nil {
-		return nil, fmt.Errorf("decode armyofone list: %w", err)
+		return nil, fmt.Errorf("decode ghostprotocol list: %w", err)
 	}
 	return clients, nil
 }
@@ -267,7 +310,7 @@ func (c *Collector) callCommandWithArgs(character, program, command string, argu
 	cmd.Stderr = &stderr
 
 	runErr := cmd.Run()
-	outStr := strings.TrimSpace(stdout.String())
+	outStr := strings.TrimSpace(strings.TrimPrefix(stdout.String(), "\ufeff"))
 	errStr := strings.TrimSpace(stderr.String())
 
 	var parsed map[string]any
@@ -343,44 +386,64 @@ func (c *Collector) PollOnce() map[string]any {
 			_ = c.db.UpsertSystem(sysMap, charName)
 		}
 
+		curSysID := ""
+		curSysName := ""
+		if sysMap, ok := snapshot["system"].(map[string]any); ok {
+			if sysMap["solar_system_id"] != nil {
+				curSysID = fmt.Sprintf("%v", sysMap["solar_system_id"])
+			}
+			curSysName, _ = sysMap["solar_system_name"].(string)
+		}
+		if curSysID == "" && client["solar_system_id"] != nil {
+			curSysID = fmt.Sprintf("%v", client["solar_system_id"])
+		}
+
+		shipPos := extractPosition(snapshot["ship"])
+		orbID, orbName := "", ""
+		if curSysID != "" && shipPos != nil {
+			orbID, orbName, _ = c.db.ResolveNearestOrbital(curSysID, shipPos[0], shipPos[1], shipPos[2])
+		}
+
 		if myStructs, ok := snapshot["my_structures"].(map[string]any); ok {
 			if rawList, ok := myStructs["structures"].([]any); ok && len(rawList) > 0 {
 				var structs []map[string]any
 				for _, item := range rawList {
 					if sm, ok := item.(map[string]any); ok {
+						if orbID != "" {
+							if _, hasOrb := sm["orbital_id"]; !hasOrb {
+								sm["orbital_id"] = orbID
+							}
+							if _, hasOrbName := sm["orbital_name"]; !hasOrbName && orbName != "" {
+								sm["orbital_name"] = orbName
+							}
+						}
 						structs = append(structs, sm)
 					}
 				}
-				sysID := ""
-				sysName := ""
-				if sysMap, ok := snapshot["system"].(map[string]any); ok {
-					if sysMap["solar_system_id"] != nil {
-						sysID = fmt.Sprintf("%v", sysMap["solar_system_id"])
-					}
-					sysName, _ = sysMap["solar_system_name"].(string)
-				}
-				_ = c.db.UpsertStructures(structs, charName, true, sysID, sysName)
+				_ = c.db.UpsertStructures(structs, charName, true, curSysID, curSysName)
 			}
 		}
 
+		c.ingestSnapshotIntel(charName, curSysID, curSysName, orbID, orbName, snapshot)
 		c.emitTransitionEvents(charID, charName, snapshot)
 		c.recordTelemetryEvent(charID, charName, snapshot)
 
 		_ = c.db.IngestTelemetryTick(charID, charName, snapshot, time.Now())
-		curSysID := ""
-		if sysMap, ok := snapshot["system"].(map[string]any); ok && sysMap["solar_system_id"] != nil {
-			curSysID = fmt.Sprintf("%v", sysMap["solar_system_id"])
-		} else if client["solar_system_id"] != nil {
-			curSysID = fmt.Sprintf("%v", client["solar_system_id"])
-		}
 		if curSysID != "" {
 			c.mu.Lock()
 			alreadySurveyed := c.statsSurveyedSystem[charID] == curSysID
+			lastScan := c.lastIntelScan[charID]
 			c.mu.Unlock()
 			if !alreadySurveyed {
-				c.syncCharacterMapStats(charID, charName, curSysID)
+				c.syncCharacterMapStats(charID, charName, curSysID, curSysName)
 				c.mu.Lock()
 				c.statsSurveyedSystem[charID] = curSysID
+				c.mu.Unlock()
+			}
+			if !alreadySurveyed || time.Since(lastScan) >= 60*time.Second {
+				c.syncCharacterGalacticIntel(charID, charName, curSysID, curSysName, shipPos)
+				c.mu.Lock()
+				c.lastIntelScan[charID] = time.Now()
 				c.mu.Unlock()
 			}
 		}
@@ -408,6 +471,17 @@ func (c *Collector) PollOnce() map[string]any {
 	return map[string]any{"ok": true, "connected": len(activeIDs)}
 }
 
+// IsClientHung returns true when a client's heartbeat has advanced more than
+// 15 seconds past its last game_tick_at timestamp.
+func IsClientHung(heartbeatVal, gameTickVal any) bool {
+	hb, okHB := toFloat(heartbeatVal)
+	gt, okGT := toFloat(gameTickVal)
+	if !okHB || !okGT || hb <= 0 || gt <= 0 {
+		return false
+	}
+	return (hb - gt) > 15.0
+}
+
 func (c *Collector) collectCharacter(client map[string]any, charID, charName string) map[string]any {
 	errs := map[string]string{}
 	snapshot := map[string]any{
@@ -417,8 +491,14 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 		"instance_id":    client["instance_id"],
 		"pid":            client["pid"],
 		"heartbeat":      client["heartbeat"],
+		"game_tick_at":   client["game_tick_at"],
+		"root":           client["root"],
+		"ghost":          client["ghost"],
 		"collected_at":   db.UTCNow(),
 		"errors":         errs,
+	}
+	if IsClientHung(client["heartbeat"], client["game_tick_at"]) {
+		snapshot["client_hung"] = true
 	}
 	if client["solar_system_id"] != nil {
 		snapshot["solar_system_id"] = fmt.Sprintf("%v", client["solar_system_id"])
@@ -449,20 +529,217 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 		}
 		snapshot[tc.key] = res
 	}
+
+	if modsMap, ok := snapshot["modules"].(map[string]any); ok {
+		if modsList, ok := modsMap["modules"].([]any); ok {
+			var nests []map[string]any
+			for _, rawMod := range modsList {
+				mod, ok := rawMod.(map[string]any)
+				if !ok {
+					continue
+				}
+				tname, _ := mod["type_name"].(string)
+				low := strings.ToLower(tname)
+				if (strings.Contains(low, "nest") || strings.Contains(low, "shell stable")) && mod["module_id"] != nil {
+					if nestRes, err := c.callCommandWithArgs(charName, effectiveProgram, "list_nest", map[string]any{"module_id": mod["module_id"]}); err == nil && nestRes != nil {
+						nests = append(nests, map[string]any{
+							"module_id": mod["module_id"],
+							"type_name": tname,
+							"data":      nestRes,
+						})
+					}
+				}
+			}
+			if len(nests) > 0 {
+				snapshot["nest"] = nests
+			}
+		}
+	}
 	return snapshot
 }
 
-func (c *Collector) syncCharacterMapStats(charID, charName, solarSystemID string) {
+func extractPosition(obj any) *[3]float64 {
+	m, ok := obj.(map[string]any)
+	if !ok || m == nil {
+		return nil
+	}
+	posList, ok := m["position"].([]any)
+	if !ok || len(posList) != 3 {
+		return nil
+	}
+	x, okX := toFloat(posList[0])
+	y, okY := toFloat(posList[1])
+	z, okZ := toFloat(posList[2])
+	if !okX || !okY || !okZ {
+		return nil
+	}
+	return &[3]float64{x, y, z}
+}
+
+func (c *Collector) effectiveProgramFor(charID string) (string, bool) {
 	effectiveProgram := c.program
 	if pairing, err := c.db.GetPairing(charID); err == nil && pairing != nil {
 		if pairing["status"] == "disconnected" {
-			return
+			return "", false
 		}
 		if pairing["status"] == "paired" {
 			if p, ok := pairing["program_name"].(string); ok && p != "" {
 				effectiveProgram = p
 			}
 		}
+	}
+	return effectiveProgram, true
+}
+
+func (c *Collector) ingestSnapshotIntel(charName, sysID, sysName, orbID, orbName string, snapshot map[string]any) {
+	if sysID == "" {
+		return
+	}
+	if shipsWrap, ok := snapshot["ships"].(map[string]any); ok {
+		if list, ok := shipsWrap["ships"].([]any); ok {
+			type npcAgg struct {
+				npcType  string
+				npcName  string
+				count    int
+				attacked bool
+			}
+			byType := map[string]*npcAgg{}
+			for _, raw := range list {
+				sm, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				isNPC, _ := sm["npc"].(bool)
+				if !isNPC {
+					isNPC, _ = sm["is_npc"].(bool)
+				}
+				if !isNPC {
+					continue
+				}
+				npcType, _ := sm["type_name"].(string)
+				npcType = strings.TrimSpace(npcType)
+				if npcType == "" {
+					npcType, _ = sm["name"].(string)
+					npcType = strings.TrimSpace(npcType)
+				}
+				if npcType == "" {
+					npcType = "Unknown NPC"
+				}
+				npcName, _ := sm["name"].(string)
+				npcName = strings.TrimSpace(npcName)
+				attacking, _ := sm["attacking_me"].(bool)
+				targeting, _ := sm["targeting_me"].(bool)
+				hostile, _ := sm["hostile"].(bool)
+				agg, exists := byType[npcType]
+				if !exists {
+					agg = &npcAgg{npcType: npcType, npcName: npcName}
+					byType[npcType] = agg
+				}
+				agg.count++
+				if attacking || targeting || hostile {
+					agg.attacked = true
+				}
+			}
+			for _, agg := range byType {
+				_, _ = c.db.UpsertNPCSighting(db.NPCSightingInput{
+					SolarSystemID:   sysID,
+					SolarSystemName: sysName,
+					OrbitalID:       orbID,
+					OrbitalName:     orbName,
+					NPCType:         agg.npcType,
+					NPCName:         agg.npcName,
+					CountOnGrid:     agg.count,
+					AttackedPlayer:  agg.attacked,
+					SeenBy:          charName,
+				})
+				if agg.attacked && orbID != "" {
+					_, _ = c.db.UpsertOrbital(db.OrbitalInput{
+						SolarSystemID:   sysID,
+						SolarSystemName: sysName,
+						OrbitalID:       orbID,
+						OrbitalName:     orbName,
+						SafetyStatus:    "dangerous",
+						SafetyNotes:     fmt.Sprintf("Hostile NPC (%s) observed attacking/targeting", agg.npcType),
+						SafetySource:    "auto",
+						DiscoveredBy:    charName,
+					})
+				}
+			}
+		}
+	}
+
+	if tempWrap, ok := snapshot["temperature"].(map[string]any); ok && orbID != "" {
+		tState, _ := tempWrap["state"].(string)
+		if tState == "overheated" || tState == "critical" {
+			_, _ = c.db.UpsertOrbital(db.OrbitalInput{
+				SolarSystemID:   sysID,
+				SolarSystemName: sysName,
+				OrbitalID:       orbID,
+				OrbitalName:     orbName,
+				SafetyStatus:    "dangerous",
+				SafetyNotes:     fmt.Sprintf("Thermal hazard (%s)", tState),
+				SafetySource:    "auto",
+				DiscoveredBy:    charName,
+			})
+		}
+	}
+}
+
+func (c *Collector) recordRiftSighting(charID, charName string, in db.RiftInput) {
+	rec, isNew, err := c.db.UpsertRift(in)
+	if err != nil || !isNew {
+		return
+	}
+	sysLabel := in.SolarSystemName
+	if sysLabel == "" {
+		sysLabel = in.SolarSystemID
+	}
+	loc := sysLabel
+	if in.OrbitalName != "" {
+		loc = fmt.Sprintf("%s @ %s", sysLabel, in.OrbitalName)
+	}
+	_ = c.db.RecordEvent("rift_sighted", "warn", fmt.Sprintf("%s sighted rift %s in %s", charName, in.RiftName, loc), charID, charName, map[string]any{
+		"solar_system_id": in.SolarSystemID,
+		"rift_id":         in.RiftID,
+		"rift_name":       in.RiftName,
+		"orbital_name":    in.OrbitalName,
+		"record":          rec,
+	})
+	if c.onUpdate != nil {
+		c.onUpdate(map[string]any{"type": "intel_update", "data_type": "rifts"})
+	}
+}
+
+func isResourceNearbyObject(obj map[string]any) (string, string, bool) {
+	tname, _ := obj["type_name"].(string)
+	gname, _ := obj["group_name"].(string)
+	oname, _ := obj["name"].(string)
+	tTrim := strings.TrimSpace(tname)
+	if db.RawMineableTypes[tTrim] {
+		return tTrim, tTrim, true
+	}
+	combined := strings.ToLower(tname + " " + gname + " " + oname)
+	for _, kw := range []string{"asteroid", "ore", "wreck", "salvage", "debris", "husk", "crude", "bitumen", "pitch", "cache", "cinderwrack", "floe", "hoarfrost"} {
+		if strings.Contains(combined, kw) {
+			resName := tTrim
+			if resName == "" {
+				resName = strings.TrimSpace(oname)
+			}
+			if resName == "" {
+				resName = strings.TrimSpace(gname)
+			}
+			if resName != "" {
+				return resName, tTrim, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func (c *Collector) syncCharacterMapStats(charID, charName, solarSystemID, solarSystemName string) {
+	effectiveProgram, ok := c.effectiveProgramFor(charID)
+	if !ok {
+		return
 	}
 
 	if known, err := c.callCommandWithArgs(charName, effectiveProgram, "list_known_systems", map[string]any{"limit": 25}); err == nil && known != nil {
@@ -480,14 +757,276 @@ func (c *Collector) syncCharacterMapStats(charID, charName, solarSystemID string
 
 	if lm, err := c.callCommandWithArgs(charName, effectiveProgram, "list_landmarks", map[string]any{}); err == nil && lm != nil {
 		var landmarks []map[string]any
+		var orbBatch []db.OrbitalInput
 		if raw, ok := lm["landmarks"].([]any); ok {
 			for _, item := range raw {
 				if m, ok := item.(map[string]any); ok {
 					landmarks = append(landmarks, m)
+					oid := ""
+					if v := m["ball_id"]; v != nil {
+						oid = fmt.Sprintf("%v", v)
+					} else if v := m["item_id"]; v != nil {
+						oid = fmt.Sprintf("%v", v)
+					} else if v, ok := m["name"].(string); ok {
+						oid = v
+					}
+					oname, _ := m["name"].(string)
+					okind, _ := m["kind"].(string)
+					pos := extractPosition(m)
+					var px, py, pz *float64
+					if pos != nil {
+						px, py, pz = &pos[0], &pos[1], &pos[2]
+					}
+					if oid != "" {
+						orbBatch = append(orbBatch, db.OrbitalInput{
+							SolarSystemID:   solarSystemID,
+							SolarSystemName: solarSystemName,
+							OrbitalID:       oid,
+							OrbitalName:     oname,
+							OrbitalKind:     okind,
+							PosX:            px,
+							PosY:            py,
+							PosZ:            pz,
+							DiscoveredBy:    charName,
+						})
+					}
+					if db.IsRiftText(oname) || db.IsRiftText(okind) {
+						c.recordRiftSighting(charID, charName, db.RiftInput{
+							SolarSystemID:   solarSystemID,
+							SolarSystemName: solarSystemName,
+							RiftID:          oid,
+							RiftName:        oname,
+							RiftType:        okind,
+							Status:          "active",
+							PosX:            px,
+							PosY:            py,
+							PosZ:            pz,
+							SeenBy:          charName,
+						})
+					}
 				}
 			}
 		}
 		_ = c.db.RecordOrbitals(charID, charName, solarSystemID, landmarks)
+		_ = c.db.UpsertOrbitalsBatch(solarSystemID, solarSystemName, charName, orbBatch)
+	}
+}
+
+func (c *Collector) syncCharacterGalacticIntel(charID, charName, solarSystemID, solarSystemName string, shipPos *[3]float64) {
+	effectiveProgram, ok := c.effectiveProgramFor(charID)
+	if !ok || solarSystemID == "" {
+		return
+	}
+
+	shipOrbID, shipOrbName := "", ""
+	if shipPos != nil {
+		shipOrbID, shipOrbName, _ = c.db.ResolveNearestOrbital(solarSystemID, shipPos[0], shipPos[1], shipPos[2])
+	}
+
+	if sitesRes, err := c.callCommandWithArgs(charName, effectiveProgram, "list_sites", map[string]any{}); err == nil && sitesRes != nil {
+		if raw, ok := sitesRes["sites"].([]any); ok {
+			var orbBatch []db.OrbitalInput
+			for _, item := range raw {
+				sm, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				sid := ""
+				if sm["ball_id"] != nil {
+					sid = fmt.Sprintf("%v", sm["ball_id"])
+				} else if sm["site_id"] != nil {
+					sid = fmt.Sprintf("%v", sm["site_id"])
+				} else if n, ok := sm["name"].(string); ok {
+					sid = n
+				}
+				sname, _ := sm["name"].(string)
+				if sname == "" {
+					sname, _ = sm["title"].(string)
+				}
+				skind, _ := sm["kind"].(string)
+				if skind == "" {
+					skind = "Site"
+				}
+				pos := extractPosition(sm)
+				var px, py, pz *float64
+				if pos != nil {
+					px, py, pz = &pos[0], &pos[1], &pos[2]
+				}
+				if sid != "" {
+					orbBatch = append(orbBatch, db.OrbitalInput{
+						SolarSystemID:   solarSystemID,
+						SolarSystemName: solarSystemName,
+						OrbitalID:       sid,
+						OrbitalName:     sname,
+						OrbitalKind:     "Site",
+						PosX:            px,
+						PosY:            py,
+						PosZ:            pz,
+						DiscoveredBy:    charName,
+					})
+				}
+				if db.IsRiftText(sname) || db.IsRiftText(skind) {
+					var distPtr *float64
+					if d, ok := toFloat(sm["distance"]); ok {
+						distPtr = &d
+					}
+					c.recordRiftSighting(charID, charName, db.RiftInput{
+						SolarSystemID:   solarSystemID,
+						SolarSystemName: solarSystemName,
+						OrbitalID:       shipOrbID,
+						OrbitalName:     shipOrbName,
+						RiftID:          sid,
+						RiftName:        sname,
+						RiftType:        skind,
+						Status:          "active",
+						PosX:            px,
+						PosY:            py,
+						PosZ:            pz,
+						DistanceM:       distPtr,
+						SeenBy:          charName,
+					})
+				}
+			}
+			_ = c.db.UpsertOrbitalsBatch(solarSystemID, solarSystemName, charName, orbBatch)
+		}
+	}
+
+	if sigRes, err := c.callCommandWithArgs(charName, effectiveProgram, "list_signatures", map[string]any{}); err == nil && sigRes != nil {
+		if raw, ok := sigRes["signatures"].([]any); ok {
+			for _, item := range raw {
+				sm, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				title, _ := sm["title"].(string)
+				name, _ := sm["name"].(string)
+				tname, _ := sm["type_name"].(string)
+				kind, _ := sm["kind"].(string)
+				label := title
+				if label == "" {
+					label = name
+				}
+				if db.IsRiftText(title) || db.IsRiftText(name) || db.IsRiftText(tname) || db.IsRiftText(kind) {
+					rid := ""
+					if sm["scan_id"] != nil {
+						rid = fmt.Sprintf("%v", sm["scan_id"])
+					} else if sm["ball_id"] != nil {
+						rid = fmt.Sprintf("%v", sm["ball_id"])
+					} else {
+						rid = label
+					}
+					var distPtr *float64
+					if d, ok := toFloat(sm["distance"]); ok {
+						distPtr = &d
+					}
+					c.recordRiftSighting(charID, charName, db.RiftInput{
+						SolarSystemID:   solarSystemID,
+						SolarSystemName: solarSystemName,
+						OrbitalID:       shipOrbID,
+						OrbitalName:     shipOrbName,
+						RiftID:          rid,
+						RiftName:        label,
+						RiftType:        "Signature Rift",
+						Status:          "active",
+						DistanceM:       distPtr,
+						SeenBy:          charName,
+					})
+				}
+			}
+		}
+	}
+
+	if visRes, err := c.callCommandWithArgs(charName, effectiveProgram, "list_visible_structures", map[string]any{}); err == nil && visRes != nil {
+		if raw, ok := visRes["structures"].([]any); ok && len(raw) > 0 {
+			var structs []map[string]any
+			for _, item := range raw {
+				if sm, ok := item.(map[string]any); ok {
+					orbID, orbName := shipOrbID, shipOrbName
+					if stPos := extractPosition(sm); stPos != nil {
+						if oid, oname, found := c.db.ResolveNearestOrbital(solarSystemID, stPos[0], stPos[1], stPos[2]); found {
+							orbID, orbName = oid, oname
+						}
+					}
+					if orbID != "" {
+						sm["orbital_id"] = orbID
+						sm["orbital_name"] = orbName
+					}
+					structs = append(structs, sm)
+				}
+			}
+			_ = c.db.UpsertStructures(structs, charName, false, solarSystemID, solarSystemName)
+		}
+	}
+
+	if nearRes, err := c.callCommandWithArgs(charName, effectiveProgram, "list_nearby", map[string]any{
+		"distance":       200000,
+		"skip_group_ids": []int{226, 227},
+	}); err == nil && nearRes != nil {
+		if raw, ok := nearRes["objects"].([]any); ok {
+			for _, item := range raw {
+				obj, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				orbID, orbName := shipOrbID, shipOrbName
+				objPos := extractPosition(obj)
+				if objPos != nil {
+					if oid, oname, found := c.db.ResolveNearestOrbital(solarSystemID, objPos[0], objPos[1], objPos[2]); found {
+						orbID, orbName = oid, oname
+					}
+				}
+				oname, _ := obj["name"].(string)
+				tname, _ := obj["type_name"].(string)
+				gname, _ := obj["group_name"].(string)
+				if db.IsRiftText(oname) || db.IsRiftText(tname) || db.IsRiftText(gname) {
+					rid := ""
+					if obj["ball_id"] != nil {
+						rid = fmt.Sprintf("%v", obj["ball_id"])
+					} else {
+						rid = oname
+					}
+					var px, py, pz, distPtr *float64
+					if objPos != nil {
+						px, py, pz = &objPos[0], &objPos[1], &objPos[2]
+					}
+					if d, ok := toFloat(obj["distance"]); ok {
+						distPtr = &d
+					}
+					label := oname
+					if label == "" {
+						label = tname
+					}
+					c.recordRiftSighting(charID, charName, db.RiftInput{
+						SolarSystemID:   solarSystemID,
+						SolarSystemName: solarSystemName,
+						OrbitalID:       orbID,
+						OrbitalName:     orbName,
+						RiftID:          rid,
+						RiftName:        label,
+						RiftType:        tname,
+						Status:          "active",
+						PosX:            px,
+						PosY:            py,
+						PosZ:            pz,
+						DistanceM:       distPtr,
+						SeenBy:          charName,
+					})
+					continue
+				}
+				if resName, srcType, isRes := isResourceNearbyObject(obj); isRes {
+					_, _ = c.db.UpsertResource(db.ResourceInput{
+						SolarSystemID:    solarSystemID,
+						SolarSystemName:  solarSystemName,
+						OrbitalID:        orbID,
+						OrbitalName:      orbName,
+						ResourceName:     resName,
+						ResourceCategory: db.ClassifyResourceCategory(resName, srcType, gname),
+						SourceObjectType: srcType,
+						SeenBy:           charName,
+					})
+				}
+			}
+		}
 	}
 }
 
@@ -718,10 +1257,7 @@ func (c *Collector) emitTransitionEvents(charID, charName string, snapshot map[s
 		if list, ok := shipsMap["ships"].([]any); ok {
 			for _, item := range list {
 				if sm, ok := item.(map[string]any); ok {
-					h, _ := sm["hostile"].(bool)
-					npc, _ := sm["is_npc"].(bool)
-					disp, _ := sm["disposition"].(string)
-					if h || npc || disp == "hostile" || disp == "enemy" {
+					if db.IsHostileShip(sm) {
 						hostiles++
 					}
 				}
@@ -731,6 +1267,26 @@ func (c *Collector) emitTransitionEvents(charID, charName string, snapshot map[s
 	if hostiles > 0 {
 		activeAlerts["hostiles_on_grid"] = true
 	}
+	if hung, _ := snapshot["client_hung"].(bool); hung {
+		activeAlerts["client_hung"] = true
+	}
+	if secWrap, ok := snapshot["sections"].(map[string]any); ok {
+		if secList, ok := secWrap["sections"].([]any); ok {
+			for _, rawSec := range secList {
+				sec, ok := rawSec.(map[string]any)
+				if !ok {
+					continue
+				}
+				mark, _ := sec["load_mark"].(string)
+				loadT, okLoad := toFloat(sec["load_t"])
+				limitT, okLimit := toFloat(sec["limit_t"])
+				if strings.TrimSpace(mark) != "" || (okLoad && okLimit && limitT > 0 && loadT/limitT >= 0.90) {
+					activeAlerts["section_overload"] = true
+					break
+				}
+			}
+		}
+	}
 
 	labels := map[string]string{
 		"fuel_low":         fmt.Sprintf("%s fuel below 15%%", charName),
@@ -738,12 +1294,14 @@ func (c *Collector) emitTransitionEvents(charID, charName string, snapshot map[s
 		"heat_warning":     fmt.Sprintf("%s thermal state: %s", charName, tempState),
 		"shell_degraded":   fmt.Sprintf("%s Shell condition: %s", charName, shellCond),
 		"hostiles_on_grid": fmt.Sprintf("%s detected %d hostile(s) on grid", charName, hostiles),
+		"client_hung":      fmt.Sprintf("%s client appears hung (game_tick_at stalled behind heartbeat)", charName),
+		"section_overload": fmt.Sprintf("%s assembly section load >= 90%% of limit", charName),
 	}
 
 	for alert := range activeAlerts {
 		if !prevAlerts[alert] {
 			sev := "warn"
-			if alert == "hull_damaged" || alert == "heat_warning" || alert == "hostiles_on_grid" {
+			if alert == "hull_damaged" || alert == "heat_warning" || alert == "hostiles_on_grid" || alert == "client_hung" {
 				sev = "critical"
 			}
 			_ = c.db.RecordEvent(alert, sev, labels[alert], charID, charName, nil)

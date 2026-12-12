@@ -13,7 +13,7 @@ Ghost Reaper separates **local telemetry/memory** from **optional agent executio
 ### 1. Local Telemetry & Shared Memory (No External Uploads)
 - **Loopback-only HTTP server:** Refuses non-loopback `--host` bindings and enforces loopback `RemoteAddr`, strict `Host` + port allowlisting, `Origin`/`Sec-Fetch-Site` checks, and CSRF guards across all routes (`http://127.0.0.1:8787` by default).
 - **Local storage permissions:** Stores SQLite state (`memory.db`) and run transcripts (`run-logs/*.jsonl`) inside `0700` directories with `0600` file permissions on Unix.
-- **No telemetry uploads:** Telemetry polling only invokes EVE Frontier's official local **ARMY OF ONE** CLI (`armyofone` / `swarm`) and writes to your local SQLite database.
+- **No telemetry uploads:** Telemetry polling only invokes EVE Frontier's official local **Ghost Protocol** (formerly **ARMY OF ONE**) CLI (`ghostprotocol` / `armyofone` / `swarm`) and writes to your local SQLite database.
 
 ### 2. Agent Runner & External MCPs (Operator-Configured Destinations)
 - **External model CLIs:** When you launch a run in the **AGENT RUNNER** tab, Ghost Reaper spawns your locally installed CLI (`agy`, `pi`, `gemini`, `codex`, `claude`, `opencode`, or `grok`). Those CLIs send prompts, working-directory context, and tool outputs to whichever model provider/API you configured them with.
@@ -22,9 +22,9 @@ Ghost Reaper separates **local telemetry/memory** from **optional agent executio
 - **Local run transcripts:** Run streams are logged as JSONL files under `<db-dir>/run-logs/<run-id>.jsonl` (`0600` permissions; e.g., `%APPDATA%\ghost-reaper\run-logs\` or `./data/run-logs/`). Inspect or delete files in that folder at any time to purge conversation transcripts.
 
 ### 3. Pairing Scopes & In-Game Control
-- **No passwords or seed phrases:** Ghost Reaper never asks for or stores game passwords or private keys. Keys stay inside EVE Frontier's own local ARMY OF ONE registry.
+- **No passwords or seed phrases:** Ghost Reaper never asks for or stores game passwords or private keys. Keys stay inside EVE Frontier's own local Ghost Protocol / ARMY OF ONE registry.
 - **Why full scopes (including `wallet`) are requested:** Clicking **PAIR** (or **RE-PAIR**) requests `observe,nav,cargo,player,ship,combat,fleet,industry,build,character,social,ui,wallet`. The `wallet` scope allows headless/windowless game clients to sign ship power-on and on-chain in-space actions programmatically; all other scopes enable telemetry, flight, cargo, industry, and combat automation.
-- **Explicit consent & revocation:** Pairing always opens an **Allow / Deny** dialog inside EVE Frontier. Use **DISCONNECT** in the dashboard to pause Ghost Reaper telemetry locally, and revoke access permanently at any time inside EVE Frontier under **Settings → ARMY OF ONE / External Programs**.
+- **Explicit consent & revocation:** Pairing always opens an **Allow / Deny** dialog inside EVE Frontier. Use **DISCONNECT** in the dashboard to pause Ghost Reaper telemetry locally, and revoke access permanently at any time inside EVE Frontier under **Settings → GHOST PROTOCOL** (or **ARMY OF ONE / External Programs**).
 
 ---
 
@@ -40,7 +40,7 @@ Ghost Reaper separates **local telemetry/memory** from **optional agent executio
 ### Step 1 — Enable External Programs in EVE Frontier
 
 1. Open **EVE Frontier** and log into one or more characters.
-2. Go to **Settings → ARMY OF ONE / External Programs** and turn on **Allow external programs**.
+2. Go to **Settings → GHOST PROTOCOL** (or **ARMY OF ONE / External Programs**) and turn on **Allow external programs**.
 
 ### Step 2 — Download Ghost Reaper (or Run from Source)
 
@@ -94,15 +94,15 @@ gh attestation verify ./ghost-reaper-windows-amd64.exe --repo Scetrov/ghost-reap
   ```
   *(On macOS, Gatekeeper will prompt for unsigned binaries under **System Settings → Privacy & Security**.)*
 
-Ghost Reaper starts at **http://127.0.0.1:8787**, opens your browser, and adds a tray/menu bar icon (**Open Dashboard**, **Poll Telemetry Now**, **Quit**). It defaults to the `liminality` test server; if you play on `stillness`, launch with `--server stillness` (or set `--cli` / `ARMYOFONE_CLI`).
+Ghost Reaper starts at **http://127.0.0.1:8787**, opens your browser, and adds a tray/menu bar icon (**Open Dashboard**, **Poll Telemetry Now**, **Quit**). It defaults to `stillness`; if you play on the `liminality` test server, launch with `--server liminality` (or set `--cli` / `GHOSTPROTOCOL_CLI` / `ARMYOFONE_CLI`).
 
 ### Step 5 — Pair Your Characters
 
-Before clicking **PAIR**, verify you are ready to grant the full ARMY OF ONE scopes (including `wallet` for headless ship power-on and agent actions):
+Before clicking **PAIR**, verify you are ready to grant the full Ghost Protocol scopes (including `wallet` for headless ship power-on and agent actions):
 
 1. Under **LIVE CHARACTERS**, unpaired characters show a **`NOT PAIRED`** badge and a **`PAIR`** button.
 2. Click **`PAIR`**, then switch to that EVE Frontier window and click **Allow** on the pairing popup.
-3. The card updates to **`PAIRED (ghost-reaper +WALLET)`** and begins streaming telemetry, showing **`RE-PAIR`** and **`DISCONNECT`** actions.
+3. The card updates to **`PAIRED`** (or red **`TOO FEW SCOPES`** if paired with fewer permissions than required) and begins streaming telemetry, showing **`RE-PAIR`** and **`DISCONNECT`** actions.
 
 > [!TIP]
 > Denying or closing the in-game popup triggers a ~3-minute cooldown; the card displays a live countdown timer until pairing is available again.
@@ -147,9 +147,9 @@ ghost-reaper backup ./memory-backup.db
 ### Go Binary CLI Options
 
 ```bash
-# Serve against 'stillness' on a custom loopback port or with an explicit CLI path
-ghost-reaper serve --server stillness --port 8787
-ghost-reaper serve --cli "/path/to/armyofone" --program ghost-reaper
+# Serve against 'liminality' on a custom loopback port or with an explicit CLI path
+ghost-reaper serve --server liminality --port 8787
+ghost-reaper serve --cli "/path/to/ghostprotocol" --program ghost-reaper
 
 # Run headless (no tray icon, do not auto-open browser)
 ghost-reaper serve --no-tray --no-open

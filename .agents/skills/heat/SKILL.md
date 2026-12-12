@@ -1,9 +1,18 @@
 ---
 name: heat
-description: Manage ship overheating, solar thermal exposure, and Shell heat injuries in EVE Frontier. Use when temperature rises near a star, `get_temperature` reports overheated/critical, `get_shell_status` shows armed/triggered Heat, or deciding when to move into shade or use a Thermal Salve.
+description: Manage ship overheating, solar thermal exposure, and Shell heat injuries in EVE Frontier. Use when temperature rises near a star, `get_temperature` reports overheated/critical, `get_shell_status` shows armed/triggered Heat, deciding when to move into shade or use a Thermal Salve, or evaluating destinations near a Sun (never warp/cast to a Sun).
 ---
 
 # Heat & Thermal Survival
+
+## Never Warp or Cast to a Sun
+
+> [!CAUTION]
+> **Warping or casting directly to a Sun (`Sun` landmark) is almost always death — never do it**, including for scouting or trilateration vantage points.
+
+- **Cannot cast out:** You cannot cast out once stranded at the sun, leaving no escape before heat kills the Shell.
+- **No shelter:** There are no asteroids, docks, or shade cover at the star warp-in point to block solar flux, so external and internal temperature spike rapidly to fatal levels (also throttling generator output and destroying the Shell).
+- **Use safe destinations instead:** Always cast to planets, moons, Lagrange points, stargates, sites, or structures — never a star.
 
 ## Mechanics & Thresholds
 

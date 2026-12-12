@@ -81,11 +81,11 @@ func runServe(args []string) int {
 	host := fs.String("host", "127.0.0.1", "Bind host (loopback only: 127.0.0.1, ::1, or localhost)")
 	port := fs.Int("port", 8787, "Bind port")
 	dbPath := fs.String("db", defaultDBPath(), "Path to shared SQLite memory database")
-	eveServer := fs.String("server", "liminality", "EVE Frontier server (liminality|stillness)")
-	cliPath := fs.String("cli", "", "Optional explicit path to armyofone/swarm binary")
-	program := fs.String("program", "", "Optional ARMY OF ONE paired program name")
+	eveServer := fs.String("server", "stillness", "EVE Frontier server (stillness|liminality)")
+	cliPath := fs.String("cli", "", "Optional explicit path to ghostprotocol/armyofone/swarm binary")
+	program := fs.String("program", "", "Optional Ghost Protocol / ARMY OF ONE paired program name")
 	pollInterval := fs.Float64("poll-interval", 3.0, "Seconds between live telemetry polls")
-	noCollector := fs.Bool("no-collector", false, "Disable live armyofone polling")
+	noCollector := fs.Bool("no-collector", false, "Disable live Ghost Protocol telemetry polling")
 	noTray := fs.Bool("no-tray", false, "Run headless without system tray icon")
 	noOpen := fs.Bool("no-open", false, "Do not auto-open the dashboard in the browser on startup")
 	_ = fs.Parse(args)
@@ -184,7 +184,7 @@ func runServe(args []string) int {
 	log.Printf("Ghost Reaper Dashboard running at %s", url)
 	log.Printf("Shared SQLite memory: %s", store.Path)
 	if !*noCollector {
-		log.Printf("ARMY OF ONE CLI: %s", resolvedCLI)
+		log.Printf("Ghost Protocol CLI: %s", resolvedCLI)
 	}
 
 	go func() {

@@ -145,7 +145,7 @@
       <section id="tab-characters" class="module-section active" role="tabpanel" aria-labelledby="nav-characters">
         <div class="section-header">
           <h2>LIVE CHARACTERS</h2>
-          <span class="muted small">ARMY OF ONE telemetry &amp; pairing (local CLI · full scopes incl. wallet)</span>
+          <span class="muted small">Ghost Protocol / ARMY OF ONE telemetry &amp; pairing (local CLI · full scopes incl. wallet)</span>
         </div>
         <div id="charactersGrid" class="characters-grid"></div>
         <div id="charactersEmpty" class="empty-state hidden">
@@ -346,50 +346,153 @@
       <section id="tab-intel" class="module-section" role="tabpanel" aria-labelledby="nav-intel">
         <div class="section-header">
           <h2>GALACTIC INTEL</h2>
-          <span class="muted small">Auto-indexed from all connected pilots</span>
-        </div>
-        <div class="intel-stack">
-          <div class="surface-block">
-            <div class="block-header">
-              <h3>DISCOVERED SOLAR SYSTEMS</h3>
-            </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>System</th>
-                    <th>ID</th>
-                    <th>Resources</th>
-                    <th>Infestation</th>
-                    <th>Crude</th>
-                    <th>Composition</th>
-                    <th>Discovered By</th>
-                    <th>Last Seen (UTC)</th>
-                  </tr>
-                </thead>
-                <tbody id="systemsBody"></tbody>
-              </table>
-            </div>
+          <div class="badge-row">
+            <span class="muted small">Paginated, filterable &amp; sortable fleet-wide intel across systems, orbitals, resources, NPCs, rifts &amp; safety</span>
+            <button id="intelAddToggleBtn" class="btn btn-xs btn-primary" type="button">+ RECORD INTEL</button>
           </div>
+        </div>
 
-          <div class="surface-block">
-            <div class="block-header">
-              <h3>KNOWN STRUCTURES</h3>
+        <div id="intelKpiStrip" class="intel-kpi-strip" aria-label="Galactic intel summary">
+          <div class="kpi-cell"><span class="kpi-label">SYSTEMS</span><span class="kpi-value tech" id="intelKpiSystems">0</span></div>
+          <div class="kpi-cell"><span class="kpi-label">ORBITALS / LOCATIONS</span><span class="kpi-value tech" id="intelKpiOrbitals">0</span></div>
+          <div class="kpi-cell"><span class="kpi-label">RESOURCES</span><span class="kpi-value tech" id="intelKpiResources">0</span></div>
+          <div class="kpi-cell"><span class="kpi-label">NPCS TRACKED</span><span class="kpi-value tech" id="intelKpiNpcs">0</span></div>
+          <div class="kpi-cell"><span class="kpi-label">ACTIVE RIFTS</span><span class="kpi-value tech" id="intelKpiRifts">0</span></div>
+          <div class="kpi-cell"><span class="kpi-label">STRUCTURES</span><span class="kpi-value tech" id="intelKpiStructures">0</span></div>
+          <div class="kpi-cell"><span class="kpi-label">DANGEROUS</span><span class="kpi-value tech" id="intelKpiDangerous">0</span></div>
+          <div class="kpi-cell"><span class="kpi-label">SAFE</span><span class="kpi-value tech" id="intelKpiSafe">0</span></div>
+        </div>
+
+        <div id="intelRiftBanner" class="banner banner-warn intel-rift-banner hidden" role="status" aria-live="polite"></div>
+
+        <div class="intel-subtabs" role="tablist" aria-label="Galactic intel data types">
+          <button class="intel-subtab active" data-intel-tab="systems" role="tab" aria-selected="true" type="button">SYSTEMS <span class="tech muted" id="intelTabCountSystems">0</span></button>
+          <button class="intel-subtab" data-intel-tab="orbitals" role="tab" aria-selected="false" type="button">ORBITALS &amp; LOCATIONS <span class="tech muted" id="intelTabCountOrbitals">0</span></button>
+          <button class="intel-subtab" data-intel-tab="resources" role="tab" aria-selected="false" type="button">RESOURCES <span class="tech muted" id="intelTabCountResources">0</span></button>
+          <button class="intel-subtab" data-intel-tab="npcs" role="tab" aria-selected="false" type="button">NPCS <span class="tech muted" id="intelTabCountNpcs">0</span></button>
+          <button class="intel-subtab" data-intel-tab="rifts" role="tab" aria-selected="false" type="button">RIFTS <span class="tech muted" id="intelTabCountRifts">0</span></button>
+          <button class="intel-subtab" data-intel-tab="structures" role="tab" aria-selected="false" type="button">STRUCTURES <span class="tech muted" id="intelTabCountStructures">0</span></button>
+          <button class="intel-subtab" data-intel-tab="safety" role="tab" aria-selected="false" type="button">SAFETY RATINGS <span class="tech muted" id="intelTabCountSafety">0</span></button>
+        </div>
+
+        <div id="intelRecordPanel" class="surface-block intel-record-panel hidden">
+          <div class="block-header">
+            <h3 id="intelRecordTitle">RECORD GALACTIC INTEL</h3>
+            <button id="intelRecordCloseBtn" class="btn btn-ghost btn-xs" type="button">CLOSE</button>
+          </div>
+          <form id="intelRecordForm" class="stack-form">
+            <div class="form-row">
+              <div class="field">
+                <label for="intelRecType">Intel Type</label>
+                <select id="intelRecType">
+                  <option value="orbitals">Orbital / Location</option>
+                  <option value="resources">Resource Deposit</option>
+                  <option value="npcs">NPC Sighting</option>
+                  <option value="rifts">Rift Sighting</option>
+                  <option value="structures">Structure</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="intelRecSafety">Safety Assessment</label>
+                <select id="intelRecSafety">
+                  <option value="unknown">unknown</option>
+                  <option value="safe">safe</option>
+                  <option value="caution">caution</option>
+                  <option value="dangerous">dangerous</option>
+                </select>
+              </div>
             </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Type</th>
-                    <th>System</th>
-                    <th>Owner</th>
-                    <th>Status</th>
-                    <th>Last Seen (UTC)</th>
-                  </tr>
-                </thead>
-                <tbody id="structuresBody"></tbody>
-              </table>
+            <div class="form-row">
+              <div class="field">
+                <label for="intelRecSystemId">Solar System ID (required)</label>
+                <input id="intelRecSystemId" type="text" required placeholder="e.g. 30020687" />
+              </div>
+              <div class="field">
+                <label for="intelRecSystemName">Solar System Name (optional)</label>
+                <input id="intelRecSystemName" type="text" placeholder="e.g. UV3|911" />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label for="intelRecOrbitalName">Orbital / Location Name</label>
+                <input id="intelRecOrbitalName" type="text" placeholder="e.g. P1M1 or Ossuary Mill" />
+              </div>
+              <div class="field">
+                <label id="intelRecPrimaryLabel" for="intelRecPrimaryInput">Name / Type (required)</label>
+                <input id="intelRecPrimaryInput" type="text" required placeholder="e.g. Bitumen / Mycena / Unstable Rift" />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label id="intelRecSecondaryLabel" for="intelRecSecondarySelect">Category / Kind / Status</label>
+                <select id="intelRecSecondarySelect"></select>
+              </div>
+              <div class="field">
+                <label id="intelRecExtraLabel" for="intelRecExtraInput">Extra Detail (Source / Destination / Pilot)</label>
+                <input id="intelRecExtraInput" type="text" placeholder="Optional detail..." />
+              </div>
+            </div>
+            <div class="field">
+              <label for="intelRecNotes">Safety &amp; Operational Notes</label>
+              <textarea id="intelRecNotes" rows="2" placeholder="Hazards, resource composition, NPC behavior, rift destination..."></textarea>
+            </div>
+            <div id="intelRecError" class="form-error hidden" role="alert"></div>
+            <div class="badge-row">
+              <button id="intelRecSubmitBtn" class="btn btn-primary" type="submit">SAVE INTEL</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="intelFilterBar" class="intel-filter-bar">
+          <label class="sr-only" for="intelSearch">Search galactic intel</label>
+          <input id="intelSearch" type="search" placeholder="Search name, ID, orbital, system, notes..." />
+          <label class="sr-only" for="intelFilterSystem">Filter by system</label>
+          <select id="intelFilterSystem">
+            <option value="all">All systems</option>
+          </select>
+          <label class="sr-only" for="intelFilterOrbital">Filter by orbital</label>
+          <input id="intelFilterOrbital" type="search" placeholder="Filter orbital..." />
+          <label class="sr-only" for="intelFilterSafety">Filter by safety</label>
+          <select id="intelFilterSafety">
+            <option value="all">All safety</option>
+            <option value="dangerous">dangerous</option>
+            <option value="caution">caution</option>
+            <option value="safe">safe</option>
+            <option value="unknown">unknown</option>
+          </select>
+          <label class="sr-only" for="intelFilterExtra">Extra filter</label>
+          <select id="intelFilterExtra">
+            <option value="all">All</option>
+          </select>
+          <button id="intelClearFiltersBtn" class="btn btn-ghost btn-xs" type="button">CLEAR</button>
+        </div>
+
+        <div class="surface-block">
+          <div class="block-header">
+            <h3 id="intelTableTitle">DISCOVERED SOLAR SYSTEMS</h3>
+            <span id="intelTableMeta" class="muted small tech">0 total</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead id="intelTableHead"></thead>
+              <tbody id="intelTableBody"></tbody>
+            </table>
+          </div>
+          <div id="intelPaginationBar" class="intel-pagination">
+            <span id="intelPageInfo" class="muted small tech">Showing 0–0 of 0</span>
+            <div class="intel-page-controls">
+              <label class="muted small" for="intelPageSize">Rows</label>
+              <select id="intelPageSize">
+                <option value="10">10</option>
+                <option value="25" selected>25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+              <button id="intelFirstPageBtn" class="btn btn-xs" type="button">FIRST</button>
+              <button id="intelPrevPageBtn" class="btn btn-xs" type="button">PREV</button>
+              <span id="intelPageCounter" class="tech small">Page 1 / 1</span>
+              <button id="intelNextPageBtn" class="btn btn-xs" type="button">NEXT</button>
+              <button id="intelLastPageBtn" class="btn btn-xs" type="button">LAST</button>
             </div>
           </div>
         </div>
@@ -718,6 +821,50 @@
       </section>
     </main>
   </div>
+
+  <!-- Safety assessment & Rift update modal dialog -->
+  <dialog id="intelSafetyDialog" class="tactical-dialog" aria-labelledby="intelSafetyHeading">
+    <div class="dialog-header">
+      <h3 id="intelSafetyHeading">ASSESS SAFETY</h3>
+      <button id="intelSafetyClose" class="btn btn-ghost btn-xs" type="button" aria-label="Close safety dialog">✕</button>
+    </div>
+    <p id="intelSafetySubject" class="dialog-body tech small"></p>
+    <form id="intelSafetyForm" class="stack-form">
+      <div class="field">
+        <label for="intelSafetyStatus">Safety Rating</label>
+        <select id="intelSafetyStatus">
+          <option value="safe">safe</option>
+          <option value="caution">caution</option>
+          <option value="dangerous">dangerous</option>
+          <option value="unknown">unknown</option>
+        </select>
+      </div>
+      <div id="intelSafetyRiftFields" class="form-row hidden">
+        <div class="field">
+          <label for="intelRiftEditStatus">Rift Status</label>
+          <select id="intelRiftEditStatus">
+            <option value="active">active</option>
+            <option value="collapsed">collapsed</option>
+            <option value="expired">expired</option>
+            <option value="unverified">unverified</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="intelRiftEditDestSystem">Destination System</label>
+          <input id="intelRiftEditDestSystem" type="text" placeholder="e.g. SYS|002" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="intelSafetyNotes">Safety Notes (Operator override preserved across polls)</label>
+        <textarea id="intelSafetyNotes" rows="3" maxlength="1000" placeholder="Reason for safe/caution/dangerous classification..."></textarea>
+      </div>
+      <div id="intelSafetyError" class="form-error hidden" role="alert"></div>
+      <div class="dialog-actions">
+        <button id="intelSafetyCancel" class="btn" type="button">CANCEL</button>
+        <button id="intelSafetySave" class="btn btn-primary" type="submit">SAVE RATING</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Cancel-first native confirmation dialog for destructive memory deletion -->
   <dialog id="confirmDeleteDialog" class="tactical-dialog" aria-labelledby="confirmDeleteHeading">

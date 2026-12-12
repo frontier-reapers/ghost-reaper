@@ -203,6 +203,18 @@ func Open(dbPath string) (*MemoryDB, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("init objectives schema: %w", err)
 	}
+	if _, err := conn.Exec(intelSchemaSQL); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("init intel schema: %w", err)
+	}
+	if err := migrateIntelSchema(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("migrate intel schema: %w", err)
+	}
+	if err := backfillIntelSchema(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("backfill intel schema: %w", err)
+	}
 	// Clear any interrupted in-flight pairing records from a prior process exit.
 	_, _ = conn.Exec(`
 		UPDATE pairings
@@ -386,6 +398,43 @@ func boolIntPtr(m map[string]any, key string) *int {
 	return nil
 }
 
+// IsHostileShip reports whether a list_ships entry represents an active threat or hostile NPC.
+// Cycle 8 list_ships uses `npc`, `attacking_me`, and `targeting_me`; legacy payloads may use
+// `is_npc`, `hostile`, or `disposition`. Passive Conservator Drone Miners are excluded unless
+// they are actively targeting or attacking the ship.
+func IsHostileShip(sm map[string]any) bool {
+	if sm == nil {
+		return false
+	}
+	if h, _ := sm["hostile"].(bool); h {
+		return true
+	}
+	if att, _ := sm["attacking_me"].(bool); att {
+		return true
+	}
+	if tgt, _ := sm["targeting_me"].(bool); tgt {
+		return true
+	}
+	if disp, _ := sm["disposition"].(string); disp != "" {
+		lowerDisp := strings.ToLower(strings.TrimSpace(disp))
+		if lowerDisp == "hostile" || lowerDisp == "enemy" {
+			return true
+		}
+	}
+	npc, _ := sm["npc"].(bool)
+	if !npc {
+		npc, _ = sm["is_npc"].(bool)
+	}
+	if !npc {
+		return false
+	}
+	tname, _ := sm["type_name"].(string)
+	if strings.Contains(strings.ToLower(tname), "conservator drone miner") {
+		return false
+	}
+	return true
+}
+
 // UpsertCharacterState persists a live character snapshot.
 func (m *MemoryDB) UpsertCharacterState(snapshot map[string]any) error {
 	charID := asStrID(snapshot["character_id"])
@@ -414,10 +463,7 @@ func (m *MemoryDB) UpsertCharacterState(snapshot map[string]any) error {
 		if list, ok := ships["ships"].([]any); ok {
 			for _, item := range list {
 				if sm, ok := item.(map[string]any); ok {
-					h, _ := sm["hostile"].(bool)
-					npc, _ := sm["is_npc"].(bool)
-					disp, _ := sm["disposition"].(string)
-					if h || npc || disp == "hostile" || disp == "enemy" {
+					if IsHostileShip(sm) {
 						hostiles++
 					}
 				}
@@ -572,7 +618,7 @@ func nullBool(ni sql.NullInt64) any {
 	return nil
 }
 
-// ListCharacters returns all known characters ordered by online status and recency.
+// ListCharacters returns all known characters ordered stably by character_id.
 func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 	rows, err := m.sql.Query(`
 		SELECT
@@ -587,7 +633,7 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 			warp_scrambled, hostiles_count,
 			state_json, last_seen_at, updated_at
 		FROM characters
-		ORDER BY connected DESC, last_seen_at DESC
+		ORDER BY CAST(character_id AS INTEGER) ASC, character_id ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -672,13 +718,53 @@ func (m *MemoryDB) UpsertSystem(sysMap map[string]any, discoveredBy string) erro
 	if string(compBytes) == "null" || len(compBytes) == 0 {
 		compBytes = []byte("[]")
 	}
+	regionName := strPtr(sysMap, "region_name")
+	if regionName == nil {
+		regionName = strPtr(sysMap, "region")
+	}
+	spectral := strPtr(sysMap, "spectral_class")
+	planetCnt := intPtr(sysMap, "planet_count")
+	moonCnt := intPtr(sysMap, "moon_count")
+	beltCnt := intPtr(sysMap, "asteroid_belt_count")
+
+	candStatus := "unknown"
+	candNotes := ""
+	candSource := "auto"
+	if s := strPtr(sysMap, "safety_status"); s != nil && ValidSafetyStatuses[strings.ToLower(*s)] {
+		candStatus = strings.ToLower(*s)
+	} else {
+		infIdx := intPtr(sysMap, "infestation_index")
+		infLbl := ""
+		if p := strPtr(sysMap, "infestation_label"); p != nil {
+			infLbl = strings.ToLower(*p)
+		}
+		if (infIdx != nil && *infIdx >= 4) || strings.Contains(infLbl, "critical") || strings.Contains(infLbl, "severe") || strings.Contains(infLbl, "extreme") || strings.Contains(infLbl, "high") {
+			candStatus = "caution"
+			candNotes = "Elevated infestation index"
+		}
+	}
+	if n := strPtr(sysMap, "safety_notes"); n != nil {
+		candNotes = *n
+	}
+	if src := strPtr(sysMap, "safety_source"); src != nil && ValidSafetySources[strings.ToLower(*src)] {
+		candSource = strings.ToLower(*src)
+	}
+
+	var exStatus, exNotes, exSource string
+	err := m.sql.QueryRow(`SELECT safety_status, safety_notes, safety_source FROM systems WHERE solar_system_id = ?`, *sysID).Scan(&exStatus, &exNotes, &exSource)
+	if err == nil {
+		candStatus, candNotes, candSource = resolveAutoSafety(exStatus, exNotes, exSource, candStatus, candNotes, candSource)
+	}
+
 	now := UTCNow()
-	_, err := m.sql.Exec(`
+	_, err = m.sql.Exec(`
 		INSERT INTO systems (
 			solar_system_id, solar_system_name, resource_label, resource_potential,
 			infestation_label, infestation_index, crude_label, composition_json,
+			region_name, spectral_class, planet_count, moon_count, asteroid_belt_count,
+			safety_status, safety_notes, safety_source,
 			discovered_by, first_seen_at, last_seen_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(solar_system_id) DO UPDATE SET
 			solar_system_name = COALESCE(excluded.solar_system_name, systems.solar_system_name),
 			resource_label = COALESCE(excluded.resource_label, systems.resource_label),
@@ -687,10 +773,20 @@ func (m *MemoryDB) UpsertSystem(sysMap map[string]any, discoveredBy string) erro
 			infestation_index = COALESCE(excluded.infestation_index, systems.infestation_index),
 			crude_label = COALESCE(excluded.crude_label, systems.crude_label),
 			composition_json = excluded.composition_json,
+			region_name = COALESCE(excluded.region_name, systems.region_name),
+			spectral_class = COALESCE(excluded.spectral_class, systems.spectral_class),
+			planet_count = COALESCE(excluded.planet_count, systems.planet_count),
+			moon_count = COALESCE(excluded.moon_count, systems.moon_count),
+			asteroid_belt_count = COALESCE(excluded.asteroid_belt_count, systems.asteroid_belt_count),
+			safety_status = excluded.safety_status,
+			safety_notes = excluded.safety_notes,
+			safety_source = excluded.safety_source,
 			last_seen_at = excluded.last_seen_at
 	`,
 		*sysID, strPtr(sysMap, "solar_system_name"), strPtr(sysMap, "resource_label"), intPtr(sysMap, "resource_potential"),
 		strPtr(sysMap, "infestation_label"), intPtr(sysMap, "infestation_index"), strPtr(sysMap, "crude_label"), string(compBytes),
+		regionName, spectral, planetCnt, moonCnt, beltCnt,
+		candStatus, candNotes, candSource,
 		discoveredBy, now, now,
 	)
 	return err
@@ -700,6 +796,8 @@ func (m *MemoryDB) ListSystems() ([]map[string]any, error) {
 	rows, err := m.sql.Query(`
 		SELECT solar_system_id, solar_system_name, resource_label, resource_potential,
 		       infestation_label, infestation_index, crude_label, composition_json,
+		       region_name, spectral_class, planet_count, moon_count, asteroid_belt_count,
+		       safety_status, safety_notes, safety_source,
 		       discovered_by, first_seen_at, last_seen_at
 		FROM systems ORDER BY last_seen_at DESC
 	`)
@@ -712,12 +810,16 @@ func (m *MemoryDB) ListSystems() ([]map[string]any, error) {
 	for rows.Next() {
 		var (
 			sysID, compJSON, firstSeen, lastSeen             string
+			safetyStatus, safetyNotes, safetySource          string
 			sysName, resLbl, infLbl, crudeLbl, discoveredBy  sql.NullString
-			resPot, infIdx                                   sql.NullInt64
+			regionName, spectralClass                        sql.NullString
+			resPot, infIdx, planetCnt, moonCnt, beltCnt      sql.NullInt64
 		)
 		if err := rows.Scan(
 			&sysID, &sysName, &resLbl, &resPot,
 			&infLbl, &infIdx, &crudeLbl, &compJSON,
+			&regionName, &spectralClass, &planetCnt, &moonCnt, &beltCnt,
+			&safetyStatus, &safetyNotes, &safetySource,
 			&discoveredBy, &firstSeen, &lastSeen,
 		); err != nil {
 			return nil, err
@@ -727,17 +829,25 @@ func (m *MemoryDB) ListSystems() ([]map[string]any, error) {
 			comp = []any{}
 		}
 		out = append(out, map[string]any{
-			"solar_system_id":    sysID,
-			"solar_system_name":  nullStr(sysName),
-			"resource_label":     nullStr(resLbl),
-			"resource_potential": nullInt(resPot),
-			"infestation_label":  nullStr(infLbl),
-			"infestation_index":  nullInt(infIdx),
-			"crude_label":        nullStr(crudeLbl),
-			"composition":        comp,
-			"discovered_by":      nullStr(discoveredBy),
-			"first_seen_at":      firstSeen,
-			"last_seen_at":       lastSeen,
+			"solar_system_id":     sysID,
+			"solar_system_name":   nullStr(sysName),
+			"resource_label":      nullStr(resLbl),
+			"resource_potential":  nullInt(resPot),
+			"infestation_label":   nullStr(infLbl),
+			"infestation_index":   nullInt(infIdx),
+			"crude_label":         nullStr(crudeLbl),
+			"composition":         comp,
+			"region_name":         nullStr(regionName),
+			"spectral_class":      nullStr(spectralClass),
+			"planet_count":        nullInt(planetCnt),
+			"moon_count":          nullInt(moonCnt),
+			"asteroid_belt_count": nullInt(beltCnt),
+			"safety_status":       safetyStatus,
+			"safety_notes":        safetyNotes,
+			"safety_source":       safetySource,
+			"discovered_by":       nullStr(discoveredBy),
+			"first_seen_at":       firstSeen,
+			"last_seen_at":        lastSeen,
 		})
 	}
 	return out, rows.Err()
@@ -795,23 +905,57 @@ func (m *MemoryDB) UpsertStructures(
 		} else {
 			owner = strPtr(s, "owner_name")
 		}
+		orbID := ""
+		if p := asStrID(s["orbital_id"]); p != nil {
+			orbID = *p
+		}
+		orbName := ""
+		if p := strPtr(s, "orbital_name"); p != nil {
+			orbName = *p
+		}
+		candStatus := "unknown"
+		candNotes := ""
+		candSource := "auto"
+		if p := strPtr(s, "safety_status"); p != nil && ValidSafetyStatuses[strings.ToLower(*p)] {
+			candStatus = strings.ToLower(*p)
+		} else if isOwned {
+			candStatus = "safe"
+			candNotes = "Owned fleet structure"
+		}
+		if p := strPtr(s, "safety_notes"); p != nil {
+			candNotes = *p
+		}
+		if p := strPtr(s, "safety_source"); p != nil && ValidSafetySources[strings.ToLower(*p)] {
+			candSource = strings.ToLower(*p)
+		}
+		var exStatus, exNotes, exSource string
+		if err := m.sql.QueryRow(`SELECT safety_status, safety_notes, safety_source FROM structures WHERE structure_id = ?`, *sid).Scan(&exStatus, &exNotes, &exSource); err == nil {
+			candStatus, candNotes, candSource = resolveAutoSafety(exStatus, exNotes, exSource, candStatus, candNotes, candSource)
+		}
 		detailsBytes, _ := json.Marshal(s)
 		if _, err := m.sql.Exec(`
 			INSERT INTO structures (
 				structure_id, name, type_name,
 				solar_system_id, solar_system_name,
+				orbital_id, orbital_name,
+				safety_status, safety_notes, safety_source,
 				owner_character, is_owned, details_json, last_seen_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(structure_id) DO UPDATE SET
 				name = COALESCE(excluded.name, structures.name),
 				type_name = COALESCE(excluded.type_name, structures.type_name),
 				solar_system_id = COALESCE(excluded.solar_system_id, structures.solar_system_id),
 				solar_system_name = COALESCE(excluded.solar_system_name, structures.solar_system_name),
+				orbital_id = COALESCE(NULLIF(excluded.orbital_id, ''), structures.orbital_id),
+				orbital_name = COALESCE(NULLIF(excluded.orbital_name, ''), structures.orbital_name),
+				safety_status = excluded.safety_status,
+				safety_notes = excluded.safety_notes,
+				safety_source = excluded.safety_source,
 				owner_character = COALESCE(excluded.owner_character, structures.owner_character),
 				is_owned = MAX(structures.is_owned, excluded.is_owned),
 				details_json = excluded.details_json,
 				last_seen_at = excluded.last_seen_at
-		`, *sid, name, typeName, sysID, sysName, owner, ownedInt, string(detailsBytes), now); err != nil {
+		`, *sid, name, typeName, sysID, sysName, orbID, orbName, candStatus, candNotes, candSource, owner, ownedInt, string(detailsBytes), now); err != nil {
 			return err
 		}
 	}
@@ -821,6 +965,7 @@ func (m *MemoryDB) UpsertStructures(
 func (m *MemoryDB) ListStructures() ([]map[string]any, error) {
 	rows, err := m.sql.Query(`
 		SELECT structure_id, name, type_name, solar_system_id, solar_system_name,
+		       orbital_id, orbital_name, safety_status, safety_notes, safety_source,
 		       owner_character, is_owned, details_json, last_seen_at
 		FROM structures ORDER BY is_owned DESC, last_seen_at DESC
 	`)
@@ -833,10 +978,12 @@ func (m *MemoryDB) ListStructures() ([]map[string]any, error) {
 	for rows.Next() {
 		var (
 			sid, detailsJSON, lastSeen            string
+			orbID, orbName                        string
+			safetyStatus, safetyNotes, safetySrc  string
 			isOwned                               int
 			name, typeName, sysID, sysName, owner sql.NullString
 		)
-		if err := rows.Scan(&sid, &name, &typeName, &sysID, &sysName, &owner, &isOwned, &detailsJSON, &lastSeen); err != nil {
+		if err := rows.Scan(&sid, &name, &typeName, &sysID, &sysName, &orbID, &orbName, &safetyStatus, &safetyNotes, &safetySrc, &owner, &isOwned, &detailsJSON, &lastSeen); err != nil {
 			return nil, err
 		}
 		var details map[string]any
@@ -849,6 +996,11 @@ func (m *MemoryDB) ListStructures() ([]map[string]any, error) {
 			"type_name":         nullStr(typeName),
 			"solar_system_id":   nullStr(sysID),
 			"solar_system_name": nullStr(sysName),
+			"orbital_id":        orbID,
+			"orbital_name":      orbName,
+			"safety_status":     safetyStatus,
+			"safety_notes":      safetyNotes,
+			"safety_source":     safetySrc,
 			"owner_character":   nullStr(owner),
 			"is_owned":          isOwned != 0,
 			"details":           details,
@@ -1232,6 +1384,11 @@ func (m *MemoryDB) GetOverview() (map[string]any, error) {
 		"characters_total":     "SELECT COUNT(*) FROM characters",
 		"characters_connected": "SELECT COUNT(*) FROM characters WHERE connected = 1",
 		"systems_known":        "SELECT COUNT(*) FROM systems",
+		"orbitals_known":       "SELECT COUNT(*) FROM intel_orbitals",
+		"resources_known":      "SELECT COUNT(*) FROM intel_resources",
+		"npcs_known":           "SELECT COUNT(*) FROM intel_npcs",
+		"rifts_total":          "SELECT COUNT(*) FROM intel_rifts",
+		"rifts_active":         "SELECT COUNT(*) FROM intel_rifts WHERE status = 'active'",
 		"structures_known":     "SELECT COUNT(*) FROM structures",
 		"memories_total":       "SELECT COUNT(*) FROM memories",
 		"events_total":         "SELECT COUNT(*) FROM events",
@@ -1243,6 +1400,23 @@ func (m *MemoryDB) GetOverview() (map[string]any, error) {
 		}
 		counts[k] = c
 	}
+	var dangerCnt, safeCnt int
+	if err := m.sql.QueryRow(`
+		SELECT
+			COALESCE(SUM(CASE WHEN safety_status = 'dangerous' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN safety_status = 'safe' THEN 1 ELSE 0 END), 0)
+		FROM (
+			SELECT safety_status FROM intel_npcs
+			UNION ALL SELECT safety_status FROM intel_orbitals
+			UNION ALL SELECT safety_status FROM structures
+			UNION ALL SELECT safety_status FROM intel_rifts
+			UNION ALL SELECT safety_status FROM systems
+		)
+	`).Scan(&dangerCnt, &safeCnt); err != nil {
+		return nil, err
+	}
+	counts["dangerous_known"] = dangerCnt
+	counts["safe_known"] = safeCnt
 
 	chars, err := m.ListCharacters()
 	if err != nil {

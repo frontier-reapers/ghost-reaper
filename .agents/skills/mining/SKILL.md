@@ -8,8 +8,8 @@ description: Gather ore and regolith in EVE Frontier with asteroid analysis, str
 ## Prospecting & Approach
 
 1. **Scan before sweeping:** On arrival at a site with visible geometry or beacons, fire `directional_scan(module_id, x, y, z)` along `get_direction(ball_id)` toward the geometry before doing wide 3D sweeps.
-2. **Pre-flight settle:** After `warp_to` or `undock_berth`, verify `open_view(view="inflight")`, zero `set_flight_input` axes, and wait until `speed < 2 m/s` before guided approach.
-3. **Analyze & approach:** Select a target asteroid by exact 64-bit string `ball_id` from `list_nearby(category_ids=[25])`. Use `get_rock_analysis` (Cycle 8) when available, and approach to ~850 m surface standoff (`400–2000 m`).
+2. **Pre-flight settle:** After `cast_commit`, `undock`, or `respawn_at`, verify `open_view(view="inflight")`, zero `set_flight_input` axes, and wait until `speed < 2 m/s` before guided approach.
+3. **Analyze & approach:** Select a target asteroid by exact 64-bit string `ball_id` from `list_nearby(category_ids=[25])`. Hold a **Material Analyzer** (`get_rock_analysis`) on composite asteroids, assembly wrecks, or salvage to read color-coded surface composition and deeper material pockets before cutting, then approach to ~850 m surface standoff (`400–2000 m`).
 4. **Post-Leap capacitor wait:** If using `Leap` to close distance, wait until `capacitor >= 150 GJ` before calling `start_mining`, or the beam fails immediately with `NotEnoughEnergy`.
 
 ## Automated Mining Script (Loop 1)
@@ -35,8 +35,14 @@ python3 .agents/skills/mining/scripts/mine_asteroid.py --character "<CHARACTER>"
 - **`Mummified Corpse` (`270`, per unit):** `1 Phase-Stable Wrap`, `11 kg Organics`, `3 kg Water`.
 - **`Crude Matter` (`298`, per 30 units):** `24,360 kg C-Fuel`, `24,360 kg C-Salt`, `24,360 kg Brine` (sole refining source of `C-Salt` and `Brine`; `Greenstone` `14` and `Evaporite` `27` yield `Salts`, not `C-Salt`).
 
+## Cycle 8 Fuel Bays, Generators & Stellar Array
+
+- **`C-Fuel` vs. `D-Fuel`:** Each **Fuel Bay** holds only **one** fuel type at a time; adding fuel of the same type blends quality irreversibly. Active bays of the same type drain together — take a Fuel Bay offline (`power_switch`) to hold a reserve (always keep at least one bay online when powering up).
+- **Generator compatibility:** `Field Generator` takes `D-Fuel`; `Crude Generator` takes `C-Fuel` and handles dirty fuel better; `Emergency Generator` accepts either.
+- **Stellar Array (replaces Blackstart Cell):** Draws `0` power when fitted and produces `D-Fuel` directly as cargo.
+
 ## Guardrails & Return
 
-- **Capacitor duty cycle:** Pause `stop_mining` whenever `capacitor < 75 GJ` (preserving the `>= 25%` / `~56 GJ` emergency warp reserve) and resume at `~120–165 GJ`.
-- **Threat, fuel & hull floors:** Check `list_ships` (abort on any lock/attack or hostile inside standoff) and `get_vitals` (`fuel`, `hull_damage`, `cargo_used / cargo_capacity`) every loop tick.
-- **Safe cleanup & return:** Always run `stop_mining`, zero `set_flight_input`, and `stop()` (do not spam `stop()` — `ThrottleGeneric` cooldown) in `finally`. Scoop remaining nearby drops if cargo space allows, then warp to an owned Refuge, berth, stow cargo (`put_in_storage` + `stack_all`), and power down if idling.
+- **Capacitor duty cycle:** Pause `stop_mining` whenever `capacitor < 75 GJ` (preserving the `>= 25%` / `~56 GJ` emergency Cast/Leap reserve) and resume at `~120–165 GJ`.
+- **Threat, fuel & hull floors:** Check `list_ships` (abort on any lock/attack or hostile inside standoff) and `get_vitals` (`fuel`, `hull_damage`, `cargo_used / cargo_capacity`) every loop tick. Remember cargo is tied to individual bays (`list_cargo().containers`).
+- **Safe cleanup & return:** Always run `stop_mining`, zero `set_flight_input`, and `stop()` (do not spam `stop()` — `ThrottleGeneric` cooldown) in `finally`. Scoop remaining nearby drops if cargo space allows, then `Cast` / `Leap` to a safe site or docked storage assembly (`dock` + `activate_trade_protocol` / `put_in_storage` + `stack_all`). When relying on a **Mass Displacement Shield** (`60 s` activation), keep power ON and fuel topped off rather than powering down.

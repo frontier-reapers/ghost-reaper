@@ -74,6 +74,51 @@ func TestServerOverviewAndMemoryAPI(t *testing.T) {
 	if ovResp["server_pid"] != float64(os.Getpid()) {
 		t.Fatalf("expected server_pid %d, got %v", os.Getpid(), ovResp["server_pid"])
 	}
+	rawScopes, ok := ovResp["required_pair_scopes"].([]any)
+	if !ok {
+		t.Fatalf("expected required_pair_scopes array in overview, got %T", ovResp["required_pair_scopes"])
+	}
+	wantScopes := collector.RequiredPairScopes()
+	if len(rawScopes) != len(wantScopes) {
+		t.Fatalf("expected %d required_pair_scopes, got %d (%v)", len(wantScopes), len(rawScopes), rawScopes)
+	}
+	for i, want := range wantScopes {
+		if rawScopes[i] != want {
+			t.Fatalf("required_pair_scopes[%d] = %v, want %q", i, rawScopes[i], want)
+		}
+	}
+
+	// Embedded app.js serves updated pairing badge labels
+	req = newLocalRequest(http.MethodGet, "/static/app.js", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /static/app.js expected 200, got %d", rec.Code)
+	}
+	appJS := rec.Body.String()
+	if !strings.Contains(appJS, `"TOO FEW SCOPES"`) || !strings.Contains(appJS, `"PAIRED"`) {
+		t.Fatalf("expected updated pairing badge labels in /static/app.js")
+	}
+	if strings.Contains(appJS, "PAIRED (${pairing.program_name}") {
+		t.Fatalf("unexpected legacy PAIRED (+WALLET) label in /static/app.js")
+	}
+	if !strings.Contains(appJS, "compareCharacterIds") || !strings.Contains(appJS, "isCharacterActive") {
+		t.Fatalf("expected stable character sorting and activity detection in /static/app.js")
+	}
+
+	// Embedded styles.css serves active pulsing and inactive dimmed border styles
+	req = newLocalRequest(http.MethodGet, "/static/styles.css", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /static/styles.css expected 200, got %d", rec.Code)
+	}
+	stylesCSS := rec.Body.String()
+	for _, tok := range []string{"char-border-pulse", ".char-card.active", ".char-card.inactive"} {
+		if !strings.Contains(stylesCSS, tok) {
+			t.Fatalf("expected %q in /static/styles.css", tok)
+		}
+	}
 
 	// Create memory
 	body := bytes.NewBufferString(`{"title":"Threat","content":"Mycena patrol","category":"threat","tags":"combat,mycena"}`)
@@ -719,5 +764,123 @@ func TestCentralLocalBoundaryRouteMatrix(t *testing.T) {
 	var unpairResp map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &unpairResp); err != nil || unpairResp["status"] != "disconnected" {
 		t.Fatalf("expected disconnected status from /api/unpair, got %s (err=%v)", rec.Body.String(), err)
+	}
+}
+
+func TestGalacticIntelAPI(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "intel_api.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.UpsertSystem(map[string]any{
+		"solar_system_id":   "30020687",
+		"solar_system_name": "UV3|911",
+		"resource_label":    "Plentiful",
+	}, "Pilot01"); err != nil {
+		t.Fatalf("UpsertSystem: %v", err)
+	}
+
+	srv := New(store, nil, NewBroker(), runner.NewManager(t.TempDir(), t.TempDir(), nil))
+	srv.SetAllowedPort(8787)
+
+	// Embedded index.html & app.js serve the expanded Galactic Intel controls
+	req := newLocalRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "intelPaginationBar") || !strings.Contains(rec.Body.String(), "intelSafetyDialog") {
+		t.Fatalf("expected Galactic Intel UI controls in index.html")
+	}
+
+	req = newLocalRequest(http.MethodGet, "/static/app.js", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "loadIntelTab") || !strings.Contains(rec.Body.String(), "/api/intel/") {
+		t.Fatalf("expected Galactic Intel frontend logic in app.js")
+	}
+
+	// POST orbital, resources, npc, rift
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/intel/orbitals", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","orbital_kind":"Site","safety_status":"caution","safety_notes":"Guarded site"}`},
+		{"/api/intel/resources", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","resource_name":"Bitumen","resource_category":"crude","seen_by":"Pilot01"}`},
+		{"/api/intel/resources", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","resource_name":"Bloom","resource_category":"ore","seen_by":"Pilot01"}`},
+		{"/api/intel/resources", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","resource_name":"Debris","resource_category":"salvage","seen_by":"Pilot02"}`},
+		{"/api/intel/npcs", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","npc_type":"Ostler","attacked_player":true,"seen_by":"Pilot01"}`},
+		{"/api/intel/rifts", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","rift_id":"rift-1","rift_name":"Unstable Rift","destination_system_name":"J51|221","seen_by":"Pilot01"}`},
+		{"/api/intel/structures", `{"structure_id":"9223372036854418277","name":"Home Refuge","type_name":"Refuge","solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","is_owned":true}`},
+	} {
+		req = newLocalRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("POST %s expected 201, got %d: %s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// GET /api/intel/summary
+	req = newLocalRequest(http.MethodGet, "/api/intel/summary", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/intel/summary expected 200, got %d", rec.Code)
+	}
+	var sumResp struct {
+		Counts      map[string]int   `json:"counts"`
+		ActiveRifts []map[string]any `json:"active_rifts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &sumResp); err != nil {
+		t.Fatalf("decode summary: %v", err)
+	}
+	if sumResp.Counts["rifts_active"] != 1 || len(sumResp.ActiveRifts) != 1 || sumResp.Counts["resources"] != 3 {
+		t.Fatalf("unexpected intel summary: %+v", sumResp)
+	}
+
+	// GET /api/intel/resources paginated & sorted
+	req = newLocalRequest(http.MethodGet, "/api/intel/resources?page=1&page_size=2&sort_by=resource_name&sort_dir=asc&orbital=Ossuary", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/intel/resources expected 200, got %d", rec.Code)
+	}
+	var pageResp db.IntelPage
+	if err := json.Unmarshal(rec.Body.Bytes(), &pageResp); err != nil {
+		t.Fatalf("decode intel page: %v", err)
+	}
+	if pageResp.Total != 3 || pageResp.TotalPages != 2 || len(pageResp.Items) != 2 || pageResp.Items[0]["resource_name"] != "Bitumen" {
+		t.Fatalf("unexpected paginated/sorted resources response: %+v", pageResp)
+	}
+
+	// PATCH rift status & safety
+	riftID := strconv.FormatInt(int64(sumResp.ActiveRifts[0]["id"].(float64)), 10)
+	req = newLocalRequest(http.MethodPatch, "/api/intel/rifts/"+riftID, bytes.NewBufferString(`{"status":"collapsed","safety_status":"safe","safety_notes":"Collapsed safely"}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/intel/rifts/%s expected 200, got %d: %s", riftID, rec.Code, rec.Body.String())
+	}
+
+	// GET /api/intel/safety filtered by dangerous
+	req = newLocalRequest(http.MethodGet, "/api/intel/safety?safety=dangerous&entity_type=npc", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/intel/safety expected 200, got %d", rec.Code)
+	}
+	var safResp db.IntelPage
+	_ = json.Unmarshal(rec.Body.Bytes(), &safResp)
+	if safResp.Total != 1 || safResp.Items[0]["name"] != "Ostler" {
+		t.Fatalf("unexpected safety filter response: %+v", safResp)
+	}
+
+	// DELETE rift item
+	req = newLocalRequest(http.MethodDelete, "/api/intel/rifts/"+riftID, nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/intel/rifts/%s expected 200, got %d: %s", riftID, rec.Code, rec.Body.String())
 	}
 }

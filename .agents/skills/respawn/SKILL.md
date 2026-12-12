@@ -18,11 +18,22 @@ Poll `get_respawn_state()` to track `phase`:
 
 ## Choosing a Spawn Location
 
-Each entry in `locations` provides `solar_system_id`, `solar_system_name` (`"Unknown"` for unvisited systems), `title` (e.g., Crèche tier or `Wrecked Vessel`), `method` (e.g., `Public Spawn`, `Solo Spawn`), `spawn_index`, `method_index`, `available`, and `ship_type_id`:
+Each entry in `locations` provides `solar_system_id`, `solar_system_name` (`"Unknown"` for unvisited systems), `title` (e.g., Crèche tier or `Wrecked Vessel`), `method` (e.g., `Public Spawn` / **Crèche**, `Solo Spawn` / **Wilderness**), `spawn_index`, `method_index`, `available`, and `ship_type_id`:
 
 - Filter to `available: true` entries.
 - Call `respawn_at(solar_system_id, spawn_index, method_index)` (omitting `spawn_index`/`method_index` picks the first available method on the marker's first spawn).
 - Unavailable entries (e.g., `Wrecked Vessel` with `available: false`) cannot be selected.
+
+### Crèche, Wilderness & Circle Keys
+
+- **Crèche vs. Wilderness:** The **Crèche** starts you alongside other new Riders with the full tutorial (`pilot_your_ship` → `merge_with_creation` → `install_leap_drive` → `leave_creche`). The **Wilderness** spawns you away from starter crowds with minimal hand-holding (still a shared universe, not single-player).
+- **Circle Keys (replaces fleet starts):** Entering a **Circle Key** during character creation within its **1-hour** window starts the new Rider nearby and already inside that Circle.
+
+## Shell Stable / Nest (Emergency Shells)
+
+- Print spare Shells via digital chemistry and store them inside a fitted **Nest** / **Shell Stable** module (`store_shell_in_nest`, `list_nest(module_id)` — **`module_id` is required**).
+- Designate an **emergency shell** (`activate_shell`, `awaken_shell`, `sedate_shell`) **before** depending on it as a respawn fallback.
+- Switching shells while alive requires being inside the same assembly (not fast travel between distant ships).
 
 ## Post-Respawn Checklist
 
@@ -35,7 +46,7 @@ Respawning places you in a fresh ship and fresh Shell (`vitality: 100`, `shell_p
 
 ## Corruption Death (Intact-Ship Recovery)
 
-When `get_respawn_state` reports `Shell Expired` with `cause: "Corruption"` (`feralization`, from lingering near a `Chrysalis` or carrying `Contaminated Neuron`s), **your ship stays alive and intact in space**. Respawn promptly, warp back to the grid, and re-board it before hostiles destroy it.
+When `get_respawn_state` reports `Shell Expired` with `cause: "Corruption"` (`feralization`, from lingering near a `Chrysalis` or carrying `Contaminated Neuron`s), **your ship stays alive and intact in space**. Respawn promptly, Cast back to the grid, and re-board (`board_ship`) before hostiles destroy it.
 
 ## Intentional Recovery (Self-Destruct)
 

@@ -7,7 +7,8 @@ Summary of what an agent can observe through the `eve-frontier` MCP server (`cal
 
 ## Discovery, Views & Telemetry
 
-- `available_commands(only_available?: boolean)` — Authoritative live catalog of command groups, scopes, current availability, refusal reasons, and conditional `wallet` requirements (280 commands across 24 groups verified on Cycle 8 `liminality`).
+- `available_commands(only_available?: boolean)` — Authoritative live catalog of command groups, scopes, current availability, refusal reasons, and conditional `wallet` requirements (297 commands across 24 groups verified on Cycle 8 `liminality` / Ghost Protocol `1.0.0+334`). Note: `warp_to`, `warp_to_beacon`, and `warp_to_structure` report `available: false (warp_replaced)`; `list_hardpoints` reports `available: false (removed)`.
+- `ghostprotocol.exe control` (`status` / `claim` / `renew` / `release` + `--controller <ID>`) — CLI writer-ownership claim so one writer controller holds the lock while read-only observers stay concurrent.
 - `get_view` — Active UI view (`inflight`, `free_cursor`, etc.) and tab. Always verify `inflight` before maneuvering (`free_cursor` suppresses flight input).
 - `get_flight_input` — Held 6-axis inputs (`pitch`, `yaw`, `roll`, `horizontal_strafe`, `vertical_strafe`, `brake`), `throttle`, `assisted_flight`, `suppressed`, `forward`/`up`/`velocity` vectors, and `guided` status (`flight`, `target`, `blocked_by`, `last_end`).
 - `list_game_messages` / `list_notifications` — In-game banner messages, damage logs, and notifications.
@@ -20,16 +21,18 @@ Summary of what an agent can observe through the `eve-frontier` MCP server (`cal
 - `get_character_sheet` — Character identity, incarnation, crown/raiment state, memories, skills, and wallet address.
 - `get_shell_status` — Shell condition (`Nominal` / `Degraded` / `Critical`), `vitality`, `shell_points` vs `shell_points_cap`, active injury breakdown, and status effects (`heat`, `feralization` / Corruption, `temporal_drift` / Strain) with `armed`, `grace`, `triggered`, `immune`, and in-game advice.
 - `get_temperature` — Ship `internal` and `external` temperature (kelvin), `overheat_at` threshold, and thermal state band.
-- `list_nest` — Shells stored in a fitted Nest module.
+- `list_nest(module_id)` — Shells stored in a fitted Nest / Shell Stable module (**`module_id` is required**). Also `activate_shell`, `awaken_shell`, `sedate_shell`, `store_shell_in_nest`, `take_shell_from_nest`, `create_ghost`, `list_ghost_starts`.
 
 ## Ship, Fitting & Cargo
 
 - `get_ship_state` — Ship identity/type, `in_space` / `berthed` status, 3D `position` (returned as a `[x, y, z]` list, not a dict), `velocity`, `speed` / `max_speed`, `radius`, flight mode, and warp phase.
 - `get_vitals` — Hull/armor/shield, capacitor, power output vs load, engine output, fuel total/capacity/burn rate and per-tank breakdown, cargo used/capacity, and warp-scramble state.
 - `get_ship_stats` — Full ship management stats breakdown (Structure, Propulsion, Fuel & Energy).
-- `list_modules` / `list_abilities` — Every fitted module's placement, online/active state, power draw, loaded charge, reserve fuel, overall `ship_powered` flag, and which actions are currently usable (with refusal reasons when not).
-- `list_charges` / `list_module_links` — Loaded charges per module and fitting link ports.
-- `list_cargo` — All ship containers (capacity/used/free) and stored items (`item_id`, `type_id`, `type_name`, quantity, unit, volume, fuel flag).
+- `list_modules` / `list_abilities` / `ready_module` — Every fitted module's placement, online/active state, power draw, loaded charge, reserve fuel, overall `ship_powered` flag, and which actions are currently usable (with refusal reasons when not); `ready_module` arms Fire Control / turret batteries.
+- `list_sections` / `get_merge_preview` / `merge_section` / `detach_section` / `set_root_section` / `move_module` — Modular assembly section topology, connector `joints`, `load_t / limit_t`, `load_mark`, and `exterior_modules / exterior_limit` (`15` exterior cap).
+- `list_charges` / `list_module_links` / `link_modules` / `unlink_modules` / `get_room_ammo` / `set_room_ammo` / `load_turret_from_rack` / `clear_spent_charges` / `swap_worn_charges` — Loaded charges, module link ports, Handling Room ammo feed, and ammo rack management.
+- `list_cargo` — All ship containers (`containers[]` per-bay `used`/`capacity`/`free`) and stored items (`item_id`, `type_id`, `type_name`, quantity, unit, volume, fuel flag). Also `refuel`, `refuel_at_dock`, `activate_trade_protocol`.
+- `get_transponder_mode` / `set_transponder_mode` — Ship transponder configuration (`no_module` until transponder hardware is fitted).
 - `list_container` / `list_storage` / `list_dock_hold` — Contents of nearby wrecks/containers, storage structures, or docked cargo holds.
 
 ## Space, System & Navigation
@@ -37,12 +40,12 @@ Summary of what an agent can observe through the `eve-frontier` MCP server (`cal
 - `get_system_map` — Current solar system's resource potential, composition ratios (Silicate, Carbonaceous, Sulfide, Metallic, Volatile), crude level, and infestation level.
 - `list_landmarks` — System-wide landmarks (Sun, planets, moons, Lagrange points, stargates) with 3D positions and distances.
 - `list_nearby` / `list_overview` — Objects near the ship (asteroids, beacons, wrecks, clouds, structures) filterable by distance, category, group, skip groups (`skip_group_ids`, e.g., `[5133, 4890, 226]` to exclude debris/salvage/LCO), ownership, or lootability. **Caveats**: `list_nearby` truncates (`60–100` objects depending on client build — check `truncated`, use `skip_group_ids`/`group_ids`/`category_ids`, or close distance); pass `ball_id`s above $2^{53}$ as exact decimal strings, never rounded numbers.
-- `list_ships` — Visible player and NPC ships in the client's range. **Caveat**: ships with active `targeting_me=True` remain returned beyond the requested `distance` filter.
+- `list_ships` — Visible player and NPC ships in the client's range (`npc`, `attacking_me`, `targeting_me`, `type_name`, `distance`, `speed`). **Caveat**: ships with active `targeting_me=True` remain returned beyond the requested `distance` filter.
 - `list_sites` / `list_signatures` — Known sites and unresolved scan signatures (`scan_id`, `title`, `distance`, `direction`, `radius`, `count`, `bars` such as `GR`); `directional_scan(module_id, scan_id|x,y,z, angle=2.5..45)` emits `object_added` events and resolves targets upon `scan_finished`.
 - `list_beacons` / `list_visible_structures` / `list_my_structures` — Transponder beacons, visible structures/Cairns, and owned structures.
 - `get_direction` / `look_around` / `list_collision_objects` / `get_collision_shapes` — Relative bearing/surface distance (`direction: [x, y, z]`) and nearby 3D collision geometry (`look_around` accepts `directions: "six"` or `"all"`, returning `looks` rows with `name`, `distance`, `ball_id`, `type_name`).
 - `get_route` / `list_known_systems` / `get_map_info` / `get_jump_drive_range` / `list_cast_targets` / `get_cast_quote` / `get_cast_status` / `get_dock_status` / `get_dock_services` / `get_berth` — Autopilot route, star map reachability/celestials (`list_known_systems` max `limit=25`), cast quotes/alignment (`get_cast_quote(target_id, lanterns=N)` previews casts even without fitted Emitters), and docking/berthing services.
-- `list_industry` / `list_recipes` / `list_build_options` — Active refining/printing jobs (`stop_job` transitions to `discontinuing` and refunds unused inputs), all module recipes, and deployable structure material requirements.
+- `list_industry` / `list_recipes` / `preview_recipe` / `list_build_options` / `plan_section` / `get_build_plan` / `remove_planned_section` / `construct_planned_section` / `deliver_section` / `list_deliver_ports` / `jettison_section` / `assign_builder` / `select_industry_module` — Active refining/printing jobs (`stop_job` transitions to `discontinuing` and refunds unused inputs), all module recipes, deployable structure options, and Assembler section planning/construction/delivery.
 
 ## Objectives, Prompts & Chain State
 

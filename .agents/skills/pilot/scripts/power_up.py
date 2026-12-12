@@ -11,6 +11,19 @@ import time
 from aoo import GameError, call, iter_core_modules
 
 
+GENERATOR_PREFIXES: tuple[str, ...] = (
+    "emergency generator",
+    "field generator",
+    "crude generator",
+    "power generator",
+)
+
+
+def _is_generator(type_name: str) -> bool:
+    low = type_name.strip().lower()
+    return any(low == p or low.startswith(p + " ") for p in GENERATOR_PREFIXES)
+
+
 def power_up(
     max_wait: int = 300,
     poll_interval: int = 20,
@@ -28,22 +41,44 @@ def power_up(
             break
         except GameError as exc:
             msg = str(exc)
-            if "cannot be found on the network yet" in msg and time.time() < deadline:
+            low = msg.lower()
+            if "cannot be found on the network yet" in low and time.time() < deadline:
                 print(
                     f"[power_up] Attempt {attempt}: waiting {poll_interval}s for network sync...",
                     flush=True,
                 )
                 time.sleep(poll_interval)
                 continue
+            if "fuel bays offline" in low:
+                raise GameError(
+                    f"{msg} — Cycle 8 recovery: uninstall_module + install_module on one Fuel Bay restores it online=true with fuel preserved.",
+                    data=exc.data,
+                    code=exc.code,
+                ) from exc
+            if "no fuel" in low:
+                raise GameError(
+                    f"{msg} — Fuel Bay is empty; transfer/refuel fuel (`refuel` / `take`) or respawn if stranded.",
+                    data=exc.data,
+                    code=exc.code,
+                ) from exc
             raise
 
-    # Bring core modules online (generator first)
+    # Bring core modules online (fuel bays & generators first, respecting Cycle 8 breaker headroom)
     mods = call("list_modules", character=character, program=program).get("modules", [])
+    vitals_init = call("get_vitals", character=character, program=program)
+    avail_mw = float(vitals_init.get("power_output") or 0.0) - float(vitals_init.get("power_load") or 0.0)
 
     onlined = []
+    skipped_budget = []
     for m in iter_core_modules(mods):
         if m.get("power_switch") and not m.get("online"):
             name = m.get("type_name", "unknown")
+            draw = float(m.get("power_draw") or 0.0)
+            if not _is_generator(name) and draw > 0.0 and draw > avail_mw + 1e-6:
+                msg = f"{name} ({m['module_id']}) needs {draw:.2f} MW, headroom {max(0.0, avail_mw):.2f} MW"
+                print(f"[power_up] Skipping {msg}", flush=True)
+                skipped_budget.append(msg)
+                continue
             try:
                 call(
                     "set_module_online",
@@ -52,6 +87,11 @@ def power_up(
                     program=program,
                 )
                 onlined.append(f"{name} ({m['module_id']})")
+                if _is_generator(name):
+                    v_now = call("get_vitals", character=character, program=program)
+                    avail_mw = float(v_now.get("power_output") or 0.0) - float(v_now.get("power_load") or 0.0)
+                else:
+                    avail_mw -= draw
             except GameError as exc:
                 print(f"[power_up] Could not online {name}: {exc}", flush=True)
 
@@ -78,6 +118,7 @@ def power_up(
     state = call("get_ship_state", character=character, program=program)
     return {
         "onlined": onlined,
+        "skipped_power_budget": skipped_budget,
         "fuel": vitals.get("fuel"),
         "fuel_capacity": vitals.get("fuel_capacity"),
         "power_output": vitals.get("power_output"),

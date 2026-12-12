@@ -233,6 +233,8 @@ func (s *Server) routes() {
 	})
 
 	s.mux.HandleFunc("/api/overview", s.handleOverview)
+	s.mux.HandleFunc("/api/intel/summary", s.handleIntelSummary)
+	s.mux.HandleFunc("/api/intel/", s.handleIntel)
 	s.mux.HandleFunc("/api/poll", s.handlePoll)
 	s.mux.HandleFunc("/api/pair", s.handlePair)
 	s.mux.HandleFunc("/api/unpair", s.handleUnpair)
@@ -309,6 +311,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	ov["server_pid"] = os.Getpid()
 	ov["memory_categories"] = sortedKeys(db.ValidCategories)
 	ov["memory_confidences"] = sortedKeys(db.ValidConfidence)
+	ov["required_pair_scopes"] = collector.RequiredPairScopes()
 	writeJSON(w, http.StatusOK, ov)
 }
 
@@ -1352,6 +1355,283 @@ func (s *Server) handleMemoryByID(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+func (s *Server) handleIntelSummary(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	summary, err := s.DB.GetIntelSummary()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
+}
+
+func bodyStr(body map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func bodyBool(body map[string]any, key string) bool {
+	if v, ok := body[key].(bool); ok {
+		return v
+	}
+	return false
+}
+
+func (s *Server) handleIntel(w http.ResponseWriter, r *http.Request) {
+	trimmed := strings.TrimPrefix(r.URL.Path, "/api/intel/")
+	trimmed = strings.Trim(trimmed, "/")
+	if trimmed == "" {
+		writeErr(w, http.StatusNotFound, "intel type is required")
+		return
+	}
+	parts := strings.Split(trimmed, "/")
+	dataType := strings.ToLower(strings.TrimSpace(parts[0]))
+	if !db.ValidIntelTypes[dataType] {
+		writeErr(w, http.StatusNotFound, fmt.Sprintf("unknown intel type %q", dataType))
+		return
+	}
+
+	if len(parts) == 1 {
+		switch r.Method {
+		case http.MethodGet:
+			q := r.URL.Query()
+			page, _ := strconv.Atoi(q.Get("page"))
+			pageSize, _ := strconv.Atoi(q.Get("page_size"))
+			res, err := s.DB.QueryIntel(dataType, db.IntelQuery{
+				Page:         page,
+				PageSize:     pageSize,
+				SortBy:       q.Get("sort_by"),
+				SortDir:      q.Get("sort_dir"),
+				Query:        q.Get("q"),
+				System:       q.Get("system"),
+				Orbital:      q.Get("orbital"),
+				Safety:       q.Get("safety"),
+				Kind:         q.Get("kind"),
+				Category:     q.Get("category"),
+				Disposition:  q.Get("disposition"),
+				Status:       q.Get("status"),
+				Owned:        q.Get("owned"),
+				EntityType:   q.Get("entity_type"),
+				HasRifts:     q.Get("has_rifts"),
+				AttackedOnly: q.Get("attacked_only"),
+			})
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+
+		case http.MethodPost:
+			body, err := readJSONBody(r)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			var created any
+			switch dataType {
+			case "orbitals":
+				created, err = s.DB.UpsertOrbital(db.OrbitalInput{
+					SolarSystemID:   bodyStr(body, "solar_system_id"),
+					SolarSystemName: bodyStr(body, "solar_system_name"),
+					OrbitalID:       bodyStr(body, "orbital_id", "orbital_name"),
+					OrbitalName:     bodyStr(body, "orbital_name", "orbital_id"),
+					OrbitalKind:     bodyStr(body, "orbital_kind", "kind"),
+					SafetyStatus:    bodyStr(body, "safety_status"),
+					SafetyNotes:     bodyStr(body, "safety_notes"),
+					SafetySource:    bodyStr(body, "safety_source"),
+					DiscoveredBy:    bodyStr(body, "discovered_by", "character_name"),
+				})
+			case "resources":
+				created, err = s.DB.UpsertResource(db.ResourceInput{
+					SolarSystemID:    bodyStr(body, "solar_system_id"),
+					SolarSystemName:  bodyStr(body, "solar_system_name"),
+					OrbitalID:        bodyStr(body, "orbital_id", "orbital_name"),
+					OrbitalName:      bodyStr(body, "orbital_name", "orbital_id"),
+					ResourceName:     bodyStr(body, "resource_name"),
+					ResourceCategory: bodyStr(body, "resource_category", "category"),
+					SourceObjectType: bodyStr(body, "source_object_type"),
+					QuantityHint:     bodyStr(body, "quantity_hint"),
+					SeenBy:           bodyStr(body, "seen_by", "character_name"),
+					Notes:            bodyStr(body, "notes"),
+				})
+			case "npcs":
+				src := bodyStr(body, "safety_source")
+				if src == "" && (bodyStr(body, "safety_status") != "" || bodyStr(body, "safety_notes") != "") {
+					src = "operator"
+				}
+				created, err = s.DB.UpsertNPCSighting(db.NPCSightingInput{
+					SolarSystemID:   bodyStr(body, "solar_system_id"),
+					SolarSystemName: bodyStr(body, "solar_system_name"),
+					OrbitalID:       bodyStr(body, "orbital_id", "orbital_name"),
+					OrbitalName:     bodyStr(body, "orbital_name", "orbital_id"),
+					NPCType:         bodyStr(body, "npc_type"),
+					NPCName:         bodyStr(body, "npc_name"),
+					Disposition:     bodyStr(body, "disposition"),
+					SafetyStatus:    bodyStr(body, "safety_status"),
+					SafetyNotes:     bodyStr(body, "safety_notes"),
+					SafetySource:    src,
+					CountOnGrid:     bodyInt(body, "count", 1),
+					AttackedPlayer:  bodyBool(body, "attacked_player"),
+					SeenBy:          bodyStr(body, "seen_by", "character_name"),
+				})
+			case "rifts":
+				var distPtr *float64
+				if _, ok := body["distance_m"]; ok {
+					d := bodyFloat(body, "distance_m", 0)
+					distPtr = &d
+				}
+				rec, _, rErr := s.DB.UpsertRift(db.RiftInput{
+					SolarSystemID:         bodyStr(body, "solar_system_id"),
+					SolarSystemName:       bodyStr(body, "solar_system_name"),
+					OrbitalID:             bodyStr(body, "orbital_id", "orbital_name"),
+					OrbitalName:           bodyStr(body, "orbital_name", "orbital_id"),
+					RiftID:                bodyStr(body, "rift_id", "rift_name"),
+					RiftName:              bodyStr(body, "rift_name", "rift_id"),
+					RiftType:              bodyStr(body, "rift_type"),
+					Status:                bodyStr(body, "status"),
+					DestinationSystemID:   bodyStr(body, "destination_system_id"),
+					DestinationSystemName: bodyStr(body, "destination_system_name"),
+					SafetyStatus:          bodyStr(body, "safety_status"),
+					SafetyNotes:           bodyStr(body, "safety_notes"),
+					SafetySource:          bodyStr(body, "safety_source"),
+					DistanceM:             distPtr,
+					SeenBy:                bodyStr(body, "seen_by", "character_name"),
+					Notes:                 bodyStr(body, "notes"),
+				})
+				created, err = rec, rErr
+			case "structures":
+				sid := bodyStr(body, "structure_id", "name")
+				if sid == "" {
+					writeErr(w, http.StatusBadRequest, "structure_id or name is required")
+					return
+				}
+				sysID := bodyStr(body, "solar_system_id")
+				sysName := bodyStr(body, "solar_system_name")
+				isOwned := bodyBool(body, "is_owned")
+				owner := bodyStr(body, "owner_character", "owner_name")
+				body["structure_id"] = sid
+				err = s.DB.UpsertStructures([]map[string]any{body}, owner, isOwned, sysID, sysName)
+				created = map[string]any{"structure_id": sid, "saved": true}
+			case "safety":
+				et := bodyStr(body, "entity_type")
+				eid := bodyStr(body, "entity_id")
+				saf := bodyStr(body, "safety_status")
+				notes := bodyStr(body, "safety_notes")
+				src := bodyStr(body, "safety_source")
+				if src == "" {
+					src = "operator"
+				}
+				created, err = s.DB.UpdateIntelSafety(et, eid, saf, notes, src)
+				if err == nil && created == nil {
+					writeErr(w, http.StatusNotFound, "target entity not found")
+					return
+				}
+			default:
+				writeErr(w, http.StatusBadRequest, fmt.Sprintf("POST not supported for %q", dataType))
+				return
+			}
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if s.Broker != nil {
+				s.Broker.Publish(map[string]any{"type": "intel_update", "data_type": dataType})
+			}
+			writeJSON(w, http.StatusCreated, created)
+			return
+
+		default:
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+	}
+
+	if len(parts) == 2 {
+		itemID := parts[1]
+		switch r.Method {
+		case http.MethodPatch, http.MethodPut:
+			body, err := readJSONBody(r)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			var updated any
+			if dataType == "rifts" {
+				if numID, pErr := strconv.ParseInt(itemID, 10, 64); pErr == nil {
+					updated, err = s.DB.UpdateRift(numID, body)
+				} else {
+					src := bodyStr(body, "safety_source")
+					if src == "" {
+						src = "operator"
+					}
+					updated, err = s.DB.UpdateIntelSafety("rift", itemID, bodyStr(body, "safety_status"), bodyStr(body, "safety_notes"), src)
+				}
+			} else if dataType == "safety" {
+				et := bodyStr(body, "entity_type")
+				eid := itemID
+				if et == "" && strings.Contains(itemID, ":") {
+					split := strings.SplitN(itemID, ":", 2)
+					et, eid = split[0], split[1]
+				}
+				src := bodyStr(body, "safety_source")
+				if src == "" {
+					src = "operator"
+				}
+				updated, err = s.DB.UpdateIntelSafety(et, eid, bodyStr(body, "safety_status"), bodyStr(body, "safety_notes"), src)
+			} else {
+				src := bodyStr(body, "safety_source")
+				if src == "" {
+					src = "operator"
+				}
+				updated, err = s.DB.UpdateIntelSafety(dataType, itemID, bodyStr(body, "safety_status"), bodyStr(body, "safety_notes"), src)
+			}
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if updated == nil {
+				writeErr(w, http.StatusNotFound, "intel item not found")
+				return
+			}
+			if s.Broker != nil {
+				s.Broker.Publish(map[string]any{"type": "intel_update", "data_type": dataType})
+			}
+			writeJSON(w, http.StatusOK, updated)
+			return
+
+		case http.MethodDelete:
+			deleted, err := s.DB.DeleteIntelItem(dataType, itemID)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if !deleted {
+				writeErr(w, http.StatusNotFound, "intel item not found")
+				return
+			}
+			if s.Broker != nil {
+				s.Broker.Publish(map[string]any{"type": "intel_update", "data_type": dataType})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "type": dataType, "id": itemID})
+			return
+
+		default:
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+	}
+
+	writeErr(w, http.StatusNotFound, "not found")
 }
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {

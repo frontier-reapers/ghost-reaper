@@ -32,8 +32,12 @@ var RawMineableTypes = map[string]bool{
 	"Hoarfrost":        true,
 	"Crude Ore":        true,
 	"Cargo Debris":     true,
-	"Industrial Waste": true,
-	"Cinderwrack":      true,
+	"Industrial Waste":    true,
+	"Cinderwrack":         true,
+	"Crude Matter":        true,
+	"Mummified Corpse":    true,
+	"Salvageable Debris":  true,
+	"Salvageable Section": true,
 }
 
 const statsSchemaSQL = `
@@ -1106,11 +1110,14 @@ func (m *MemoryDB) IngestTelemetryTick(charID, charName string, snapshot map[str
 	}
 
 	distDelta := 0.0
+	var curPos *[3]float64
 	if sysID != "" && ship != nil {
 		if posList, ok := ship["position"].([]any); ok && len(posList) == 3 {
 			x := safeFloat(posList[0], 0)
 			y := safeFloat(posList[1], 0)
 			z := safeFloat(posList[2], 0)
+			posVal := [3]float64{x, y, z}
+			curPos = &posVal
 			if prev, ok := m.stats.lastPos[cid]; ok && prev.systemID == sysID {
 				d := math.Sqrt((x-prev.x)*(x-prev.x) + (y-prev.y)*(y-prev.y) + (z-prev.z)*(z-prev.z))
 				if d < 1e12 {
@@ -1340,9 +1347,36 @@ func (m *MemoryDB) IngestTelemetryTick(charID, charName string, snapshot map[str
 			return err
 		}
 	}
-	for _, mn := range newMining {
-		if _, err := m.RecordMining(mn); err != nil {
-			return err
+	if len(newMining) > 0 && sysID != "" {
+		orbID, orbName := "", ""
+		if curPos != nil {
+			orbID, orbName, _ = m.ResolveNearestOrbital(sysID, curPos[0], curPos[1], curPos[2])
+		}
+		sysNameStr := ""
+		if sysName != nil {
+			sysNameStr = *sysName
+		}
+		for _, mn := range newMining {
+			if _, err := m.RecordMining(mn); err != nil {
+				return err
+			}
+			_, _ = m.UpsertResource(ResourceInput{
+				SolarSystemID:    sysID,
+				SolarSystemName:  sysNameStr,
+				OrbitalID:        orbID,
+				OrbitalName:      orbName,
+				ResourceName:     mn.OreType,
+				ResourceCategory: ClassifyResourceCategory(mn.OreType, mn.OreType, ""),
+				SourceObjectType: mn.OreType,
+				SeenBy:           cname,
+				Notes:            "Observed via cargo mining delta",
+			})
+		}
+	} else {
+		for _, mn := range newMining {
+			if _, err := m.RecordMining(mn); err != nil {
+				return err
+			}
 		}
 	}
 	if structsWrap != nil {

@@ -207,3 +207,103 @@ func TestBackupIncludesWALCommits(t *testing.T) {
 		t.Fatalf("expected second WAL memory in overwritten backup, got %d (err=%v)", len(mems2), err)
 	}
 }
+
+func TestListCharactersSortedByCharacterID(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "sort.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	inputs := []struct {
+		id        string
+		name      string
+		connected bool
+	}{
+		{"2112000148", "PilotD", true},
+		{"10", "PilotB", false},
+		{"2112000147", "PilotC", false},
+		{"9", "PilotA", true},
+	}
+	for _, tc := range inputs {
+		if err := store.UpsertCharacterState(map[string]any{
+			"character_id":   tc.id,
+			"character_name": tc.name,
+			"connected":      tc.connected,
+		}); err != nil {
+			t.Fatalf("upsert %s: %v", tc.id, err)
+		}
+	}
+
+	// Updating the highest ID more recently must not change character order.
+	if err := store.UpsertCharacterState(map[string]any{
+		"character_id":   "2112000148",
+		"character_name": "PilotD",
+		"connected":      true,
+	}); err != nil {
+		t.Fatalf("re-upsert 2112000148: %v", err)
+	}
+
+	chars, err := store.ListCharacters()
+	if err != nil {
+		t.Fatalf("list characters: %v", err)
+	}
+	want := []string{"9", "10", "2112000147", "2112000148"}
+	if len(chars) != len(want) {
+		t.Fatalf("expected %d characters, got %d", len(want), len(chars))
+	}
+	for i, w := range want {
+		if chars[i]["character_id"] != w {
+			t.Fatalf("chars[%d].character_id = %v, want %s", i, chars[i]["character_id"], w)
+		}
+	}
+}
+
+func TestIsHostileShipCycle8(t *testing.T) {
+	cases := []struct {
+		name string
+		ship map[string]any
+		want bool
+	}{
+		{"c8_npc_attacking", map[string]any{"npc": true, "attacking_me": true, "targeting_me": true, "type_name": "Caird"}, true},
+		{"c8_npc_idle", map[string]any{"npc": true, "attacking_me": false, "targeting_me": false, "type_name": "Mycena"}, true},
+		{"c8_passive_miner", map[string]any{"npc": true, "attacking_me": false, "targeting_me": false, "type_name": "Conservator Drone Miner"}, false},
+		{"c8_provoked_miner", map[string]any{"npc": true, "attacking_me": true, "targeting_me": true, "type_name": "Conservator Drone Miner"}, true},
+		{"c8_player_neutral", map[string]any{"npc": false, "attacking_me": false, "targeting_me": false, "type_name": "Assembly"}, false},
+		{"c8_player_locking", map[string]any{"npc": false, "attacking_me": false, "targeting_me": true, "type_name": "Assembly"}, true},
+		{"legacy_hostile", map[string]any{"is_npc": false, "hostile": true}, true},
+	}
+	for _, tc := range cases {
+		if got := IsHostileShip(tc.ship); got != tc.want {
+			t.Fatalf("%s: IsHostileShip() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	store, err := Open(filepath.Join(t.TempDir(), "c8hostiles.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.UpsertCharacterState(map[string]any{
+		"character_id":   "2112000148",
+		"character_name": "Cycle8Pilot",
+		"connected":      true,
+		"ships": map[string]any{
+			"ships": []any{
+				map[string]any{"npc": true, "attacking_me": true, "targeting_me": true, "type_name": "Caird"},
+				map[string]any{"npc": true, "attacking_me": false, "targeting_me": false, "type_name": "Conservator Drone Miner"},
+				map[string]any{"npc": false, "attacking_me": false, "targeting_me": false, "type_name": "Assembly"},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("upsert character: %v", err)
+	}
+	chars, err := store.ListCharacters()
+	if err != nil || len(chars) != 1 {
+		t.Fatalf("list characters: %v", err)
+	}
+	if chars[0]["hostiles_count"] != 1 {
+		t.Fatalf("expected hostiles_count=1, got %v", chars[0]["hostiles_count"])
+	}
+}

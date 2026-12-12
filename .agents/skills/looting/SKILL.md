@@ -28,8 +28,8 @@ description: Safely sweep NPC wrecks, manage cargo drop-offs, avoid Corruption h
 
 1. **Identify wrecks:** Query `list_nearby()` and filter to named NPC wrecks (e.g., `Mycena Wreck`, `Armilla Wreck`, `Chrysalis Wreck`), sorted nearest-first. Exclude unnamed player `Survivor Wreck` hulls unless specifically recovering your own loss.
 2. **Track visited IDs:** Record every visited wreck by exact 64-bit string `ball_id` (`looted_wrecks`). `loot(ball_id)` on an already-emptied wreck still returns success with `taken: []`, so tracking prevents infinite re-visits.
-3. **Approach & loot:** Close within loot range (`distance <= 2500 m` — `list_container` and `loot` fail with `too_far` beyond 2.5 km; `take(ball_id)` is for loose space objects only and returns `not_takeable` on containers/wrecks), verify `0` hostiles, and call `loot(ball_id)` (or `list_container(ball_id)` + `take_from_container` for selective recovery).
-4. **Cargo full:** Return to `Field Storage`, deposit non-lens cargo via `put_in_storage`, run `stack_all`, and resume the sweep.
+3. **Approach & loot:** Close within loot range (`distance <= 2500 m` — `list_container` and `loot` fail with `too_far` beyond 2.5 km; `take(ball_id)` is for loose space objects only and returns `not_takeable` on containers/wrecks), verify `0` hostiles, and call `loot(ball_id)` (or `list_container(ball_id)` + `take_from_container` for selective recovery). Note that Cycle 8 **Mycena** actively seek wrecks and salvage to evolve, so clear/sweep promptly once safe.
+4. **Cargo full & on-chain storage transfers:** Cargo is physically tied to individual bays (`list_cargo().containers`). Transfers between assemblies require docking (`dock` + `activate_trade_protocol` / `put_in_storage` + `stack_all`, respecting manifest access rules). **Warning: removing a storage module destroys its contents.**
 5. **Corruption check:** Looting `Contaminated Neuron`s or lingering near `Chrysalis` sites can trigger Shell `Corruption` (`feralization`). Check `get_shell_status()` after looting and stow `Contaminated Neuron`s promptly.
 
 ## Post-Loss Module Recovery

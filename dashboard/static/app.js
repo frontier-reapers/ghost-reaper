@@ -25,6 +25,22 @@ const state = {
   pendingDelete: null,
   deleteTriggerEl: null,
   toastTimer: null,
+  intel: {
+    activeSubTab: "systems",
+    summary: null,
+    pageData: null,
+    page: 1,
+    pageSize: 25,
+    sortBy: "last_seen_at",
+    sortDir: "desc",
+    q: "",
+    system: "all",
+    orbital: "",
+    safety: "all",
+    extra: "all",
+    safetyTarget: null,
+    safetyTriggerEl: null,
+  },
 };
 
 function el(tag, attrs = {}, children = []) {
@@ -502,7 +518,14 @@ function renderOverview() {
 
   document.getElementById("navCountCharacters").textContent = `${connected}/${totalChars}`;
   document.getElementById("navCountMemories").textContent = String(memories);
-  document.getElementById("navCountIntel").textContent = String(systems + structures);
+  const intelTotal =
+    systems +
+    (counts.orbitals_known || 0) +
+    (counts.resources_known || 0) +
+    (counts.npcs_known || 0) +
+    (counts.rifts_total || 0) +
+    structures;
+  document.getElementById("navCountIntel").textContent = String(intelTotal);
   document.getElementById("navCountEvents").textContent = String(events);
 
   document.getElementById("dbPathLabel").textContent = ov.db_path || "";
@@ -528,18 +551,54 @@ function renderOverview() {
   }
 
   renderCharacters(ov.characters || [], ov.pairings || []);
-  renderSystems(ov.systems || []);
-  renderStructures(ov.structures || []);
   renderEvents(ov.events || []);
   syncAgentCharacterOptions(ov.characters || []);
   syncObjectiveCharacterDatalist(ov.characters || []);
 }
 
+const DEFAULT_REQUIRED_PAIR_SCOPES = [
+  "observe",
+  "nav",
+  "cargo",
+  "player",
+  "ship",
+  "combat",
+  "fleet",
+  "industry",
+  "build",
+  "character",
+  "social",
+  "ui",
+  "wallet",
+];
+
+function getRequiredPairScopes() {
+  const fromServer = state.overview && state.overview.required_pair_scopes;
+  if (Array.isArray(fromServer) && fromServer.length > 0) {
+    const normalized = fromServer
+      .map((s) => String(s || "").trim().toLowerCase())
+      .filter(Boolean);
+    if (normalized.length > 0) return normalized;
+  }
+  return DEFAULT_REQUIRED_PAIR_SCOPES;
+}
+
+function getMissingPairScopes(pairing) {
+  const granted = new Set(
+    String((pairing && pairing.scopes) || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  return getRequiredPairScopes().filter((s) => !granted.has(s));
+}
+
 async function requestCharacterPairing(ch, includeWallet = true) {
   try {
-    const scopes = includeWallet
-      ? "observe,nav,cargo,player,ship,combat,fleet,industry,build,character,social,ui,wallet"
-      : "observe,nav,cargo,player,ship,combat,fleet,industry,build,character,social,ui";
+    const requiredScopes = getRequiredPairScopes();
+    const scopes = (
+      includeWallet ? requiredScopes : requiredScopes.filter((s) => s !== "wallet")
+    ).join(",");
     await fetchJSON("/api/pair", {
       method: "POST",
       body: JSON.stringify({
@@ -620,6 +679,106 @@ function fmtCountdown(sec) {
   return m > 0 ? `${m}m ${String(rem).padStart(2, "0")}s` : `${rem}s`;
 }
 
+function compareCharacterIds(a, b) {
+  const sa = String(a ?? "").trim();
+  const sb = String(b ?? "").trim();
+  if (/^\d+$/.test(sa) && /^\d+$/.test(sb)) {
+    const na = BigInt(sa);
+    const nb = BigInt(sb);
+    return na < nb ? -1 : na > nb ? 1 : 0;
+  }
+  return sa.localeCompare(sb, undefined, { numeric: true });
+}
+
+function getActiveCastLabel(castObj, warpPhase) {
+  if (castObj && typeof castObj === "object") {
+    if (castObj.charging === true) return "CAST: CHARGING";
+    if (castObj.plotted === true) return "CAST: PLOTTED";
+    if (castObj.static && castObj.static.field) {
+      return castObj.static.inside ? "CAST: SLINGSHOT (IN FIELD)" : "CAST: SLINGSHOT";
+    }
+    const ph = castObj.phase;
+    if (ph && ph.name && Number(ph.left_s || 0) > 0) {
+      return `CAST: ${String(ph.name).toUpperCase()}`;
+    }
+  }
+  if (warpPhase) {
+    return `WARP: ${String(warpPhase).toUpperCase()}`;
+  }
+  return null;
+}
+
+function fmtDurationMins(mins) {
+  const m = Number(mins);
+  if (!Number.isFinite(m) || m <= 0) return "";
+  if (m >= 120) return `${(m / 60).toFixed(1)}h`;
+  return `${Math.round(m)}m`;
+}
+
+function isCharacterActive(ch, live, ship, modules, shipPowered, warpPhase, flightMode, castLabel) {
+  if (!ch.connected) return false;
+
+  const cname = String(ch.character_name || "").trim().toLowerCase();
+  if (
+    cname &&
+    Array.isArray(state.runs) &&
+    state.runs.some(
+      (r) =>
+        r &&
+        r.status === "running" &&
+        r.character_name &&
+        String(r.character_name).trim().toLowerCase() === cname
+    )
+  ) {
+    return true;
+  }
+
+  if (ch.in_space && Number(ship.speed) > 1) {
+    return true;
+  }
+
+  if (castLabel || warpPhase) {
+    return true;
+  }
+
+  if (
+    ch.in_space &&
+    shipPowered &&
+    flightMode &&
+    !["stop", "stopped", "manual", "idle", "none"].includes(flightMode.toLowerCase())
+  ) {
+    return true;
+  }
+
+  if (
+    Array.isArray(modules) &&
+    modules.some((m) => {
+      if (!m || m.active !== true) return false;
+      const tn = String(m.type_name || "").toLowerCase();
+      return !tn.includes("headlight") && !tn.includes("mass displacement shield");
+    })
+  ) {
+    return true;
+  }
+
+  const indModules = (live.industry && live.industry.modules) || [];
+  if (
+    Array.isArray(indModules) &&
+    indModules.some(
+      (m) =>
+        m &&
+        m.job &&
+        !["ready", "completed", "stopped", "cancelled", "failed"].includes(
+          String(m.job.state || "").toLowerCase()
+        )
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 function renderCharacters(characters, pairings = []) {
   const grid = document.getElementById("charactersGrid");
   const empty = document.getElementById("charactersEmpty");
@@ -631,20 +790,33 @@ function renderCharacters(characters, pairings = []) {
   }
   empty.classList.add("hidden");
 
+  const sortedCharacters = [...characters].sort((a, b) =>
+    compareCharacterIds(a.character_id, b.character_id)
+  );
+
   const pairingMap = new Map();
   for (const p of pairings) {
     pairingMap.set(String(p.character_id), p);
   }
 
-  for (const ch of characters) {
+  for (const ch of sortedCharacters) {
     const live = ch.state || {};
     const viewObj = live.view || {};
     const respawnObj = live.respawn || {};
     const ship = live.ship || {};
+    const vitalsObj = live.vitals || {};
     const shell = live.shell || {};
     const modulesObj = live.modules || {};
     const modules = modulesObj.modules || [];
-    const cargoItems = (live.cargo && live.cargo.items) || [];
+    const sectionsObj = live.sections || {};
+    const sectionsList = sectionsObj.sections || [];
+    const castObj = live.cast || {};
+    const dockObj = live.dock || {};
+    const cargoObj = live.cargo || {};
+    const cargoItems = cargoObj.items || [];
+    const cargoContainers = cargoObj.containers || [];
+    const fuelTanks = vitalsObj.fuel_tanks || [];
+    const nestEntries = live.nest || [];
     const shipsNearby = (live.ships && live.ships.ships) || [];
     const objectives = (live.objectives && live.objectives.objectives) || [];
     const errors = live.errors || {};
@@ -656,16 +828,42 @@ function renderCharacters(characters, pairings = []) {
     const pairingErr = !isPaired && !isPairingPending && !isDisconnected ? parsePairingError(pairing) : null;
     const cooldownSec = pairingErr && pairingErr.isCooldown ? pairingErr.remainingSec : 0;
     const isCoolingDown = cooldownSec > 0;
-    const hasWalletScope = Boolean(
-      pairing && String(pairing.scopes || "").split(",").map((s) => s.trim().toLowerCase()).includes("wallet")
-    );
+    const missingScopes = isPaired ? getMissingPairScopes(pairing) : [];
+    const hasScopeError = Object.values(errors).some((m) => {
+      const lower = String(m).toLowerCase();
+      return (
+        lower.includes("missing_scope") ||
+        lower.includes("insufficient_scope") ||
+        lower.includes("scope_denied")
+      );
+    });
+    const hasTooFewScopes = isPaired && (missingScopes.length > 0 || hasScopeError);
 
     const viewName = viewObj.view ? String(viewObj.view) : null;
-    const respawnState = respawnObj.state ? String(respawnObj.state) : null;
+    const respawnState = respawnObj.phase
+      ? String(respawnObj.phase)
+      : respawnObj.state
+        ? String(respawnObj.state)
+        : null;
     const shipPowered =
       modulesObj.ship_powered === true || (ch.power_output !== null && ch.power_output > 0);
     const warpPhase = ship.warp_phase ? String(ship.warp_phase) : null;
+    const castLabel = getActiveCastLabel(castObj, warpPhase);
     const flightMode = ship.mode_name ? String(ship.mode_name) : null;
+    const isDocked = dockObj.docked === true || vitalsObj.docked_point_id != null;
+    const isDocking = !isDocked && dockObj.docking_mode === true;
+    const mdsActive = modules.some(
+      (m) => m && m.active === true && String(m.type_name || "").toLowerCase().includes("mass displacement shield")
+    );
+    const maxLoadRatio = sectionsList.reduce((best, s) => {
+      const lim = Number(s && s.limit_t);
+      const load = Number(s && s.load_t);
+      if (lim > 0 && Number.isFinite(load)) {
+        return Math.max(best, load / lim);
+      }
+      return best;
+    }, 0);
+    const hasLoadMark = sectionsList.some((s) => s && s.load_mark && String(s.load_mark).trim() !== "");
 
     const hullHp = ch.hull_hp || 0;
     const hullRem = Math.max(0, hullHp - (ch.hull_damage || 0));
@@ -705,11 +903,35 @@ function renderCharacters(characters, pairings = []) {
     } else if (isNotPaired) {
       badges.push(el("span", { class: "badge badge-accent", text: "NOT PAIRED" }));
     } else if (isPaired) {
+      if (hasTooFewScopes) {
+        const missingNote =
+          missingScopes.length > 0
+            ? `Missing scopes: ${missingScopes.join(", ")}`
+            : "One or more required scopes were denied or missing";
+        badges.push(
+          el("span", {
+            class: "badge badge-danger",
+            title: `${missingNote}. Program: ${pairing.program_name || "ghost-reaper"}. Granted: ${pairing.scopes || "none"}. Click RE-PAIR to grant all required scopes.`,
+            text: "TOO FEW SCOPES",
+          })
+        );
+      } else {
+        badges.push(
+          el("span", {
+            class: "badge badge-info",
+            title: `Program: ${pairing.program_name || "ghost-reaper"} | Scopes: ${pairing.scopes || "default"}`,
+            text: "PAIRED",
+          })
+        );
+      }
+    }
+
+    if (live.client_hung === true) {
       badges.push(
         el("span", {
-          class: "badge badge-info",
-          title: `Scopes: ${pairing.scopes || "default"}`,
-          text: `PAIRED (${pairing.program_name}${hasWalletScope ? " +WALLET" : ""})`,
+          class: "badge badge-danger",
+          title: "Client main thread appears deadlocked (game_tick_at stalled behind heartbeat)",
+          text: "CLIENT HUNG",
         })
       );
     }
@@ -730,6 +952,8 @@ function renderCharacters(characters, pairings = []) {
     }
 
     if (ch.berthed) badges.push(el("span", { class: "badge badge-info", text: "BERTHED" }));
+    else if (isDocked) badges.push(el("span", { class: "badge badge-info", text: "DOCKED" }));
+    else if (isDocking) badges.push(el("span", { class: "badge badge-warn", text: "DOCKING" }));
     else if (ch.in_space) badges.push(el("span", { class: "badge badge-muted", text: "IN SPACE" }));
 
     if (ch.in_space && !isNotPaired) {
@@ -741,10 +965,40 @@ function renderCharacters(characters, pairings = []) {
       );
     }
 
-    if (warpPhase) {
-      badges.push(el("span", { class: "badge badge-accent", text: `WARP: ${warpPhase.toUpperCase()}` }));
+    if (mdsActive) {
+      badges.push(
+        el("span", {
+          class: "badge badge-ok",
+          title: "Mass Displacement Shield active (requires power & fuel to persist)",
+          text: "MDS ACTIVE",
+        })
+      );
+    }
+
+    if (castLabel) {
+      badges.push(el("span", { class: "badge badge-accent", text: castLabel }));
     } else if (ch.in_space && flightMode && shipPowered) {
       badges.push(el("span", { class: "badge badge-muted", text: `MODE: ${flightMode.toUpperCase()}` }));
+    }
+
+    if (hasLoadMark || maxLoadRatio >= 0.85) {
+      const loadCls = hasLoadMark || maxLoadRatio >= 1.0 ? "badge-danger" : "badge-warn";
+      badges.push(
+        el("span", {
+          class: `badge ${loadCls}`,
+          title: `Max section joint load ${(maxLoadRatio * 100).toFixed(0)}%`,
+          text: `LOAD ${(maxLoadRatio * 100).toFixed(0)}%`,
+        })
+      );
+    }
+
+    if (sectionsObj.exterior_limit > 0 && sectionsObj.exterior_modules >= sectionsObj.exterior_limit) {
+      badges.push(
+        el("span", {
+          class: "badge badge-warn",
+          text: `EXT FULL ${sectionsObj.exterior_modules}/${sectionsObj.exterior_limit}`,
+        })
+      );
     }
 
     if (ch.warp_scrambled) {
@@ -843,7 +1097,9 @@ function renderCharacters(characters, pairings = []) {
         makeBar("Hull", `${fmtNum(hullRem, 0)} / ${fmtNum(hullHp, 0)}`, hullPct, hullTone),
         makeBar(
           "Fuel",
-          `${fmtNum(ch.fuel, 1)} / ${fmtNum(ch.fuel_capacity, 1)}`,
+          `${fmtNum(ch.fuel, 1)} / ${fmtNum(ch.fuel_capacity, 1)}${
+            fmtDurationMins(vitalsObj.fuel_minutes_left) ? ` (~${fmtDurationMins(vitalsObj.fuel_minutes_left)})` : ""
+          }${Number(vitalsObj.fuel_offline || 0) > 0 ? ` (+${fmtNum(vitalsObj.fuel_offline, 0)} off)` : ""}`,
           fuelPct,
           fuelTone
         ),
@@ -906,6 +1162,55 @@ function renderCharacters(characters, pairings = []) {
     if (isExpanded) {
       const detailSections = [];
 
+      if (sectionsList.length) {
+        const extMeta =
+          sectionsObj.exterior_limit > 0
+            ? ` · Ext ${sectionsObj.exterior_modules || 0}/${sectionsObj.exterior_limit} · Int ${sectionsObj.interior_modules || 0}`
+            : "";
+        detailSections.push(
+          el("div", { class: "details-section" }, [
+            el("h4", { text: `ASSEMBLY SECTIONS (${sectionsList.length})${extMeta}` }),
+            el(
+              "div",
+              { class: "chip-list" },
+              sectionsList.map((s) => {
+                const rootTag = s.root ? " [ROOT]" : "";
+                const loadTxt =
+                  s.limit_t > 0
+                    ? ` · Load ${fmtNum(s.load_t, 0)}/${fmtNum(s.limit_t, 0)}t`
+                    : "";
+                return el("span", {
+                  class: "chip tech",
+                  text: `${s.name || "Section"} (${s.type_name || "?"})${rootTag}${loadTxt}`,
+                });
+              })
+            ),
+          ])
+        );
+      }
+
+      if (fuelTanks.length) {
+        const burnMeta =
+          vitalsObj.fuel_burn_per_minute > 0
+            ? ` · ${fmtNum(vitalsObj.fuel_burn_per_minute, 2)}/min`
+            : "";
+        detailSections.push(
+          el("div", { class: "details-section" }, [
+            el("h4", { text: `FUEL BAYS (${fuelTanks.length})${burnMeta}` }),
+            el(
+              "div",
+              { class: "chip-list" },
+              fuelTanks.map((t) =>
+                el("span", {
+                  class: "chip tech",
+                  text: `Bay #${String(t.module_id).slice(-4)}: ${fmtNum(t.fuel, 1)}/${fmtNum(t.capacity, 0)} [${t.online ? "ON" : "OFF"}]`,
+                })
+              )
+            ),
+          ])
+        );
+      }
+
       const modChips = modules.length
         ? modules.map((m) =>
             el("span", {
@@ -920,6 +1225,24 @@ function renderCharacters(characters, pairings = []) {
           el("div", { class: "chip-list" }, modChips),
         ])
       );
+
+      if (cargoContainers.length) {
+        detailSections.push(
+          el("div", { class: "details-section" }, [
+            el("h4", { text: `CARGO BAYS (${cargoContainers.length})` }),
+            el(
+              "div",
+              { class: "chip-list" },
+              cargoContainers.map((c) =>
+                el("span", {
+                  class: "chip tech",
+                  text: `${c.name || "Bay"}: ${fmtNum(c.used, 1)}/${fmtNum(c.capacity, 1)} m³`,
+                })
+              )
+            ),
+          ])
+        );
+      }
 
       const cargoChips = cargoItems.length
         ? cargoItems.map((i) =>
@@ -936,6 +1259,25 @@ function renderCharacters(characters, pairings = []) {
         ])
       );
 
+      if (nestEntries.length) {
+        detailSections.push(
+          el("div", { class: "details-section" }, [
+            el("h4", { text: `SHELL STABLE / NEST (${nestEntries.length})` }),
+            el(
+              "div",
+              { class: "chip-list" },
+              nestEntries.map((n) => {
+                const shells = (n.data && (n.data.shells || n.data.items)) || [];
+                return el("span", {
+                  class: "chip tech",
+                  text: `${n.type_name || "Nest"}: ${Array.isArray(shells) ? shells.length : 0} shell(s)`,
+                });
+              })
+            ),
+          ])
+        );
+      }
+
       if (shipsNearby.length) {
         detailSections.push(
           el("div", { class: "details-section" }, [
@@ -943,12 +1285,17 @@ function renderCharacters(characters, pairings = []) {
             el(
               "div",
               { class: "chip-list" },
-              shipsNearby.map((s) =>
-                el("span", {
+              shipsNearby.map((s) => {
+                const flags = [];
+                if (s.attacking_me) flags.push("ATTACKING");
+                else if (s.targeting_me) flags.push("LOCKING");
+                else if (s.npc || s.is_npc) flags.push("NPC");
+                const tagText = flags.length ? ` [${flags.join(",")}]` : "";
+                return el("span", {
                   class: "chip tech",
-                  text: `${s.name || s.type_name || "Ship"} (${fmtNum(s.distance, 0)}m)`,
-                })
-              )
+                  text: `${s.name || s.type_name || "Ship"} (${fmtNum(s.distance, 0)}m)${tagText}`,
+                });
+              })
             ),
           ])
         );
@@ -987,9 +1334,26 @@ function renderCharacters(characters, pairings = []) {
       cardChildren.push(el("div", { class: "details-box" }, detailSections));
     }
 
-    grid.appendChild(
-      el("article", { class: `char-card ${ch.connected ? "" : "offline"}`.trim() }, cardChildren)
+    const isActive = isCharacterActive(
+      ch,
+      live,
+      ship,
+      modules,
+      shipPowered,
+      warpPhase,
+      flightMode,
+      castLabel
     );
+    const cardClass = !ch.connected
+      ? "char-card offline"
+      : isActive
+        ? "char-card active"
+        : "char-card inactive";
+    const cardAttrs = { class: cardClass };
+    if (ch.connected && isActive) {
+      cardAttrs.style = `animation-delay: -${((Date.now() % 1800) / 1000).toFixed(3)}s`;
+    }
+    grid.appendChild(el("article", cardAttrs, cardChildren));
   }
 }
 
@@ -1058,64 +1422,1116 @@ function renderMemories() {
   }
 }
 
-function renderSystems(systems) {
-  const tbody = document.getElementById("systemsBody");
+const INTEL_TAB_META = {
+  systems: {
+    title: "DISCOVERED SOLAR SYSTEMS",
+    extraParam: "has_rifts",
+    extraOptions: [
+      { value: "all", label: "All systems" },
+      { value: "true", label: "Active Rifts only" },
+    ],
+    showSafetyFilter: true,
+    showOrbitalFilter: false,
+  },
+  orbitals: {
+    title: "ORBITALS, SITES & LOCATIONS",
+    extraParam: "kind",
+    extraOptions: [
+      { value: "all", label: "All kinds" },
+      { value: "Sun", label: "Sun" },
+      { value: "Planet", label: "Planet" },
+      { value: "Moon", label: "Moon" },
+      { value: "Lagrange Point", label: "Lagrange Point" },
+      { value: "Stargate", label: "Stargate" },
+      { value: "Site", label: "Site" },
+      { value: "Docking Interaction Points", label: "Access Dock" },
+    ],
+    showSafetyFilter: true,
+    showOrbitalFilter: true,
+  },
+  resources: {
+    title: "RESOURCES BY ORBITAL & SYSTEM",
+    extraParam: "category",
+    extraOptions: [
+      { value: "all", label: "All categories" },
+      { value: "ore", label: "ore" },
+      { value: "salvage", label: "salvage" },
+      { value: "wreck", label: "wreck" },
+      { value: "crude", label: "crude" },
+      { value: "ice", label: "ice" },
+      { value: "gas", label: "gas" },
+      { value: "other", label: "other" },
+    ],
+    showSafetyFilter: false,
+    showOrbitalFilter: true,
+  },
+  npcs: {
+    title: "NPCS BY ORBITAL & SYSTEM",
+    extraParam: "disposition",
+    extraOptions: [
+      { value: "all", label: "All dispositions" },
+      { value: "hostile", label: "hostile" },
+      { value: "passive", label: "passive" },
+      { value: "neutral", label: "neutral" },
+      { value: "friendly", label: "friendly" },
+      { value: "unknown", label: "unknown" },
+    ],
+    showSafetyFilter: true,
+    showOrbitalFilter: true,
+  },
+  rifts: {
+    title: "SIGHTED RIFTS (FLEET-WIDE VISIBILITY)",
+    extraParam: "status",
+    extraOptions: [
+      { value: "all", label: "All rift statuses" },
+      { value: "active", label: "active" },
+      { value: "collapsed", label: "collapsed" },
+      { value: "expired", label: "expired" },
+      { value: "unverified", label: "unverified" },
+    ],
+    showSafetyFilter: true,
+    showOrbitalFilter: true,
+  },
+  structures: {
+    title: "KNOWN STRUCTURES",
+    extraParam: "owned",
+    extraOptions: [
+      { value: "all", label: "All structures" },
+      { value: "owned", label: "Owned only" },
+      { value: "visible", label: "Visible only" },
+    ],
+    showSafetyFilter: true,
+    showOrbitalFilter: true,
+  },
+  safety: {
+    title: "SAFETY ASSESSMENTS (NPCS, ORBITALS, LOCATIONS, STRUCTURES, RIFTS, SYSTEMS)",
+    extraParam: "entity_type",
+    extraOptions: [
+      { value: "all", label: "All entity types" },
+      { value: "npc", label: "NPC" },
+      { value: "orbital", label: "Orbital" },
+      { value: "location", label: "Location / Site" },
+      { value: "structure", label: "Structure" },
+      { value: "rift", label: "Rift" },
+      { value: "system", label: "System" },
+    ],
+    showSafetyFilter: true,
+    showOrbitalFilter: true,
+  },
+};
+
+function makeSafetyBadge(status) {
+  const s = String(status || "unknown").toLowerCase();
+  const cls =
+    s === "dangerous"
+      ? "badge-danger"
+      : s === "caution"
+        ? "badge-warn"
+        : s === "safe"
+          ? "badge-ok"
+          : "badge-muted";
+  return el("span", { class: `badge ${cls}`, text: s.toUpperCase() });
+}
+
+function makeRiftStatusBadge(status) {
+  const s = String(status || "active").toLowerCase();
+  const cls =
+    s === "active"
+      ? "badge-warn"
+      : s === "collapsed" || s === "expired"
+        ? "badge-muted"
+        : "badge-info";
+  return el("span", { class: `badge ${cls}`, text: s.toUpperCase() });
+}
+
+function drillDownIntel(targetTab, { system = "", orbital = "" } = {}) {
+  state.intel.activeSubTab = targetTab;
+  state.intel.page = 1;
+  state.intel.sortBy = "last_seen_at";
+  state.intel.sortDir = "desc";
+  if (system) state.intel.system = system;
+  if (orbital) state.intel.orbital = orbital;
+  state.intel.extra = "all";
+  state.intel.safety = "all";
+  syncIntelFilterControlsFromState();
+  loadIntelTab();
+}
+
+function syncIntelFilterControlsFromState() {
+  const meta = INTEL_TAB_META[state.intel.activeSubTab] || INTEL_TAB_META.systems;
+  for (const btn of document.querySelectorAll(".intel-subtab")) {
+    const active = btn.dataset.intelTab === state.intel.activeSubTab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  }
+  const sysSel = document.getElementById("intelFilterSystem");
+  if (sysSel) sysSel.value = state.intel.system || "all";
+  const orbInp = document.getElementById("intelFilterOrbital");
+  if (orbInp) {
+    orbInp.value = state.intel.orbital || "";
+    orbInp.disabled = !meta.showOrbitalFilter;
+  }
+  const safSel = document.getElementById("intelFilterSafety");
+  if (safSel) {
+    safSel.value = state.intel.safety || "all";
+    safSel.disabled = !meta.showSafetyFilter;
+  }
+  const searchInp = document.getElementById("intelSearch");
+  if (searchInp) searchInp.value = state.intel.q || "";
+
+  const extraSel = document.getElementById("intelFilterExtra");
+  if (extraSel) {
+    extraSel.replaceChildren(
+      ...meta.extraOptions.map((o) => el("option", { value: o.value, text: o.label }))
+    );
+    extraSel.value = state.intel.extra || "all";
+  }
+  const titleEl = document.getElementById("intelTableTitle");
+  if (titleEl) titleEl.textContent = meta.title;
+}
+
+async function loadIntelSummary() {
+  try {
+    const data = await fetchJSON("/api/intel/summary");
+    state.intel.summary = data;
+    renderIntelSummary();
+  } catch (err) {
+    console.error("Failed to load intel summary:", err);
+  }
+}
+
+function renderIntelSummary() {
+  const sum = state.intel.summary;
+  if (!sum) return;
+  const c = sum.counts || {};
+  const setText = (id, val) => {
+    const node = document.getElementById(id);
+    if (node) node.textContent = String(val ?? 0);
+  };
+  setText("intelKpiSystems", c.systems || 0);
+  setText("intelKpiOrbitals", c.orbitals || 0);
+  setText("intelKpiResources", c.resources || 0);
+  setText("intelKpiNpcs", c.npcs || 0);
+  setText("intelKpiRifts", c.rifts_active || 0);
+  setText("intelKpiStructures", c.structures || 0);
+  setText("intelKpiDangerous", c.dangerous_count || 0);
+  setText("intelKpiSafe", c.safe_count || 0);
+
+  setText("intelTabCountSystems", c.systems || 0);
+  setText("intelTabCountOrbitals", c.orbitals || 0);
+  setText("intelTabCountResources", c.resources || 0);
+  setText("intelTabCountNpcs", c.npcs || 0);
+  setText("intelTabCountRifts", `${c.rifts_active || 0}/${c.rifts_total || 0}`);
+  setText("intelTabCountStructures", c.structures || 0);
+  setText(
+    "intelTabCountSafety",
+    (c.dangerous_count || 0) + (c.caution_count || 0) + (c.safe_count || 0)
+  );
+
+  const sysSel = document.getElementById("intelFilterSystem");
+  if (sysSel && Array.isArray(sum.systems_list)) {
+    const prev = state.intel.system || "all";
+    const opts = [el("option", { value: "all", text: "All systems" })];
+    for (const s of sum.systems_list) {
+      opts.push(el("option", { value: s.id, text: `${s.name} (${s.id})` }));
+    }
+    sysSel.replaceChildren(...opts);
+    sysSel.value = Array.from(sysSel.options).some((o) => o.value === prev) ? prev : "all";
+  }
+
+  const banner = document.getElementById("intelRiftBanner");
+  const activeRifts = sum.active_rifts || [];
+  if (banner) {
+    banner.replaceChildren();
+    if (activeRifts.length > 0) {
+      banner.classList.remove("hidden");
+      const preview = activeRifts
+        .slice(0, 3)
+        .map((r) => {
+          const sys = r.solar_system_name || r.solar_system_id;
+          const orb = r.orbital_name ? ` @ ${r.orbital_name}` : "";
+          const dest = r.destination_system_name ? ` → ${r.destination_system_name}` : "";
+          return `${r.rift_name} (${sys}${orb}${dest})`;
+        })
+        .join(" · ");
+      const more = activeRifts.length > 3 ? ` (+${activeRifts.length - 3} more)` : "";
+      banner.appendChild(
+        el("span", {
+          text: `ACTIVE RIFTS (${c.rifts_active || activeRifts.length}): ${preview}${more}`,
+        })
+      );
+      banner.appendChild(
+        el("button", {
+          class: "btn btn-xs",
+          type: "button",
+          text: "VIEW RIFTS",
+          onclick: () => drillDownIntel("rifts"),
+        })
+      );
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+}
+
+async function loadIntelTab() {
+  const st = state.intel;
+  const tab = st.activeSubTab || "systems";
+  const meta = INTEL_TAB_META[tab] || INTEL_TAB_META.systems;
+  const params = new URLSearchParams();
+  params.set("page", String(st.page || 1));
+  params.set("page_size", String(st.pageSize || 25));
+  if (st.sortBy) params.set("sort_by", st.sortBy);
+  if (st.sortDir) params.set("sort_dir", st.sortDir);
+  if (st.q) params.set("q", st.q);
+  if (st.system && st.system !== "all") params.set("system", st.system);
+  if (meta.showOrbitalFilter && st.orbital) params.set("orbital", st.orbital);
+  if (meta.showSafetyFilter && st.safety && st.safety !== "all") params.set("safety", st.safety);
+  if (meta.extraParam && st.extra && st.extra !== "all") params.set(meta.extraParam, st.extra);
+
+  try {
+    const data = await fetchJSON(`/api/intel/${tab}?${params.toString()}`);
+    state.intel.pageData = data;
+    state.intel.page = data.page || 1;
+    state.intel.sortBy = data.sort_by || st.sortBy;
+    state.intel.sortDir = data.sort_dir || st.sortDir;
+    renderIntelTable();
+  } catch (err) {
+    console.error("Failed to load intel tab:", err);
+  }
+}
+
+function getIntelColumns(tab) {
+  switch (tab) {
+    case "systems":
+      return [
+        { key: "solar_system_name", label: "System" },
+        { key: "solar_system_id", label: "ID" },
+        { key: "region_name", label: "Region" },
+        { key: "spectral_class", label: "Star" },
+        { key: "resource_potential", label: "Resources" },
+        { key: "infestation_index", label: "Infestation" },
+        { key: "orbitals_count", label: "Orbitals", num: true },
+        { key: "resources_count", label: "Res", num: true },
+        { key: "npcs_count", label: "NPCs", num: true },
+        { key: "rifts_count", label: "Rifts", num: true },
+        { key: "safety_status", label: "Safety" },
+        { key: "last_seen_at", label: "Last Seen (UTC)" },
+        { key: "_actions", label: "Actions", sortable: false },
+      ];
+    case "orbitals":
+      return [
+        { key: "orbital_name", label: "Orbital / Location" },
+        { key: "orbital_kind", label: "Kind" },
+        { key: "solar_system_name", label: "System" },
+        { key: "resources_count", label: "Resources", num: true },
+        { key: "npcs_count", label: "NPCs", num: true },
+        { key: "rifts_count", label: "Rifts", num: true },
+        { key: "safety_status", label: "Safety" },
+        { key: "safety_notes", label: "Safety Notes", sortable: false },
+        { key: "last_seen_at", label: "Last Seen (UTC)" },
+        { key: "_actions", label: "Actions", sortable: false },
+      ];
+    case "resources":
+      return [
+        { key: "resource_name", label: "Resource" },
+        { key: "resource_category", label: "Category" },
+        { key: "source_object_type", label: "Source Object" },
+        { key: "solar_system_name", label: "System" },
+        { key: "orbital_name", label: "Orbital / Location" },
+        { key: "observed_count", label: "Sightings", num: true },
+        { key: "seen_by", label: "Seen By" },
+        { key: "last_seen_at", label: "Last Seen (UTC)" },
+      ];
+    case "npcs":
+      return [
+        { key: "npc_type", label: "NPC Type" },
+        { key: "disposition", label: "Disposition" },
+        { key: "safety_status", label: "Safety" },
+        { key: "solar_system_name", label: "System" },
+        { key: "orbital_name", label: "Orbital / Location" },
+        { key: "sightings_count", label: "Sightings", num: true },
+        { key: "max_seen_together", label: "Max Pack", num: true },
+        { key: "attacked_player", label: "Hostile Act" },
+        { key: "safety_notes", label: "Notes", sortable: false },
+        { key: "last_seen_at", label: "Last Seen (UTC)" },
+        { key: "_actions", label: "Actions", sortable: false },
+      ];
+    case "rifts":
+      return [
+        { key: "rift_name", label: "Rift" },
+        { key: "rift_type", label: "Type" },
+        { key: "status", label: "Status" },
+        { key: "solar_system_name", label: "System" },
+        { key: "orbital_name", label: "Orbital / Location" },
+        { key: "destination_system_name", label: "Destination" },
+        { key: "safety_status", label: "Safety" },
+        { key: "seen_by", label: "Seen By" },
+        { key: "last_seen_at", label: "Last Seen (UTC)" },
+        { key: "_actions", label: "Actions", sortable: false },
+      ];
+    case "structures":
+      return [
+        { key: "name", label: "Structure" },
+        { key: "type_name", label: "Type" },
+        { key: "solar_system_name", label: "System" },
+        { key: "orbital_name", label: "Orbital" },
+        { key: "owner_character", label: "Owner" },
+        { key: "is_owned", label: "Ownership" },
+        { key: "safety_status", label: "Safety" },
+        { key: "last_seen_at", label: "Last Seen (UTC)" },
+        { key: "_actions", label: "Actions", sortable: false },
+      ];
+    default: // safety
+      return [
+        { key: "entity_type", label: "Entity Type" },
+        { key: "name", label: "Name" },
+        { key: "sub_kind", label: "Kind / Disposition" },
+        { key: "solar_system_name", label: "System" },
+        { key: "orbital_name", label: "Orbital / Location" },
+        { key: "safety_status", label: "Safety" },
+        { key: "safety_source", label: "Source" },
+        { key: "safety_notes", label: "Notes", sortable: false },
+        { key: "last_seen_at", label: "Last Seen (UTC)" },
+        { key: "_actions", label: "Actions", sortable: false },
+      ];
+  }
+}
+
+function renderIntelTable() {
+  const data = state.intel.pageData;
+  const thead = document.getElementById("intelTableHead");
+  const tbody = document.getElementById("intelTableBody");
+  const metaEl = document.getElementById("intelTableMeta");
+  const pageInfo = document.getElementById("intelPageInfo");
+  const pageCounter = document.getElementById("intelPageCounter");
+  const firstBtn = document.getElementById("intelFirstPageBtn");
+  const prevBtn = document.getElementById("intelPrevPageBtn");
+  const nextBtn = document.getElementById("intelNextPageBtn");
+  const lastBtn = document.getElementById("intelLastPageBtn");
+  if (!thead || !tbody) return;
+
+  const tab = (data && data.type) || state.intel.activeSubTab || "systems";
+  const cols = getIntelColumns(tab);
+  const sortBy = (data && data.sort_by) || state.intel.sortBy;
+  const sortDir = (data && data.sort_dir) || state.intel.sortDir;
+
+  thead.replaceChildren(
+    el(
+      "tr",
+      {},
+      cols.map((col) => {
+        const isSortable = col.sortable !== false;
+        const isSorted = isSortable && sortBy === col.key;
+        const thAttrs = { class: col.num ? "num" : "" };
+        if (isSorted) {
+          thAttrs["aria-sort"] = sortDir === "asc" ? "ascending" : "descending";
+        }
+        if (!isSortable) {
+          return el("th", thAttrs, [col.label]);
+        }
+        const arrow = isSorted ? (sortDir === "asc" ? " ▲" : " ▼") : "";
+        return el("th", thAttrs, [
+          el("button", {
+            class: `sort-btn ${isSorted ? "active" : ""}`.trim(),
+            type: "button",
+            text: `${col.label}${arrow}`,
+            onclick: () => {
+              if (state.intel.sortBy === col.key) {
+                state.intel.sortDir = state.intel.sortDir === "asc" ? "desc" : "asc";
+              } else {
+                state.intel.sortBy = col.key;
+                state.intel.sortDir = col.num || col.key === "last_seen_at" ? "desc" : "asc";
+              }
+              state.intel.page = 1;
+              loadIntelTab();
+            },
+          }),
+        ]);
+      })
+    )
+  );
+
   tbody.replaceChildren();
-  if (!systems.length) {
+  const items = (data && data.items) || [];
+  const total = (data && data.total) || 0;
+  const page = (data && data.page) || 1;
+  const pageSize = (data && data.page_size) || state.intel.pageSize || 25;
+  const totalPages = (data && data.total_pages) || 1;
+
+  if (metaEl) {
+    metaEl.textContent = `${total} total · sorted by ${sortBy} (${sortDir.toUpperCase()})`;
+  }
+  if (pageInfo) {
+    const start = total === 0 ? 0 : (page - 1) * pageSize + 1;
+    const end = Math.min(total, page * pageSize);
+    pageInfo.textContent = `Showing ${start}–${end} of ${total}`;
+  }
+  if (pageCounter) {
+    pageCounter.textContent = `Page ${page} / ${totalPages}`;
+  }
+  if (firstBtn) firstBtn.disabled = page <= 1;
+  if (prevBtn) prevBtn.disabled = page <= 1;
+  if (nextBtn) nextBtn.disabled = page >= totalPages;
+  if (lastBtn) lastBtn.disabled = page >= totalPages;
+
+  if (!items.length) {
     tbody.appendChild(
-      el("tr", {}, [el("td", { colspan: "8", class: "muted", text: "No systems discovered yet." })])
+      el("tr", {}, [
+        el("td", {
+          colspan: String(cols.length),
+          class: "muted",
+          text: `No ${tab} records match the current filters.`,
+        }),
+      ])
     );
     return;
   }
-  for (const s of systems) {
-    const comp = (s.composition || [])
-      .slice(0, 3)
-      .map((c) => `${c.category} ${Math.round((c.fraction || 0) * 100)}%`)
-      .join(", ");
-    tbody.appendChild(
-      el("tr", {}, [
-        el("td", { text: s.solar_system_name || "--" }),
-        el("td", { class: "tech", text: s.solar_system_id }),
-        el("td", { text: s.resource_label || "--" }),
-        el("td", { text: s.infestation_label || "--" }),
-        el("td", { text: s.crude_label || "--" }),
-        el("td", { class: "small muted", text: comp || "--" }),
-        el("td", { text: s.discovered_by || "--" }),
-        el("td", { class: "tech small", text: fmtUtc(s.last_seen_at) }),
-      ])
+
+  for (const row of items) {
+    const cells = [];
+    if (tab === "systems") {
+      const sysId = row.solar_system_id;
+      const sysName = row.solar_system_name || sysId;
+      cells.push(
+        el("td", {}, [
+          el("button", {
+            class: "inline-link-btn",
+            type: "button",
+            text: sysName,
+            onclick: () => drillDownIntel("orbitals", { system: sysId }),
+          }),
+        ]),
+        el("td", { class: "tech small", text: sysId }),
+        el("td", { class: "small", text: row.region_name || "--" }),
+        el("td", { class: "tech small", text: row.spectral_class || "--" }),
+        el("td", { class: "small", text: row.resource_label || "--" }),
+        el("td", { class: "small", text: row.infestation_label || "--" }),
+        el("td", { class: "num tech" }, [
+          el("button", {
+            class: "inline-link-btn",
+            type: "button",
+            text: String(row.orbitals_count || 0),
+            onclick: () => drillDownIntel("orbitals", { system: sysId }),
+          }),
+        ]),
+        el("td", { class: "num tech" }, [
+          el("button", {
+            class: "inline-link-btn",
+            type: "button",
+            text: String(row.resources_count || 0),
+            onclick: () => drillDownIntel("resources", { system: sysId }),
+          }),
+        ]),
+        el("td", { class: "num tech" }, [
+          el("button", {
+            class: "inline-link-btn",
+            type: "button",
+            text: String(row.npcs_count || 0),
+            onclick: () => drillDownIntel("npcs", { system: sysId }),
+          }),
+        ]),
+        el("td", { class: "num tech" }, [
+          el("button", {
+            class: "inline-link-btn",
+            type: "button",
+            text: String(row.rifts_count || 0),
+            onclick: () => drillDownIntel("rifts", { system: sysId }),
+          }),
+        ]),
+        el("td", {}, [makeSafetyBadge(row.safety_status)]),
+        el("td", { class: "tech small", text: fmtUtc(row.last_seen_at) }),
+        el("td", {}, [
+          el("button", {
+            class: "btn btn-xs",
+            type: "button",
+            text: "RATE",
+            onclick: (ev) =>
+              openIntelSafetyDialog(
+                {
+                  entityType: "system",
+                  entityId: sysId,
+                  label: `System ${sysName} (${sysId})`,
+                  safetyStatus: row.safety_status,
+                  safetyNotes: row.safety_notes,
+                },
+                ev.currentTarget
+              ),
+          }),
+        ])
+      );
+    } else if (tab === "orbitals") {
+      const orbKey = row.orbital_name || row.orbital_id;
+      const sysId = row.solar_system_id;
+      cells.push(
+        el("td", { text: row.orbital_name || row.orbital_id }),
+        el("td", {}, [el("span", { class: "badge badge-muted", text: row.orbital_kind || "Orbital" })]),
+        el("td", { class: "tech small", text: `${row.solar_system_name || "--"} (${sysId})` }),
+        el("td", { class: "num tech" }, [
+          el("button", {
+            class: "inline-link-btn",
+            type: "button",
+            text: String(row.resources_count || 0),
+            onclick: () => drillDownIntel("resources", { system: sysId, orbital: orbKey }),
+          }),
+        ]),
+        el("td", { class: "num tech" }, [
+          el("button", {
+            class: "inline-link-btn",
+            type: "button",
+            text: String(row.npcs_count || 0),
+            onclick: () => drillDownIntel("npcs", { system: sysId, orbital: orbKey }),
+          }),
+        ]),
+        el("td", { class: "num tech" }, [
+          el("button", {
+            class: "inline-link-btn",
+            type: "button",
+            text: String(row.rifts_count || 0),
+            onclick: () => drillDownIntel("rifts", { system: sysId, orbital: orbKey }),
+          }),
+        ]),
+        el("td", {}, [makeSafetyBadge(row.safety_status)]),
+        el("td", { class: "small muted", text: row.safety_notes || "--" }),
+        el("td", { class: "tech small", text: fmtUtc(row.last_seen_at) }),
+        el("td", {}, [
+          el("button", {
+            class: "btn btn-xs",
+            type: "button",
+            text: "RATE",
+            onclick: (ev) =>
+              openIntelSafetyDialog(
+                {
+                  entityType: "orbital",
+                  entityId: String(row.id),
+                  label: `${row.orbital_kind}: ${row.orbital_name} in ${row.solar_system_name || sysId}`,
+                  safetyStatus: row.safety_status,
+                  safetyNotes: row.safety_notes,
+                },
+                ev.currentTarget
+              ),
+          }),
+        ])
+      );
+    } else if (tab === "resources") {
+      cells.push(
+        el("td", { text: row.resource_name }),
+        el("td", {}, [el("span", { class: "badge badge-info", text: (row.resource_category || "ore").toUpperCase() })]),
+        el("td", { class: "small", text: row.source_object_type || "--" }),
+        el("td", { class: "tech small", text: `${row.solar_system_name || "--"} (${row.solar_system_id})` }),
+        el("td", { class: "small", text: row.orbital_name || "--" }),
+        el("td", { class: "num tech", text: String(row.observed_count || 1) }),
+        el("td", { class: "small muted", text: row.seen_by || "--" }),
+        el("td", { class: "tech small", text: fmtUtc(row.last_seen_at) })
+      );
+    } else if (tab === "npcs") {
+      cells.push(
+        el("td", { text: row.npc_type }),
+        el("td", {}, [
+          el("span", {
+            class: `badge ${row.disposition === "hostile" ? "badge-danger" : row.disposition === "friendly" ? "badge-ok" : "badge-muted"}`,
+            text: String(row.disposition || "unknown").toUpperCase(),
+          }),
+        ]),
+        el("td", {}, [makeSafetyBadge(row.safety_status)]),
+        el("td", { class: "tech small", text: `${row.solar_system_name || "--"} (${row.solar_system_id})` }),
+        el("td", { class: "small", text: row.orbital_name || "--" }),
+        el("td", { class: "num tech", text: String(row.sightings_count || 1) }),
+        el("td", { class: "num tech", text: String(row.max_seen_together || 1) }),
+        el("td", {}, [
+          el("span", {
+            class: `badge ${row.attacked_player ? "badge-danger" : "badge-muted"}`,
+            text: row.attacked_player ? "YES" : "NO",
+          }),
+        ]),
+        el("td", { class: "small muted", text: row.safety_notes || "--" }),
+        el("td", { class: "tech small", text: fmtUtc(row.last_seen_at) }),
+        el("td", {}, [
+          el("button", {
+            class: "btn btn-xs",
+            type: "button",
+            text: "RATE",
+            onclick: (ev) =>
+              openIntelSafetyDialog(
+                {
+                  entityType: "npc",
+                  entityId: String(row.id),
+                  label: `NPC ${row.npc_type} (${row.solar_system_name || row.solar_system_id}${row.orbital_name ? " @ " + row.orbital_name : ""})`,
+                  safetyStatus: row.safety_status,
+                  safetyNotes: row.safety_notes,
+                },
+                ev.currentTarget
+              ),
+          }),
+        ])
+      );
+    } else if (tab === "rifts") {
+      cells.push(
+        el("td", { text: row.rift_name }),
+        el("td", { class: "small", text: row.rift_type || "Rift" }),
+        el("td", {}, [makeRiftStatusBadge(row.status)]),
+        el("td", { class: "tech small", text: `${row.solar_system_name || "--"} (${row.solar_system_id})` }),
+        el("td", { class: "small", text: row.orbital_name || "--" }),
+        el("td", { class: "small", text: row.destination_system_name || row.destination_system_id || "--" }),
+        el("td", {}, [makeSafetyBadge(row.safety_status)]),
+        el("td", { class: "small muted", text: row.seen_by || "--" }),
+        el("td", { class: "tech small", text: fmtUtc(row.last_seen_at) }),
+        el("td", {}, [
+          el("button", {
+            class: "btn btn-xs",
+            type: "button",
+            text: "UPDATE",
+            onclick: (ev) =>
+              openIntelSafetyDialog(
+                {
+                  entityType: "rift",
+                  entityId: String(row.id),
+                  label: `Rift ${row.rift_name} in ${row.solar_system_name || row.solar_system_id}`,
+                  safetyStatus: row.safety_status,
+                  safetyNotes: row.safety_notes,
+                  riftStatus: row.status,
+                  destSystem: row.destination_system_name || row.destination_system_id || "",
+                },
+                ev.currentTarget
+              ),
+          }),
+        ])
+      );
+    } else if (tab === "structures") {
+      cells.push(
+        el("td", { text: row.name || row.structure_id }),
+        el("td", { text: row.type_name || "--" }),
+        el("td", { class: "tech small", text: `${row.solar_system_name || "--"} (${row.solar_system_id || "--"})` }),
+        el("td", { class: "small", text: row.orbital_name || "--" }),
+        el("td", { text: row.owner_character || "--" }),
+        el("td", {}, [
+          el("span", {
+            class: `badge ${row.is_owned ? "badge-ok" : "badge-muted"}`,
+            text: row.is_owned ? "OWNED" : "VISIBLE",
+          }),
+        ]),
+        el("td", {}, [makeSafetyBadge(row.safety_status)]),
+        el("td", { class: "tech small", text: fmtUtc(row.last_seen_at) }),
+        el("td", {}, [
+          el("button", {
+            class: "btn btn-xs",
+            type: "button",
+            text: "RATE",
+            onclick: (ev) =>
+              openIntelSafetyDialog(
+                {
+                  entityType: "structure",
+                  entityId: row.structure_id,
+                  label: `Structure ${row.name || row.structure_id}`,
+                  safetyStatus: row.safety_status,
+                  safetyNotes: row.safety_notes,
+                },
+                ev.currentTarget
+              ),
+          }),
+        ])
+      );
+    } else {
+      cells.push(
+        el("td", {}, [el("span", { class: "badge badge-accent", text: String(row.entity_type || "").toUpperCase() })]),
+        el("td", { text: row.name }),
+        el("td", { class: "small", text: row.sub_kind || "--" }),
+        el("td", { class: "tech small", text: `${row.solar_system_name || "--"} (${row.solar_system_id || "--"})` }),
+        el("td", { class: "small", text: row.orbital_name || "--" }),
+        el("td", {}, [makeSafetyBadge(row.safety_status)]),
+        el("td", { class: "tech small", text: String(row.safety_source || "auto").toUpperCase() }),
+        el("td", { class: "small muted", text: row.safety_notes || "--" }),
+        el("td", { class: "tech small", text: fmtUtc(row.last_seen_at) }),
+        el("td", {}, [
+          el("button", {
+            class: "btn btn-xs",
+            type: "button",
+            text: "RATE",
+            onclick: (ev) =>
+              openIntelSafetyDialog(
+                {
+                  entityType: row.entity_type,
+                  entityId: row.entity_id,
+                  label: `${String(row.entity_type).toUpperCase()}: ${row.name}`,
+                  safetyStatus: row.safety_status,
+                  safetyNotes: row.safety_notes,
+                },
+                ev.currentTarget
+              ),
+          }),
+        ])
+      );
+    }
+    tbody.appendChild(el("tr", {}, cells));
+  }
+}
+
+function openIntelSafetyDialog(target, triggerEl) {
+  state.intel.safetyTarget = target;
+  state.intel.safetyTriggerEl = triggerEl || null;
+  const dialog = document.getElementById("intelSafetyDialog");
+  const subj = document.getElementById("intelSafetySubject");
+  const statusSel = document.getElementById("intelSafetyStatus");
+  const riftFields = document.getElementById("intelSafetyRiftFields");
+  const riftStatusSel = document.getElementById("intelRiftEditStatus");
+  const riftDestInp = document.getElementById("intelRiftEditDestSystem");
+  const notesEl = document.getElementById("intelSafetyNotes");
+  const errEl = document.getElementById("intelSafetyError");
+
+  subj.textContent = target.label || "";
+  statusSel.value = target.safetyStatus || "unknown";
+  notesEl.value = target.safetyNotes || "";
+  errEl.classList.add("hidden");
+
+  if (target.entityType === "rift") {
+    riftFields.classList.remove("hidden");
+    riftStatusSel.value = target.riftStatus || "active";
+    riftDestInp.value = target.destSystem || "";
+  } else {
+    riftFields.classList.add("hidden");
+  }
+
+  dialog.showModal();
+  statusSel.focus();
+}
+
+function closeIntelSafetyDialog() {
+  const dialog = document.getElementById("intelSafetyDialog");
+  if (dialog && dialog.open) dialog.close();
+  state.intel.safetyTarget = null;
+  if (state.intel.safetyTriggerEl && document.contains(state.intel.safetyTriggerEl)) {
+    state.intel.safetyTriggerEl.focus();
+  }
+  state.intel.safetyTriggerEl = null;
+}
+
+function syncIntelRecordFormFields() {
+  const recTypeEl = document.getElementById("intelRecType");
+  const pLabel = document.getElementById("intelRecPrimaryLabel");
+  const sLabel = document.getElementById("intelRecSecondaryLabel");
+  const sSelect = document.getElementById("intelRecSecondarySelect");
+  const eLabel = document.getElementById("intelRecExtraLabel");
+  if (!recTypeEl || !sSelect) return;
+
+  const t = recTypeEl.value;
+  if (t === "orbitals") {
+    pLabel.textContent = "Orbital / Location Name (required)";
+    sLabel.textContent = "Kind";
+    eLabel.textContent = "Discovered By (optional)";
+    sSelect.replaceChildren(
+      ...["Site", "Location", "Planet", "Moon", "Lagrange Point", "Stargate", "Docking Interaction Points", "Orbital"].map(
+        (k) => el("option", { value: k, text: k })
+      )
+    );
+  } else if (t === "resources") {
+    pLabel.textContent = "Resource Name (required, e.g. Bitumen)";
+    sLabel.textContent = "Category";
+    eLabel.textContent = "Source Object Type (optional)";
+    sSelect.replaceChildren(
+      ...["ore", "salvage", "wreck", "crude", "ice", "gas", "other"].map((k) =>
+        el("option", { value: k, text: k })
+      )
+    );
+  } else if (t === "npcs") {
+    pLabel.textContent = "NPC Type (required, e.g. Mycena)";
+    sLabel.textContent = "Disposition";
+    eLabel.textContent = "Seen By (optional)";
+    sSelect.replaceChildren(
+      ...["hostile", "passive", "neutral", "friendly", "unknown"].map((k) =>
+        el("option", { value: k, text: k })
+      )
+    );
+  } else if (t === "rifts") {
+    pLabel.textContent = "Rift Name / ID (required)";
+    sLabel.textContent = "Rift Status";
+    eLabel.textContent = "Destination System (optional)";
+    sSelect.replaceChildren(
+      ...["active", "collapsed", "expired", "unverified"].map((k) =>
+        el("option", { value: k, text: k })
+      )
+    );
+  } else {
+    pLabel.textContent = "Structure Name (required)";
+    sLabel.textContent = "Ownership";
+    eLabel.textContent = "Structure Type (optional)";
+    sSelect.replaceChildren(
+      el("option", { value: "visible", text: "Visible" }),
+      el("option", { value: "owned", text: "Owned" })
     );
   }
 }
 
-function renderStructures(structures) {
-  const tbody = document.getElementById("structuresBody");
-  tbody.replaceChildren();
-  if (!structures.length) {
-    tbody.appendChild(
-      el("tr", {}, [el("td", { colspan: "6", class: "muted", text: "No structures recorded yet." })])
-    );
-    return;
+function setupIntelControls() {
+  const subTabs = document.querySelectorAll(".intel-subtab");
+  subTabs.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.intel.activeSubTab = btn.dataset.intelTab || "systems";
+      state.intel.page = 1;
+      state.intel.sortBy = "last_seen_at";
+      state.intel.sortDir = "desc";
+      state.intel.extra = "all";
+      syncIntelFilterControlsFromState();
+      loadIntelTab();
+    });
+  });
+
+  let intelTimer = null;
+  const scheduleReload = () => {
+    clearTimeout(intelTimer);
+    intelTimer = setTimeout(() => {
+      state.intel.page = 1;
+      loadIntelTab();
+    }, 200);
+  };
+
+  const searchInp = document.getElementById("intelSearch");
+  if (searchInp) {
+    searchInp.addEventListener("input", () => {
+      state.intel.q = searchInp.value.trim();
+      scheduleReload();
+    });
   }
-  for (const st of structures) {
-    tbody.appendChild(
-      el("tr", {}, [
-        el("td", { text: st.name || st.structure_id }),
-        el("td", { text: st.type_name || "--" }),
-        el("td", {
-          class: "tech",
-          text: `${st.solar_system_name || "--"} (${st.solar_system_id || "--"})`,
-        }),
-        el("td", { text: st.owner_character || "--" }),
-        el("td", {}, [
-          el("span", {
-            class: `badge ${st.is_owned ? "badge-ok" : "badge-muted"}`,
-            text: st.is_owned ? "OWNED" : "VISIBLE",
-          }),
-        ]),
-        el("td", { class: "tech small", text: fmtUtc(st.last_seen_at) }),
-      ])
-    );
+  const sysSel = document.getElementById("intelFilterSystem");
+  if (sysSel) {
+    sysSel.addEventListener("change", () => {
+      state.intel.system = sysSel.value || "all";
+      state.intel.page = 1;
+      loadIntelTab();
+    });
   }
+  const orbInp = document.getElementById("intelFilterOrbital");
+  if (orbInp) {
+    orbInp.addEventListener("input", () => {
+      state.intel.orbital = orbInp.value.trim();
+      scheduleReload();
+    });
+  }
+  const safSel = document.getElementById("intelFilterSafety");
+  if (safSel) {
+    safSel.addEventListener("change", () => {
+      state.intel.safety = safSel.value || "all";
+      state.intel.page = 1;
+      loadIntelTab();
+    });
+  }
+  const extraSel = document.getElementById("intelFilterExtra");
+  if (extraSel) {
+    extraSel.addEventListener("change", () => {
+      state.intel.extra = extraSel.value || "all";
+      state.intel.page = 1;
+      loadIntelTab();
+    });
+  }
+  const clearBtn = document.getElementById("intelClearFiltersBtn");
+  if (clearBtn) {
+    clearBtn.addEventListener("click", () => {
+      state.intel.q = "";
+      state.intel.system = "all";
+      state.intel.orbital = "";
+      state.intel.safety = "all";
+      state.intel.extra = "all";
+      state.intel.page = 1;
+      syncIntelFilterControlsFromState();
+      loadIntelTab();
+    });
+  }
+
+  const pageSizeSel = document.getElementById("intelPageSize");
+  if (pageSizeSel) {
+    pageSizeSel.addEventListener("change", () => {
+      state.intel.pageSize = Number(pageSizeSel.value) || 25;
+      state.intel.page = 1;
+      loadIntelTab();
+    });
+  }
+  const bindPageBtn = (id, calc) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const totalPages = (state.intel.pageData && state.intel.pageData.total_pages) || 1;
+      state.intel.page = Math.max(1, Math.min(totalPages, calc(state.intel.page, totalPages)));
+      loadIntelTab();
+    });
+  };
+  bindPageBtn("intelFirstPageBtn", () => 1);
+  bindPageBtn("intelPrevPageBtn", (p) => p - 1);
+  bindPageBtn("intelNextPageBtn", (p) => p + 1);
+  bindPageBtn("intelLastPageBtn", (_p, tp) => tp);
+
+  // Collapsible Record Intel Form
+  const addToggle = document.getElementById("intelAddToggleBtn");
+  const recPanel = document.getElementById("intelRecordPanel");
+  const recClose = document.getElementById("intelRecordCloseBtn");
+  const recType = document.getElementById("intelRecType");
+  const recForm = document.getElementById("intelRecordForm");
+  if (addToggle && recPanel) {
+    addToggle.addEventListener("click", () => {
+      recPanel.classList.toggle("hidden");
+      if (!recPanel.classList.contains("hidden")) {
+        const cur = state.intel.activeSubTab;
+        if (["orbitals", "resources", "npcs", "rifts", "structures"].includes(cur) && recType) {
+          recType.value = cur;
+        }
+        syncIntelRecordFormFields();
+      }
+    });
+  }
+  if (recClose && recPanel) {
+    recClose.addEventListener("click", () => recPanel.classList.add("hidden"));
+  }
+  if (recType) {
+    recType.addEventListener("change", syncIntelRecordFormFields);
+    syncIntelRecordFormFields();
+  }
+  if (recForm) {
+    recForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("intelRecError");
+      const btn = document.getElementById("intelRecSubmitBtn");
+      errEl.classList.add("hidden");
+
+      const t = document.getElementById("intelRecType").value;
+      const sysId = document.getElementById("intelRecSystemId").value.trim();
+      const sysName = document.getElementById("intelRecSystemName").value.trim();
+      const orbName = document.getElementById("intelRecOrbitalName").value.trim();
+      const primary = document.getElementById("intelRecPrimaryInput").value.trim();
+      const secondary = document.getElementById("intelRecSecondarySelect").value;
+      const extra = document.getElementById("intelRecExtraInput").value.trim();
+      const safety = document.getElementById("intelRecSafety").value;
+      const notes = document.getElementById("intelRecNotes").value.trim();
+
+      let payload = {
+        solar_system_id: sysId,
+        solar_system_name: sysName,
+        orbital_id: orbName,
+        orbital_name: orbName,
+      };
+      if (t === "orbitals") {
+        payload = {
+          ...payload,
+          orbital_id: primary,
+          orbital_name: primary,
+          orbital_kind: secondary,
+          safety_status: safety,
+          safety_notes: notes,
+          safety_source: "operator",
+          discovered_by: extra,
+        };
+      } else if (t === "resources") {
+        payload = {
+          ...payload,
+          resource_name: primary,
+          resource_category: secondary,
+          source_object_type: extra,
+          notes,
+        };
+      } else if (t === "npcs") {
+        payload = {
+          ...payload,
+          npc_type: primary,
+          disposition: secondary,
+          safety_status: safety,
+          safety_notes: notes,
+          safety_source: "operator",
+          seen_by: extra,
+        };
+      } else if (t === "rifts") {
+        payload = {
+          ...payload,
+          rift_name: primary,
+          status: secondary,
+          destination_system_name: extra,
+          safety_status: safety,
+          safety_notes: notes,
+          safety_source: "operator",
+        };
+      } else {
+        payload = {
+          ...payload,
+          name: primary,
+          is_owned: secondary === "owned",
+          type_name: extra || "Structure",
+          safety_status: safety,
+          safety_notes: notes,
+          safety_source: "operator",
+        };
+      }
+
+      btn.disabled = true;
+      try {
+        await fetchJSON(`/api/intel/${t}`, {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        showToast(`SAVED ${t.toUpperCase()} INTEL`);
+        recForm.reset();
+        recPanel.classList.add("hidden");
+        state.intel.activeSubTab = t;
+        state.intel.page = 1;
+        syncIntelFilterControlsFromState();
+        await Promise.all([loadIntelSummary(), loadIntelTab(), loadOverview()]);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  // Safety & Rift Edit Dialog
+  const sDialog = document.getElementById("intelSafetyDialog");
+  const sClose = document.getElementById("intelSafetyClose");
+  const sCancel = document.getElementById("intelSafetyCancel");
+  const sForm = document.getElementById("intelSafetyForm");
+  if (sClose) sClose.addEventListener("click", closeIntelSafetyDialog);
+  if (sCancel) sCancel.addEventListener("click", closeIntelSafetyDialog);
+  if (sDialog) {
+    sDialog.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      closeIntelSafetyDialog();
+    });
+  }
+  if (sForm) {
+    sForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const target = state.intel.safetyTarget;
+      if (!target) return;
+      const errEl = document.getElementById("intelSafetyError");
+      const saveBtn = document.getElementById("intelSafetySave");
+      errEl.classList.add("hidden");
+      saveBtn.disabled = true;
+
+      const payload = {
+        entity_type: target.entityType,
+        safety_status: document.getElementById("intelSafetyStatus").value,
+        safety_notes: document.getElementById("intelSafetyNotes").value.trim(),
+        safety_source: "operator",
+      };
+      let url = `/api/intel/safety/${encodeURIComponent(target.entityType + ":" + target.entityId)}`;
+      if (target.entityType === "rift") {
+        url = `/api/intel/rifts/${encodeURIComponent(target.entityId)}`;
+        payload.status = document.getElementById("intelRiftEditStatus").value;
+        payload.destination_system_name = document.getElementById("intelRiftEditDestSystem").value.trim();
+      }
+      try {
+        await fetchJSON(url, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        closeIntelSafetyDialog();
+        showToast("UPDATED SAFETY RATING");
+        await Promise.all([loadIntelSummary(), loadIntelTab()]);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+  }
+
+  syncIntelFilterControlsFromState();
 }
 
 function renderEvents(events) {
@@ -1265,6 +2681,10 @@ function switchTab(target) {
   }
   if (target === "memory") loadMemories();
   if (target === "objectives") loadObjectives();
+  if (target === "intel") {
+    loadIntelSummary();
+    loadIntelTab();
+  }
   if (target === "agents") {
     loadRunners(false);
     loadPrompts();
@@ -1358,6 +2778,7 @@ function setupFormsAndControls() {
   setupAgentRunnerControls();
   setupMcpControls();
   setupObjectiveControls();
+  setupIntelControls();
 }
 
 /* --------------------------------------------------------------------------
@@ -2170,6 +3591,9 @@ async function sendAgentReply(runId, message) {
     });
     const idx = state.runs.findIndex((r) => r.id === runId);
     if (idx >= 0) state.runs[idx] = updated;
+    if (state.overview) {
+      renderCharacters(state.overview.characters || [], state.overview.pairings || []);
+    }
     if (inputEl) inputEl.value = "";
     const lastSeq = state.runEvents.length ? state.runEvents[state.runEvents.length - 1].seq || 0 : 0;
     renderRuns();
@@ -2214,6 +3638,9 @@ async function loadRuns() {
   try {
     const data = await fetchJSON("/api/runs");
     state.runs = data.runs || [];
+    if (state.overview) {
+      renderCharacters(state.overview.characters || [], state.overview.pairings || []);
+    }
     if (!state.selectedRunId && state.runs.length) {
       selectRun(state.runs[0].id);
       return;
@@ -3152,6 +4579,10 @@ function connectSSE() {
       if (msg.type === "objectives_update") {
         loadObjectives();
       }
+      if (msg.type === "intel_update" || (msg.type === "telemetry_update" && state.activeTab === "intel")) {
+        loadIntelSummary();
+        loadIntelTab();
+      }
       loadOverview();
     } catch {
       loadOverview();
@@ -3212,4 +4643,6 @@ loadPrompts();
 loadMcps();
 loadObjectives();
 loadRuns();
+loadIntelSummary();
+loadIntelTab();
 connectSSE();

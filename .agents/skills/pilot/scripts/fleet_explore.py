@@ -29,7 +29,10 @@ from aoo import GameError, call, iter_core_modules, resolve_cli
 from dashboard.db import MemoryDB
 
 EXPLORE_MODULE_PREFIXES: tuple[str, ...] = (
+    "fuel bay",
     "emergency generator",
+    "field generator",
+    "crude generator",
     "power generator",
     "capacitor",
     "command pod",
@@ -39,7 +42,12 @@ EXPLORE_MODULE_PREFIXES: tuple[str, ...] = (
     "thruster",
     "leap booster",
     "leap",
+    "cast vector controller",
+    "cast controller",
+    "cast torch",
+    "lantern",
     "gravity sensor",
+    "directional scanner",
     "handling room",
     "chista",
 )

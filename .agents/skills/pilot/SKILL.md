@@ -19,11 +19,12 @@ Execute open database objectives first (updating `status`/`notes` as you progres
 
 ## Scripts
 
-- `scripts/aoo.py`: Thin Python client for `armyofone.exe` (`call()`, `stream_events()`, and `iter_core_modules()`). Respects `ARMYOFONE_CLI` and `ARMYOFONE_PROGRAM` env vars (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted); auto-resolves native Windows (`C:\CCP\EVE Frontier\liminality\bin64\armyofone.exe` / `swarm.exe`) and WSL paths.
+- `scripts/aoo.py`: Thin Python client for Ghost Protocol / ARMY OF ONE (`call()`, `stream_events()`, and `iter_core_modules()`). Respects `GHOSTPROTOCOL_CLI`/`ARMYOFONE_CLI`, `GHOSTPROTOCOL_PROGRAM`/`ARMYOFONE_PROGRAM` (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted), and `EVE_FRONTIER_SERVER` (default `stillness`, falling back to `liminality`); auto-resolves native Windows (`C:\CCP\EVE Frontier\<server>\bin64\ghostprotocol.exe` / `armyofone.exe` / `swarm.exe`) and WSL paths.
 - `scripts/power_up.py`: Powers on the ship (retrying through post-spawn network sync), brings the generator and core modules online in dependency order, loads any lens in cargo into the `Cutting Laser`, and prints ship readiness.
 - `scripts/scout_system.py`: Runs a fast tactical recon snapshot of the current solar system, ship vitals/cargo, nearby objects, structures, gates, and sites.
 - `scripts/leap_to.py`: Loop 1 multi-hop `Leap` transit controller with `inflight` view setup, alignment, `look_around` obstacle avoidance, capacitor reserve floor (`--cap-floor-gj` / `--cap-resume-gj`), hostile abort guard, and `--allow-overheated` thermal evacuation override.
-- `scripts/sync_galactic_intel.py`: Persists current-system telemetry and all visible star-map systems (`list_known_systems`, `get_map_info`, `get_system_map`) into `data/memory.db`.
+- `scripts/sync_galactic_intel.py`: Persists current-system telemetry, orbitals/locations, orbital-attributed resources, NPC sightings, structures, any sighted Rifts, and all visible star-map systems (`list_known_systems`, `get_map_info`, `get_system_map`) into `data/memory.db`.
+- `scripts/intel.py`: Query and record structured Galactic Intel (`summary`, paginated/filterable/sortable `list` across `systems|orbitals|resources|npcs|rifts|structures|safety`, `record-orbital`, `record-resource`, `record-npc`, `record-rift`, and `set-safety`).
 - `scripts/fleet_explore.py`: Runs parallel control verification, optional flight-pulse test, and system recon across all connected characters, persisting discovered system intel into `data/memory.db`.
 
 ## Usage
@@ -41,6 +42,12 @@ python .agents/skills/pilot/scripts/leap_to.py --character "<CHARACTER>" --progr
 # Scout the current system & sync star-map intel
 python .agents/skills/pilot/scripts/scout_system.py --character "<CHARACTER>" --program ghost-reaper
 python .agents/skills/pilot/scripts/sync_galactic_intel.py --character "<CHARACTER>" --program ghost-reaper
+
+# Query & record Galactic Intel (orbitals, resources, NPCs, rifts, safety)
+python .agents/skills/pilot/scripts/intel.py summary
+python .agents/skills/pilot/scripts/intel.py list rifts --status active
+python .agents/skills/pilot/scripts/intel.py list resources --system "<SYSTEM_ID>" --sort observed_count --dir desc
+python .agents/skills/pilot/scripts/intel.py set-safety --type orbital --id "<ORBITAL_ID>" --safety dangerous --notes "Hostile drone patrol"
 
 # Parallel fleet recon across all connected clients
 python3 .agents/skills/pilot/scripts/fleet_explore.py --program ghost-reaper --no-flight

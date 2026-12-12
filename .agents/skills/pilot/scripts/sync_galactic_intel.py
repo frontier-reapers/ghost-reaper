@@ -28,7 +28,13 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from aoo import call
-from dashboard.db import DEFAULT_DB_PATH, MemoryDB
+from dashboard.db import (
+    DEFAULT_DB_PATH,
+    RAW_MINEABLE_TYPES,
+    MemoryDB,
+    classify_resource_category,
+    is_rift_text,
+)
 
 SPECTRAL_LETTERS = {"O", "B", "A", "F", "G", "K", "M"}
 
@@ -86,7 +92,15 @@ def sync_character(character: str, *, db_path: Path, program: str | None = None)
         spectral_raw = body.get("Spectral Class")
         planets = _parse_int(body.get("Planets"))
         belts = _parse_int(body.get("Asteroid Belts"))
+        moons = _parse_int(body.get("Moons"))
         temp_k = body.get("Temperature")
+        spectral_letter = _parse_spectral_letter(spectral_raw)
+
+        smap["region_name"] = region
+        smap["spectral_class"] = spectral_letter
+        smap["planet_count"] = planets
+        smap["moon_count"] = moons
+        smap["asteroid_belt_count"] = belts
 
         db.upsert_system(smap, discovered_by=character)
 
@@ -96,7 +110,7 @@ def sync_character(character: str, *, db_path: Path, program: str | None = None)
                 "name": sname,
                 "regionName": region,
                 "spectral_raw": spectral_raw,
-                "spectralClass": _parse_spectral_letter(spectral_raw),
+                "spectralClass": spectral_letter,
                 "star_temp": temp_k,
                 "planetCount": planets,
                 "asteroid_belts": belts,
@@ -140,6 +154,192 @@ def sync_character(character: str, *, db_path: Path, program: str | None = None)
     except Exception:
         sigs = []
     ships = c("list_ships").get("ships", [])
+    try:
+        ship_state = c("get_ship_state")
+    except Exception:
+        ship_state = {}
+    ship_pos = ship_state.get("position") if isinstance(ship_state, dict) else None
+
+    orbitals_synced = 0
+    resources_synced = 0
+    npcs_synced = 0
+    rifts_synced = 0
+
+    for lm in landmarks:
+        oid = str(lm.get("ball_id") or lm.get("item_id") or lm.get("name") or "").strip()
+        if not oid:
+            continue
+        oname = str(lm.get("name") or oid)
+        okind = str(lm.get("kind") or "Orbital")
+        pos = lm.get("position")
+        db.upsert_orbital(
+            solar_system_id=here_id,
+            solar_system_name=here_name,
+            orbital_id=oid,
+            orbital_name=oname,
+            orbital_kind=okind,
+            pos=pos if isinstance(pos, list) and len(pos) == 3 else None,
+            discovered_by=character,
+        )
+        orbitals_synced += 1
+        if is_rift_text(oname) or is_rift_text(okind):
+            db.upsert_rift(
+                solar_system_id=here_id,
+                solar_system_name=here_name,
+                rift_id=oid,
+                rift_name=oname,
+                rift_type=okind,
+                status="active",
+                pos=pos if isinstance(pos, list) and len(pos) == 3 else None,
+                seen_by=character,
+            )
+            rifts_synced += 1
+
+    ship_orb = db.resolve_nearest_orbital(here_id, ship_pos)
+    ship_orb_id, ship_orb_name = ship_orb if ship_orb else ("", "")
+
+    for site in sites:
+        sid_val = str(site.get("ball_id") or site.get("site_id") or site.get("name") or "").strip()
+        sname = str(site.get("name") or site.get("title") or sid_val).strip()
+        skind = str(site.get("kind") or "Site")
+        pos = site.get("position")
+        if sid_val:
+            db.upsert_orbital(
+                solar_system_id=here_id,
+                solar_system_name=here_name,
+                orbital_id=sid_val,
+                orbital_name=sname,
+                orbital_kind="Site",
+                pos=pos if isinstance(pos, list) and len(pos) == 3 else None,
+                discovered_by=character,
+            )
+            orbitals_synced += 1
+        if is_rift_text(sname) or is_rift_text(skind):
+            db.upsert_rift(
+                solar_system_id=here_id,
+                solar_system_name=here_name,
+                orbital_id=ship_orb_id,
+                orbital_name=ship_orb_name,
+                rift_id=sid_val or sname,
+                rift_name=sname,
+                rift_type=skind,
+                status="active",
+                pos=pos if isinstance(pos, list) and len(pos) == 3 else None,
+                distance_m=site.get("distance"),
+                seen_by=character,
+            )
+            rifts_synced += 1
+
+    for sig in sigs:
+        title = str(sig.get("title") or "")
+        name = str(sig.get("name") or "")
+        tname = str(sig.get("type_name") or "")
+        kind = str(sig.get("kind") or "")
+        if any(is_rift_text(x) for x in (title, name, tname, kind)):
+            label = title or name or tname
+            rid = str(sig.get("scan_id") or sig.get("ball_id") or label)
+            db.upsert_rift(
+                solar_system_id=here_id,
+                solar_system_name=here_name,
+                orbital_id=ship_orb_id,
+                orbital_name=ship_orb_name,
+                rift_id=rid,
+                rift_name=label,
+                rift_type="Signature Rift",
+                status="active",
+                distance_m=sig.get("distance"),
+                seen_by=character,
+            )
+            rifts_synced += 1
+
+    try:
+        vis_structs = c("list_visible_structures").get("structures", [])
+    except Exception:
+        vis_structs = []
+    if vis_structs:
+        for st in vis_structs:
+            st_orb = db.resolve_nearest_orbital(here_id, st.get("position")) or ship_orb
+            if st_orb:
+                st.setdefault("orbital_id", st_orb[0])
+                st.setdefault("orbital_name", st_orb[1])
+        db.upsert_structures(
+            vis_structs,
+            is_owned=False,
+            default_system_id=here_id,
+            default_system_name=here_name,
+        )
+
+    try:
+        nearby_objs = c("list_nearby", {"distance": 200000, "skip_group_ids": [226, 227]}).get("objects", [])
+    except Exception:
+        nearby_objs = []
+    for obj in nearby_objs:
+        oname = str(obj.get("name") or "")
+        tname = str(obj.get("type_name") or "")
+        gname = str(obj.get("group_name") or "")
+        obj_pos = obj.get("position")
+        obj_orb = db.resolve_nearest_orbital(here_id, obj_pos) or ship_orb
+        oid_val, oname_val = obj_orb if obj_orb else ("", "")
+        if any(is_rift_text(x) for x in (oname, tname, gname)):
+            rid = str(obj.get("ball_id") or oname or tname)
+            db.upsert_rift(
+                solar_system_id=here_id,
+                solar_system_name=here_name,
+                orbital_id=oid_val,
+                orbital_name=oname_val,
+                rift_id=rid,
+                rift_name=oname or tname,
+                rift_type=tname or "Rift",
+                status="active",
+                pos=obj_pos if isinstance(obj_pos, list) and len(obj_pos) == 3 else None,
+                distance_m=obj.get("distance"),
+                seen_by=character,
+            )
+            rifts_synced += 1
+            continue
+        combined = f"{tname} {gname} {oname}".lower()
+        if tname.strip() in RAW_MINEABLE_TYPES or any(
+            kw in combined
+            for kw in ("asteroid", "ore", "wreck", "salvage", "debris", "husk", "crude", "bitumen", "pitch", "cache", "cinderwrack", "floe", "hoarfrost")
+        ):
+            rname = tname.strip() or oname.strip() or gname.strip()
+            if rname:
+                db.upsert_resource(
+                    solar_system_id=here_id,
+                    solar_system_name=here_name,
+                    orbital_id=oid_val,
+                    orbital_name=oname_val,
+                    resource_name=rname,
+                    resource_category=classify_resource_category(rname, tname, gname),
+                    source_object_type=tname,
+                    seen_by=character,
+                )
+                resources_synced += 1
+
+    npc_agg: dict[str, dict[str, Any]] = {}
+    for sh in ships:
+        if sh.get("npc") or sh.get("is_npc"):
+            tn = str(sh.get("type_name") or sh.get("name") or "Unknown NPC").strip()
+            entry_agg = npc_agg.setdefault(
+                tn,
+                {"name": str(sh.get("name") or tn), "count": 0, "attacked": False},
+            )
+            entry_agg["count"] += 1
+            if sh.get("attacking_me") or sh.get("targeting_me") or sh.get("hostile"):
+                entry_agg["attacked"] = True
+    for tn, agg in npc_agg.items():
+        db.upsert_npc_sighting(
+            solar_system_id=here_id,
+            solar_system_name=here_name,
+            orbital_id=ship_orb_id,
+            orbital_name=ship_orb_name,
+            npc_type=tn,
+            npc_name=agg["name"],
+            count_on_grid=agg["count"],
+            attacked_player=agg["attacked"],
+            seen_by=character,
+        )
+        npcs_synced += 1
 
     stars = [l["name"] for l in landmarks if l.get("kind") == "Sun"]
     planet_names = [l["name"] for l in landmarks if l.get("kind") == "Planet"]
@@ -180,6 +380,10 @@ def sync_character(character: str, *, db_path: Path, program: str | None = None)
         "character": character,
         "here": here,
         "systems_synced_to_memory_db": len(synced_systems),
+        "orbitals_synced": orbitals_synced,
+        "resources_synced": resources_synced,
+        "npcs_synced": npcs_synced,
+        "rifts_synced": rifts_synced,
         "gate_links": unique_links,
         "systems": synced_systems,
     }

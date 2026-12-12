@@ -1,4 +1,4 @@
-"""Thin Python client for the EVE Frontier ARMY OF ONE CLI (armyofone.exe)."""
+"""Thin Python client for the EVE Frontier Ghost Protocol / ARMY OF ONE CLI."""
 
 from __future__ import annotations
 
@@ -10,18 +10,32 @@ import sys
 from pathlib import Path
 from typing import Any, Iterator
 
-DEFAULT_CLI_CANDIDATES: tuple[Path, ...] = (
-    Path(r"C:\CCP\EVE Frontier\liminality\bin64\armyofone.exe"),
-    Path(r"C:\CCP\EVE Frontier\liminality\bin64\swarm.exe"),
-    Path("/mnt/c/CCP/EVE Frontier/liminality/bin64/armyofone.exe"),
-    Path("/mnt/c/CCP/EVE Frontier/liminality/bin64/swarm.exe"),
-)
-DEFAULT_CLI = DEFAULT_CLI_CANDIDATES[0] if os.name == "nt" else DEFAULT_CLI_CANDIDATES[2]
+
+def _cli_candidates(server: str | None = None) -> tuple[Path, ...]:
+    srv = (server or os.environ.get("EVE_FRONTIER_SERVER") or "stillness").strip().lower() or "stillness"
+    other = "liminality" if srv == "stillness" else "stillness"
+    bins = ("ghostprotocol.exe", "armyofone.exe", "swarm.exe")
+    out: list[Path] = []
+    for target in (srv, other):
+        if os.name == "nt":
+            for b in bins:
+                out.append(Path(rf"C:\CCP\EVE Frontier\{target}\bin64\{b}"))
+        else:
+            for b in bins:
+                out.append(Path(f"/mnt/c/CCP/EVE Frontier/{target}/bin64/{b}"))
+    return tuple(out)
+
+
+DEFAULT_CLI_CANDIDATES: tuple[Path, ...] = _cli_candidates()
+DEFAULT_CLI = DEFAULT_CLI_CANDIDATES[0]
 
 # Dependency-ordered case-insensitive prefixes for Cycle 8 module `type_name`s
-# (e.g. "Propulsion Engine R10", "Command Pod", "CHISTA", "Leap Booster").
+# (Fuel Bays -> Generators -> Capacitors -> Command/Propulsion/Cast/Sensors -> Weapons/Repair/Industry -> Utility).
 CORE_MODULE_PREFIXES: tuple[str, ...] = (
+    "fuel bay",
     "emergency generator",
+    "field generator",
+    "crude generator",
     "power generator",
     "capacitor",
     "command pod",
@@ -31,14 +45,26 @@ CORE_MODULE_PREFIXES: tuple[str, ...] = (
     "thruster",
     "leap booster",
     "leap",
+    "cast vector controller",
+    "cast controller",
+    "cast torch",
+    "lantern",
     "gravity sensor",
+    "directional scanner",
+    "material analyzer",
     "handling room",
+    "fire control unit",
+    "targeting computer",
     "hull repairer",
+    "section repair unit",
     "cutting laser",
-    "chista",
     "docking clamp",
+    "assembler",
+    "shell stable",
+    "nest",
     "emergency processor",
     "emergency printer",
+    "chista",
     "headlight controller",
     "headlight",
     "hatch",
@@ -72,13 +98,15 @@ class GameError(RuntimeError):
 
 
 def resolve_cli() -> Path:
-    env_path = os.environ.get("ARMYOFONE_CLI")
-    if env_path:
-        return Path(env_path)
-    for candidate in DEFAULT_CLI_CANDIDATES:
+    for env_key in ("GHOSTPROTOCOL_CLI", "ARMYOFONE_CLI"):
+        env_path = os.environ.get(env_key)
+        if env_path:
+            return Path(env_path)
+    candidates = _cli_candidates()
+    for candidate in candidates:
         if candidate.exists():
             return candidate
-    return DEFAULT_CLI
+    return candidates[0] if candidates else DEFAULT_CLI
 
 
 def _extract_several_programs(parsed: dict[str, Any] | None, stderr: str, stdout: str) -> list[str]:
@@ -117,7 +145,7 @@ def call(
 ) -> dict[str, Any]:
     """Execute a catalog command via `armyofone call-json` and return parsed JSON."""
     cli = resolve_cli()
-    resolved_program = program or os.environ.get("ARMYOFONE_PROGRAM")
+    resolved_program = program or os.environ.get("GHOSTPROTOCOL_PROGRAM") or os.environ.get("ARMYOFONE_PROGRAM")
     cmd = [str(cli)]
     if character:
         cmd.extend(["--character", character])
@@ -133,7 +161,7 @@ def call(
         text=True,
         timeout=timeout,
     )
-    stdout = proc.stdout.strip()
+    stdout = proc.stdout.lstrip("\ufeff").strip()
     stderr = proc.stderr.strip()
 
     parsed: dict[str, Any] | None = None
@@ -179,7 +207,7 @@ def stream_events(
     cmd = [str(cli)]
     if character:
         cmd.extend(["--character", character])
-    program = program or os.environ.get("ARMYOFONE_PROGRAM")
+    program = program or os.environ.get("GHOSTPROTOCOL_PROGRAM") or os.environ.get("ARMYOFONE_PROGRAM")
     if program:
         cmd.extend(["--program", program])
     cmd.append("events")
