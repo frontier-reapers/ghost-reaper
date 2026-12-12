@@ -47,6 +47,22 @@ func TestHelperProcess(t *testing.T) {
 		fmt.Println(`{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","duration_seconds":0.5}}`)
 		fmt.Fprintln(os.Stderr, "root agent idle; waiting for 1 background task(s) to finish")
 		fmt.Println(`{"event":"result","result":{"status":"SUCCESS","response":"Hello world","duration_seconds":1.0}}`)
+	case "agy_perm_denied":
+		fmt.Println(`{"event":"init","conversation_id":"conv-perm-001","init":{"cwd":"."}}`)
+		fmt.Fprintln(os.Stderr, `jetski: no output produced — a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings`)
+		fmt.Println(`{"event":"result","result":{"status":"SUCCESS","response":""}}`)
+	case "agy_interrupted":
+		fmt.Println(`{"event":"init","conversation_id":"conv-int-001","init":{"cwd":"."}}`)
+		fmt.Fprintln(os.Stderr, "error: interrupted")
+		fmt.Println(`{"event":"result","result":{"status":"ERROR","response":"partial output"}}`)
+		os.Exit(1)
+	case "pi_deltas":
+		fmt.Println(`{"type":"session","id":"sess-pi-001"}`)
+		fmt.Println(`{"type":"message_start","message":{"role":"assistant"}}`)
+		fmt.Println(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hello "},"usage":{"input":10,"output":2}}`)
+		fmt.Println(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"world"},"usage":{"input":10,"output":4}}`)
+		fmt.Println(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"Hello world"}]}}`)
+		fmt.Println(`{"type":"agent_end"}`)
 	}
 	os.Exit(0)
 }
@@ -559,9 +575,10 @@ func TestManagerRalphLoopCircuitBreaker(t *testing.T) {
 	mgr.ralphRestartDelay = 10 * time.Millisecond
 
 	run, err := mgr.StartRun(StartRequest{
-		RunnerID:  "agy",
-		Prompt:    "Patrol {{character}}",
-		RalphLoop: true,
+		RunnerID:      "agy",
+		Prompt:        "Patrol {{character}}",
+		CharacterName: "Pilot01",
+		RalphLoop:     true,
 	})
 	if err != nil {
 		t.Fatalf("StartRun: %v", err)
@@ -1110,5 +1127,162 @@ func TestManagerExtraEnvPropagationAndPrecedence(t *testing.T) {
 	}
 	if envMap["MCP_WINS"] != "from_mcp" {
 		t.Fatalf("expected MCPEnv to override BuildEnv, got %q", envMap["MCP_WINS"])
+	}
+}
+
+func TestManagerRejectsUnexpandedCharacterPlaceholder(t *testing.T) {
+	mgr := newTestManager(t, "stream")
+	_, err := mgr.StartRun(StartRequest{
+		RunnerID: "agy",
+		Prompt:   "Operate as {{character}}",
+	})
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("expected ErrInvalidRequest for unexpanded {{character}}, got %v", err)
+	}
+}
+
+func TestManagerAgyHeadlessPermissionDeniedFails(t *testing.T) {
+	mgr := newTestManager(t, "agy_perm_denied")
+	mgr.ralphRestartDelay = 10 * time.Millisecond
+
+	run, err := mgr.StartRun(StartRequest{
+		RunnerID:  "agy",
+		Prompt:    "Check status",
+		RalphLoop: true,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var cur *RunSummary
+	for time.Now().Before(deadline) {
+		if r, ok := mgr.GetRun(run.ID); ok && r.Status != "running" {
+			cur = r
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if cur == nil {
+		t.Fatalf("run did not finish in time")
+	}
+	if cur.Status != "failed" {
+		t.Fatalf("expected status=failed on headless permission denial, got %q (err=%q)", cur.Status, cur.Error)
+	}
+	if !strings.Contains(cur.Error, "headless mode cannot prompt for") {
+		t.Fatalf("expected permission denial detail in Error, got %q", cur.Error)
+	}
+	if cur.RalphRestarts != 0 || cur.RalphLoopActive {
+		t.Fatalf("expected no ralph restart on permission denial, got restarts=%d active=%v", cur.RalphRestarts, cur.RalphLoopActive)
+	}
+}
+
+func TestManagerRalphNoRestartOnInterrupted(t *testing.T) {
+	mgr := newTestManager(t, "agy_interrupted")
+	mgr.ralphRestartDelay = 10 * time.Millisecond
+
+	run, err := mgr.StartRun(StartRequest{
+		RunnerID:  "agy",
+		Prompt:    "Check status",
+		RalphLoop: true,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var cur *RunSummary
+	for time.Now().Before(deadline) {
+		if r, ok := mgr.GetRun(run.ID); ok && r.Status != "running" {
+			cur = r
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if cur == nil {
+		t.Fatalf("run did not finish in time")
+	}
+	if cur.Status != "stopped" {
+		t.Fatalf("expected status=stopped on interrupted stderr, got %q", cur.Status)
+	}
+	if cur.RalphRestarts != 0 || cur.RalphLoopActive {
+		t.Fatalf("expected no ralph restart on interrupt, got restarts=%d active=%v", cur.RalphRestarts, cur.RalphLoopActive)
+	}
+
+	logBytes, err := os.ReadFile(cur.LogPath)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	if strings.Contains(string(logBytes), `"event":"ralph_restart"`) {
+		t.Fatalf("expected no ralph_restart entry in log:\n%s", string(logBytes))
+	}
+}
+
+func TestManagerPiLogSkipsMessageUpdateDeltas(t *testing.T) {
+	mgr := newTestManager(t, "pi_deltas")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	mgr.resolveFn = func(spec RunnerSpec) (string, string, bool) {
+		if spec.ID == "pi" {
+			return exe, "test-1.0", true
+		}
+		return "", "", false
+	}
+
+	run, err := mgr.StartRun(StartRequest{
+		RunnerID: "pi",
+		Prompt:   "Say hello",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	history, ch, done, _, err := mgr.Subscribe(run.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	collected := append([]StreamEvent{}, history...)
+	if !done && ch != nil {
+		timeout := time.After(5 * time.Second)
+	loop:
+		for {
+			select {
+			case ev, ok := <-ch:
+				if !ok {
+					break loop
+				}
+				collected = append(collected, ev)
+			case <-timeout:
+				t.Fatalf("timed out waiting for pi run")
+			}
+		}
+	}
+
+	var deltaText strings.Builder
+	for _, ev := range collected {
+		if ev.Kind == "text" && ev.Delta {
+			deltaText.WriteString(ev.Text)
+		}
+	}
+	if deltaText.String() != "Hello world" {
+		t.Fatalf("expected streamed deltas 'Hello world' to subscribers, got %q", deltaText.String())
+	}
+
+	cur, ok := mgr.GetRun(run.ID)
+	if !ok {
+		t.Fatalf("GetRun failed")
+	}
+	logBytes, err := os.ReadFile(cur.LogPath)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	logStr := string(logBytes)
+	if strings.Contains(logStr, `"type":"message_update"`) {
+		t.Fatalf("expected message_update deltas omitted from disk log:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, `"type":"session"`) || !strings.Contains(logStr, `"type":"message_end"`) {
+		t.Fatalf("expected session and message_end retained in disk log:\n%s", logStr)
 	}
 }

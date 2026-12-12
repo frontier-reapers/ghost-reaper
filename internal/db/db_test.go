@@ -436,3 +436,25 @@ func TestSetCharacterActivityAndPreservation(t *testing.T) {
 		t.Fatalf("expected cleared activity fields, got %+v", clrRes)
 	}
 }
+
+func TestStarterPromptsAvoidPython3Alias(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "memory.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	prompts, err := store.ListAgentPrompts()
+	if err != nil {
+		t.Fatalf("ListAgentPrompts: %v", err)
+	}
+	if len(prompts) == 0 {
+		t.Fatalf("expected seeded starter prompts")
+	}
+	for _, p := range prompts {
+		body, _ := p["prompt"].(string)
+		if strings.Contains(body, "python3 ") {
+			t.Fatalf("starter prompt %q still contains python3: %s", p["name"], body)
+		}
+	}
+}

@@ -155,6 +155,7 @@ type Manager struct {
 	mcpProvider  func() ([]MCPServerConfig, error)
 
 	mu            sync.Mutex
+	closing       bool
 	cachedRunners []RunnerInfo
 	runs          map[string]*runState
 	runOrder      []string
@@ -476,6 +477,8 @@ func (m *Manager) StartRun(req StartRequest) (*RunSummary, error) {
 	charName := strings.TrimSpace(req.CharacterName)
 	if charName != "" {
 		prompt = strings.ReplaceAll(prompt, "{{character}}", charName)
+	} else if strings.Contains(prompt, "{{character}}") {
+		return nil, fmt.Errorf("%w: prompt contains {{character}} placeholder; select a character before launching", ErrInvalidRequest)
 	}
 
 	cwd := strings.TrimSpace(req.WorkingDir)
@@ -811,7 +814,31 @@ func (m *Manager) now() time.Time {
 	return time.Now()
 }
 
+func shouldPersistRawLogLine(runnerID, trimmed string) bool {
+	if runnerID == "pi" && strings.Contains(trimmed, `"message_update"`) {
+		var env struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(trimmed), &env) == nil && env.Type == "message_update" {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) isClosing() bool {
+	m.mu.Lock()
+	c := m.closing
+	m.mu.Unlock()
+	return c
+}
+
 func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, stdoutPipe, stderrPipe io.ReadCloser) {
+	var (
+		turnMu            sync.Mutex
+		permDeniedMsg     string
+		interruptedStderr bool
+	)
 	readPipe := func(wg *sync.WaitGroup, r io.Reader, isStderr bool) {
 		defer wg.Done()
 		scanner := bufio.NewScanner(r)
@@ -821,6 +848,18 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 			if isStderr {
 				trimmed := strings.TrimSpace(line)
 				if trimmed != "" {
+					if strings.Contains(strings.ToLower(trimmed), "error: interrupted") {
+						turnMu.Lock()
+						interruptedStderr = true
+						turnMu.Unlock()
+					}
+					if runnerID == "agy" && (strings.Contains(trimmed, "headless mode cannot prompt for") || strings.Contains(trimmed, "jetski: no output produced")) {
+						turnMu.Lock()
+						if permDeniedMsg == "" {
+							permDeniedMsg = trimmed
+						}
+						turnMu.Unlock()
+					}
 					ts := nowUTC()
 					rs.writeLogJSON(map[string]any{
 						"_ghost_reaper_meta": true,
@@ -849,7 +888,9 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 			trimmed := strings.TrimSpace(line)
 			if trimmed != "" {
 				if json.Valid([]byte(trimmed)) {
-					rs.writeLogRawLine(trimmed)
+					if shouldPersistRawLogLine(runnerID, trimmed) {
+						rs.writeLogRawLine(trimmed)
+					}
 				} else {
 					rs.writeLogJSON(map[string]any{
 						"_ghost_reaper_meta": true,
@@ -886,6 +927,11 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 	}
 
 	for {
+		turnMu.Lock()
+		permDeniedMsg = ""
+		interruptedStderr = false
+		turnMu.Unlock()
+
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go readPipe(&wg, stdoutPipe, false)
@@ -893,6 +939,11 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 
 		wg.Wait()
 		waitErr := cmd.Wait()
+
+		turnMu.Lock()
+		turnPermDenied := permDeniedMsg
+		turnInterrupted := interruptedStderr
+		turnMu.Unlock()
 
 		rs.mu.Lock()
 		turnCleanup := rs.mcpCleanup
@@ -913,13 +964,28 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 		}
 
 		window, maxStops, restartDelay := m.ralphConfig()
+		closing := m.isClosing()
 
 		rs.mu.Lock()
-		wasStopped := rs.stopManually
+		wasStopped := rs.stopManually || closing
 		status := "completed"
 		errMsg := ""
 		if wasStopped {
 			status = "stopped"
+			if closing && rs.summary.RalphLoopActive {
+				rs.cancelRalphLocked("Stopped on shutdown")
+			}
+		} else if turnInterrupted && (waitErr != nil || exitCode != 0) {
+			status = "stopped"
+			if rs.summary.RalphLoopActive {
+				rs.cancelRalphLocked("Interrupted")
+			}
+		} else if turnPermDenied != "" {
+			status = "failed"
+			errMsg = turnPermDenied
+			if rs.summary.RalphLoopActive {
+				rs.cancelRalphLocked("Headless permission denied")
+			}
 		} else if waitErr != nil || exitCode != 0 {
 			status = "failed"
 			if waitErr != nil {
@@ -941,7 +1007,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 			runID              = rs.summary.ID
 		)
 
-		if !wasStopped && rs.summary.RalphLoopActive {
+		if !wasStopped && !turnInterrupted && turnPermDenied == "" && rs.summary.RalphLoopActive {
 			now := m.now()
 			pruned := rs.ralphStopTimes[:0]
 			for _, t := range rs.ralphStopTimes {
@@ -1594,6 +1660,7 @@ func (m *Manager) StopRun(id string) (*RunSummary, error) {
 // StopAll terminates all currently active agent runs (called on server shutdown).
 func (m *Manager) StopAll() {
 	m.mu.Lock()
+	m.closing = true
 	runs := make([]*runState, 0, len(m.runs))
 	for _, r := range m.runs {
 		runs = append(runs, r)

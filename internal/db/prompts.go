@@ -36,25 +36,25 @@ var starterPrompts = []starterPrompt{
 	{
 		name:          "Fleet Status & Intel Audit",
 		description:   "Read-only status check of connected characters, open objectives, shared memories, and current system intel.",
-		prompt:        "Inspect connected EVE Frontier characters via Ghost Protocol / ARMY OF ONE, list open fleet and character objectives in data/memory.db (.agents/skills/objectives/scripts/objectives.py list), and review recent entries in Ghost Reaper shared memory. Summarize current locations, ship vitals, section load/fuel/thermal state, active objectives, and any immediate hazards or missing intel.",
+		prompt:        "Inspect connected EVE Frontier characters via Ghost Protocol / ARMY OF ONE, list open fleet and character objectives in data/memory.db (`python .agents/skills/objectives/scripts/objectives.py list`), and review recent entries in Ghost Reaper shared memory (`python .agents/skills/pilot/scripts/memory.py list --limit 25`). Summarize current locations, ship vitals, section load/fuel/thermal state, active objectives, and any immediate hazards or missing intel.",
 		defaultRunner: "",
 	},
 	{
 		name:          "Continue Active Objectives",
 		description:   "Follow scoped fleet/character objectives from data/memory.db and in-game objectives for {{character}} following AGENTS.md guardrails.",
-		prompt:        "Operate as {{character}} following all AGENTS.md guardrails and the objectives skill. First read open fleet and character objectives from data/memory.db using `python3 .agents/skills/objectives/scripts/objectives.py list --character \"{{character}}\"`, prioritizing critical/high and character-scoped objectives (updating status/notes as you progress). Keep the dashboard rider card updated with `python3 .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"<brief explanatory task and goal>\"` as your task changes (and `activity.py idle` when finished or waiting). If no open database objectives apply, check in-game list_objectives, list_markers, and get_guidance and advance the active in-game objective safely (keeping Mass Displacement Shield power/fuel rules in mind) while updating shared memory with key discoveries.",
+		prompt:        "Operate as {{character}} following all AGENTS.md guardrails and the objectives skill. First read open fleet and character objectives from data/memory.db using `python .agents/skills/objectives/scripts/objectives.py list --character \"{{character}}\"`, prioritizing critical/high and character-scoped objectives (updating status/notes as you progress). Keep the dashboard rider card updated with `python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"<brief explanatory task and goal>\"` as your task changes (and `activity.py idle` when finished or waiting). If no open database objectives apply, check in-game list_objectives, list_markers, and get_guidance and advance the active in-game objective safely (keeping Mass Displacement Shield power/fuel rules in mind) while recording key discoveries via `python .agents/skills/pilot/scripts/memory.py add`.",
 		defaultRunner: "",
 	},
 	{
 		name:          "System Scout & Intel Sync",
 		description:   "Survey current solar system, take distance snapshots (trilaterate.py), and sync galactic intel.",
-		prompt:        "For {{character}}, survey the current solar system and star-map neighborhood: report your current work via `python3 .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"Scouting <system> and syncing galactic intel\"` (and `activity.py idle` when done), run sync_galactic_intel.py, take a trilaterate.py snapshot at each new vantage point, verify get_cast_quote().arrival >= 1.0 before long casts, check for hazards/hostiles, and record notable resource deposits or structures in MemoryDB.",
+		prompt:        "For {{character}}, survey the current solar system and star-map neighborhood: report your current work via `python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"Scouting <system> and syncing galactic intel\"` (and `activity.py idle` when done), run sync_galactic_intel.py, take a trilaterate.py snapshot at each new vantage point, verify get_cast_quote().arrival >= 1.0 before long casts, check for hazards/hostiles, and record notable resource deposits or structures in MemoryDB.",
 		defaultRunner: "",
 	},
 	{
 		name:          "Mining & Refining Ops",
 		description:   "Mine nearby resources safely for {{character}} obeying heat, capacitor, Material Analyzer, and zero-hostile guardrails.",
-		prompt:        "Run mining and refining operations for {{character}} following AGENTS.md and the mining/heat/looting skills: report your active mining goal via `python3 .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"Mining <ore> for <purpose>\"` (and `activity.py idle` when done), verify zero hostiles on grid, maintain >= 25% capacitor Cast/Leap reserve, monitor temperature/solar shade, inspect rocks with get_rock_analysis when fitted, mine target ore, and refine or store output safely in your bays.",
+		prompt:        "Run mining and refining operations for {{character}} following AGENTS.md and the mining/heat/looting skills: report your active mining goal via `python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"Mining <ore> for <purpose>\"` (and `activity.py idle` when done), verify zero hostiles on grid, maintain >= 25% capacitor Cast/Leap reserve, monitor temperature/solar shade, inspect rocks with get_rock_analysis when fitted, mine target ore, and refine or store output safely in your bays.",
 		defaultRunner: "",
 	},
 }

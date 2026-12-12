@@ -11,6 +11,7 @@ description: Manage ship overheating, solar thermal exposure, and Shell heat inj
 > **Warping or casting directly to a Sun (`Sun` landmark) is almost always death — never do it**, including for scouting or trilateration vantage points.
 
 - **Cannot cast out:** You cannot cast out once stranded at the sun, leaving no escape before heat kills the Shell.
+- **`list_cast_targets` labels stars as `"kind": "site"`:** Stars (e.g., `<SYSTEM> - S1`, `- S2`) appear in `list_cast_targets` with `"kind": "site"` and are often returned first (`targets[0]`). Always filter out `- S\d+$` / `Sun` targets and verify `get_cast_quote()` thermal fields (`temperature_k`, `heat_k`, `heat_limit_k`) before plotting or committing any cast.
 - **No shelter:** There are no asteroids, docks, or shade cover at the star warp-in point to block solar flux, so external and internal temperature spike rapidly to fatal levels (also throttling generator output and destroying the Shell).
 - **Use safe destinations instead:** Always cast to planets, moons, Lagrange points, stargates, sites, or structures — never a star.
 
@@ -56,7 +57,7 @@ Direct sunlight near a star heats the ship's external and internal temperature; 
 Run `scripts/heat_watchdog.py` as a background daemon during active operations so overheating is caught automatically before Shell damage occurs:
 
 ```bash
-python3 .agents/skills/heat/scripts/heat_watchdog.py --character "<CHARACTER>" --interval 3 --grace-salve 0.40 --grace-evac 0.95
+python .agents/skills/heat/scripts/heat_watchdog.py --character "<CHARACTER>" --interval 3 --grace-salve 0.40 --grace-evac 0.95
 ```
 
 The watchdog continuously polls `get_temperature()` and `get_shell_status()`, remembers the last confirmed cool-space position (`external < 200 K`), automatically applies a `Thermal Salve` from cargo once `heat` triggers or `grace >= --grace-salve` (`0.40`), and flies back to the last cool-space position if `grace >= --grace-evac` (`0.95`).
