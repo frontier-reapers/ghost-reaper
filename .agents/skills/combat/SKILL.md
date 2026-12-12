@@ -8,8 +8,8 @@ description: EVE Frontier beam combat tactics, threat profiles (Mycena, Armilla,
 ## Engagement & Bailout Guardrails
 
 - **Fight when disposition supports it:** With an online combat weapon (`Needle` or equivalent) + `Hull Repairer`, `fuel > 200`, cool grid (`external < 250 K`), and healthy margins (`hull_damage < 450` and `capacitor >= 65%` for a lone `Armilla`; `hull_damage < 600` and `capacitor >= 45%` for `Mycena`), clear aggressors on-site instead of retreating.
-- **Bail out immediately** on any of: `hull_damage >= 600–750` (of `2,100` HP), `fuel <= 150`, hot zone (`> 250 K`), `2+` simultaneous `Armilla`s in a starter hull, or unarmed/uncharged fit.
-- **Stow valuables first:** Deposit high-value components (`Heat Frame`, `Building Foam`, `Control Board`, spare modules) in a docked storage assembly or offloaded section before engaging hostiles.
+- **Bail out immediately** on any of: `hull_damage >= 600–750` (of `2,100` HP), `fuel <= 150` (`fuel` skill — transition to emergency refueling), hot zone (`> 250 K`), `2+` simultaneous `Armilla`s in a starter hull, or unarmed/uncharged fit.
+- **Stow valuables first:** Deposit high-value components (`Heat Frame`, `Building Foam`, `Control Board`, spare modules) in a docked storage assembly or spares depot before engaging hostiles (see the `storage` skill).
 - **Never loot mid-fight:** Clear the grid to `0` hostiles first, then switch to the `looting` skill.
 
 ## Pre-Combat Fitting & Launch (Cycle 8)

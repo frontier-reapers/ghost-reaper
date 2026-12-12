@@ -1274,6 +1274,10 @@ textarea:focus {
   align-items: center;
 }
 
+.preset-row.preset-row-actions {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
 .perm-box {
   background: var(--surface-deep);
   border: 1px solid var(--border);

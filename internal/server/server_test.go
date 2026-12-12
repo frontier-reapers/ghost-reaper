@@ -242,6 +242,75 @@ func TestPromptsAndRunnerSecurityAPI(t *testing.T) {
 		t.Fatalf("DELETE /api/prompts/%d expected 200, got %d: %s", pid, rec.Code, rec.Body.String())
 	}
 
+	// Edit a built-in prompt, delete another, keep a custom prompt, then reset to defaults
+	firstPromptID := int64(promptsList.Prompts[0]["id"].(float64))
+	firstPromptName, _ := promptsList.Prompts[0]["name"].(string)
+	firstDefaultBody, _ := promptsList.Prompts[0]["prompt"].(string)
+	secondPromptID := int64(promptsList.Prompts[1]["id"].(float64))
+	secondPromptName, _ := promptsList.Prompts[1]["name"].(string)
+
+	req = newLocalRequest(http.MethodPut, "/api/prompts/"+strconv.FormatInt(firstPromptID, 10), bytes.NewBufferString(`{"prompt":"modified starter prompt"}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/prompts/%d expected 200, got %d: %s", firstPromptID, rec.Code, rec.Body.String())
+	}
+
+	req = newLocalRequest(http.MethodDelete, "/api/prompts/"+strconv.FormatInt(secondPromptID, 10), nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/prompts/%d expected 200, got %d: %s", secondPromptID, rec.Code, rec.Body.String())
+	}
+
+	req = newLocalRequest(http.MethodPost, "/api/prompts", bytes.NewBufferString(`{"name":"Kept Custom","prompt":"Custom prompt body"}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/prompts expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// GET /api/prompts/reset is rejected (405)
+	req = newLocalRequest(http.MethodGet, "/api/prompts/reset", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/prompts/reset expected 405, got %d", rec.Code)
+	}
+
+	// POST /api/prompts/reset restores defaults while keeping custom prompts
+	req = newLocalRequest(http.MethodPost, "/api/prompts/reset", bytes.NewBufferString(`{}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/prompts/reset expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resetResp struct {
+		Reset   bool             `json:"reset"`
+		Prompts []map[string]any `json:"prompts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resetResp); err != nil {
+		t.Fatalf("decode reset prompts: %v", err)
+	}
+	if !resetResp.Reset {
+		t.Fatalf("expected reset=true in response")
+	}
+	byName := map[string]map[string]any{}
+	for _, p := range resetResp.Prompts {
+		if n, ok := p["name"].(string); ok {
+			byName[n] = p
+		}
+	}
+	if p, ok := byName[firstPromptName]; !ok || p["prompt"] != firstDefaultBody {
+		t.Fatalf("expected %q restored to default, got %+v", firstPromptName, p)
+	}
+	if _, ok := byName[secondPromptName]; !ok {
+		t.Fatalf("expected deleted starter prompt %q restored", secondPromptName)
+	}
+	if p, ok := byName["Kept Custom"]; !ok || p["prompt"] != "Custom prompt body" {
+		t.Fatalf("expected custom prompt preserved, got %+v", p)
+	}
+
 	// GET /api/runners returns all 7 catalog entries
 	req = newLocalRequest(http.MethodGet, "/api/runners", nil)
 	rec = httptest.NewRecorder()
@@ -719,6 +788,7 @@ func TestCentralLocalBoundaryRouteMatrix(t *testing.T) {
 		{http.MethodPut, "/api/memories/1", `{"title":"a"}`},
 		{http.MethodDelete, "/api/memories/1", ``},
 		{http.MethodPost, "/api/prompts", `{"name":"p","prompt":"hi"}`},
+		{http.MethodPost, "/api/prompts/reset", `{}`},
 		{http.MethodDelete, "/api/prompts/1", ``},
 		{http.MethodPost, "/api/mcps", `{"name":"m","transport":"stdio","command":"echo"}`},
 		{http.MethodPut, "/api/mcps/1", `{"enabled":false}`},
@@ -1114,5 +1184,32 @@ func TestBrokerCloseIdempotentAndWakesSubscribers(t *testing.T) {
 	subAfter := b.Subscribe()
 	if _, ok := <-subAfter; ok {
 		t.Fatal("expected Subscribe after Close to return a closed channel")
+	}
+}
+
+func TestParseRunStreamAfterSeqUsesMaxOfQueryAndLastEventID(t *testing.T) {
+	cases := []struct {
+		name        string
+		url         string
+		lastEventID string
+		want        int64
+	}{
+		{name: "default_zero", url: "/api/runs/r1/stream", want: 0},
+		{name: "query_only", url: "/api/runs/r1/stream?after=7", want: 7},
+		{name: "last_event_id_overrides_zero_query", url: "/api/runs/r1/stream?after=0", lastEventID: "12", want: 12},
+		{name: "last_event_id_overrides_older_query", url: "/api/runs/r1/stream?after=5", lastEventID: "15", want: 15},
+		{name: "newer_query_kept_over_older_header", url: "/api/runs/r1/stream?after=20", lastEventID: "9", want: 20},
+		{name: "invalid_header_ignored", url: "/api/runs/r1/stream?after=4", lastEventID: "not-a-num", want: 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+			if tc.lastEventID != "" {
+				req.Header.Set("Last-Event-ID", tc.lastEventID)
+			}
+			if got := parseRunStreamAfterSeq(req); got != tc.want {
+				t.Fatalf("parseRunStreamAfterSeq(%q, Last-Event-ID=%q) = %d, want %d", tc.url, tc.lastEventID, got, tc.want)
+			}
+		})
 	}
 }

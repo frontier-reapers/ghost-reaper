@@ -341,6 +341,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/statistics", s.handleStatistics)
 	s.mux.HandleFunc("/api/runners", s.handleRunners)
 	s.mux.HandleFunc("/api/prompts", s.handlePrompts)
+	s.mux.HandleFunc("/api/prompts/reset", s.handleResetPrompts)
 	s.mux.HandleFunc("/api/prompts/", s.handlePromptByID)
 	s.mux.HandleFunc("/api/mcps", s.handleMCPs)
 	s.mux.HandleFunc("/api/mcps/", s.handleMCPByID)
@@ -915,6 +916,22 @@ func (s *Server) handlePromptByID(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleResetPrompts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	prompts, err := s.DB.ResetAgentPromptsToDefaults()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.Broker != nil {
+		s.Broker.Publish(map[string]any{"type": "prompts_update", "action": "reset"})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"prompts": prompts, "reset": true})
+}
+
 func bodyStringSlice(body map[string]any, key string) ([]string, error) {
 	v, ok := body[key]
 	if !ok || v == nil {
@@ -1344,6 +1361,21 @@ func (s *Server) handleRunByID(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotFound, "not found")
 }
 
+func parseRunStreamAfterSeq(r *http.Request) int64 {
+	var afterSeq int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("after")); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > afterSeq {
+			afterSeq = v
+		}
+	}
+	if lastID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); lastID != "" {
+		if v, err := strconv.ParseInt(lastID, 10, 64); err == nil && v > afterSeq {
+			afterSeq = v
+		}
+	}
+	return afterSeq
+}
+
 func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request, runID string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -1351,12 +1383,7 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request, runID s
 		return
 	}
 
-	var afterSeq int64
-	if raw := strings.TrimSpace(r.URL.Query().Get("after")); raw != "" {
-		afterSeq, _ = strconv.ParseInt(raw, 10, 64)
-	} else if lastID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); lastID != "" {
-		afterSeq, _ = strconv.ParseInt(lastID, 10, 64)
-	}
+	afterSeq := parseRunStreamAfterSeq(r)
 
 	history, ch, done, summary, err := s.Runners.Subscribe(runID, afterSeq)
 	if err != nil {

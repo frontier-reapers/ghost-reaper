@@ -37,12 +37,14 @@ python3 .agents/skills/mining/scripts/mine_asteroid.py --character "<CHARACTER>"
 
 ## Cycle 8 Fuel Bays, Generators & Stellar Array
 
+- **See the `fuel` skill** for safety margin bands (`< 15%` triggers an immediate priority override to source fuel), burn rates, and full refueling procedures.
 - **`C-Fuel` vs. `D-Fuel`:** Each **Fuel Bay** holds only **one** fuel type at a time; adding fuel of the same type blends quality irreversibly. Active bays of the same type drain together — take a Fuel Bay offline (`power_switch`) to hold a reserve (always keep at least one bay online when powering up).
 - **Generator compatibility:** `Field Generator` takes `D-Fuel`; `Crude Generator` takes `C-Fuel` and handles dirty fuel better; `Emergency Generator` accepts either.
-- **Stellar Array (replaces Blackstart Cell):** Draws `0` power when fitted and produces `D-Fuel` directly as cargo.
+- **Self-sustaining `D-Fuel` ore chain:** Mine `Floe` (`23`), `Hoarfrost` (`28`), `Pitch`/`Bitumen` (`13`), or `Evaporite` (`27`) for `Water`/`Organics`/`Light Volatiles` → print `Oxidiser` (`recipe_id: 73`) → print `Field Fuel` (`recipe_id: 300`, `188.58 kg D-Fuel/run`).
+- **Stellar Array (replaces Blackstart Cell):** Draws `0` power/fuel/CPU when fitted and produces `D-Fuel` directly as cargo until the hold is full (even on an unpowered ship).
 
 ## Guardrails & Return
 
 - **Capacitor duty cycle:** Pause `stop_mining` whenever `capacitor < 75 GJ` (preserving the `>= 25%` / `~56 GJ` emergency Cast/Leap reserve) and resume at `~120–165 GJ`.
-- **Threat, fuel & hull floors:** Check `list_ships` (abort on any lock/attack or hostile inside standoff) and `get_vitals` (`fuel`, `hull_damage`, `cargo_used / cargo_capacity`) every loop tick. Remember cargo is tied to individual bays (`list_cargo().containers`).
-- **Safe cleanup & return:** Always run `stop_mining`, zero `set_flight_input`, and `stop()` (do not spam `stop()` — `ThrottleGeneric` cooldown) in `finally`. Scoop remaining nearby drops if cargo space allows, then `Cast` / `Leap` to a safe site or docked storage assembly (`dock` + `activate_trade_protocol` / `put_in_storage` + `stack_all`). When relying on a **Mass Displacement Shield** (`60 s` activation), keep power ON and fuel topped off rather than powering down.
+- **Threat, fuel & hull floors:** Check `list_ships` (abort on any lock/attack or hostile inside standoff) and `get_vitals` (`fuel`, `hull_damage`, `cargo_used / cargo_capacity`) every loop tick (`mine_asteroid.py` warns below `15%` fuel and aborts at `--fuel-floor`). Remember cargo is tied to individual bays (`list_cargo().containers`).
+- **Safe cleanup & return:** Always run `stop_mining`, zero `set_flight_input`, and `stop()` (do not spam `stop()` — `ThrottleGeneric` cooldown) in `finally`. Scoop remaining nearby drops if cargo space allows, then `Cast` / `Leap` to a safe site or docked storage assembly (`storage` skill: `dock` + `activate_trade_protocol` / `put_in_storage` + `stack_all`). When relying on a **Mass Displacement Shield** (`60 s` activation), keep power ON and fuel topped off rather than powering down.

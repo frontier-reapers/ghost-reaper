@@ -458,3 +458,64 @@ func TestStarterPromptsAvoidPython3Alias(t *testing.T) {
 		}
 	}
 }
+
+func TestResetAgentPromptsToDefaults(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "memory.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	initial, err := store.ListAgentPrompts()
+	if err != nil || len(initial) < len(starterPrompts) {
+		t.Fatalf("ListAgentPrompts: err=%v len=%d", err, len(initial))
+	}
+
+	// Edit one built-in starter prompt and delete another.
+	firstID := initial[0]["id"].(int64)
+	if _, err := store.UpdateAgentPrompt(firstID, map[string]any{
+		"prompt":      "stale custom override",
+		"description": "stale desc",
+	}); err != nil {
+		t.Fatalf("UpdateAgentPrompt: %v", err)
+	}
+	secondID := initial[1]["id"].(int64)
+	if ok, err := store.DeleteAgentPrompt(secondID); err != nil || !ok {
+		t.Fatalf("DeleteAgentPrompt: ok=%v err=%v", ok, err)
+	}
+
+	// Add a custom preset that should be preserved on reset.
+	if _, err := store.CreateAgentPrompt(AgentPromptInput{
+		Name:   "My Custom Preset",
+		Prompt: "Custom operator instructions",
+	}); err != nil {
+		t.Fatalf("CreateAgentPrompt: %v", err)
+	}
+
+	reset, err := store.ResetAgentPromptsToDefaults()
+	if err != nil {
+		t.Fatalf("ResetAgentPromptsToDefaults: %v", err)
+	}
+
+	byName := make(map[string]map[string]any, len(reset))
+	for _, p := range reset {
+		name, _ := p["name"].(string)
+		byName[name] = p
+	}
+	for _, want := range starterPrompts {
+		got, ok := byName[want.name]
+		if !ok {
+			t.Fatalf("missing starter prompt %q after reset", want.name)
+		}
+		if got["prompt"] != want.prompt || got["description"] != want.description {
+			t.Fatalf("starter prompt %q not reset to default: got=%+v", want.name, got)
+		}
+		if body, _ := got["prompt"].(string); strings.Contains(body, "python3 ") {
+			t.Fatalf("starter prompt %q contains python3 after reset", want.name)
+		}
+	}
+	custom, ok := byName["My Custom Preset"]
+	if !ok || custom["prompt"] != "Custom operator instructions" {
+		t.Fatalf("expected custom prompt preserved after reset, got %+v", custom)
+	}
+}

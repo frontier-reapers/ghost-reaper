@@ -144,6 +144,7 @@ def leap_to(
     max_seconds: int,
     cap_floor_gj: float,
     cap_resume_gj: float,
+    fuel_floor: float = 50.0,
     allow_overheated: bool = False,
 ) -> dict[str, Any]:
     view = _c("get_view", character=character, program=program)
@@ -161,6 +162,9 @@ def leap_to(
     leap_id = _find_leap_id(character=character, program=program)
     leap_engaged = False
     leaps_used = 0
+    low_fuel_warned = False
+    last_fuel: float | None = None
+    last_fuel_pct: float | None = None
     abort_reason: str | None = None
     deadline = time.time() + max_seconds
 
@@ -206,6 +210,20 @@ def leap_to(
                 speed = float(ship.get("speed") or 0.0)
                 vitals = _c("get_vitals", character=character, program=program)
                 cap = float(vitals.get("capacitor") or 0.0)
+                fuel = float(vitals.get("fuel") or 0.0)
+                fuel_cap = float(vitals.get("fuel_capacity") or 0.0)
+                fuel_pct = (fuel / fuel_cap * 100.0) if fuel_cap > 0 else None
+                last_fuel = fuel
+                last_fuel_pct = fuel_pct
+                if fuel <= fuel_floor:
+                    abort_reason = f"low_fuel: {fuel:.1f} kg <= {fuel_floor:.1f} kg"
+                    break
+                if fuel_pct is not None and fuel_pct < 15.0 and not low_fuel_warned:
+                    print(
+                        f"[leap_to] WARNING: low fuel ({fuel:.1f}/{fuel_cap:.1f} kg, {fuel_pct:.1f}% < 15%)",
+                        flush=True,
+                    )
+                    low_fuel_warned = True
 
                 dynamic_stop = max(stop_distance, speed * 2.8)
                 if dist <= dynamic_stop:
@@ -286,11 +304,20 @@ def leap_to(
             pass
 
     final_dist, _ = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
+    try:
+        end_vitals = _c("get_vitals", character=character, program=program)
+        last_fuel = float(end_vitals.get("fuel") or 0.0)
+        end_cap = float(end_vitals.get("fuel_capacity") or 0.0)
+        last_fuel_pct = (last_fuel / end_cap * 100.0) if end_cap > 0 else None
+    except GameError:
+        pass
     return {
         "target_ball_id": ball_id,
         "target_xyz": list(xyz) if xyz else None,
         "leaps_used": leaps_used,
         "final_distance_m": round(final_dist, 1),
+        "fuel": round(last_fuel, 2) if last_fuel is not None else None,
+        "fuel_pct": round(last_fuel_pct, 1) if last_fuel_pct is not None else None,
         "abort_reason": abort_reason,
     }
 
@@ -308,6 +335,7 @@ def main() -> int:
     parser.add_argument("--max-seconds", type=int, default=180, help="Timeout (s)")
     parser.add_argument("--cap-floor-gj", type=float, default=75.0)
     parser.add_argument("--cap-resume-gj", type=float, default=105.0)
+    parser.add_argument("--fuel-floor", type=float, default=50.0, help="Abort transit if fuel drops to or below this kg")
     parser.add_argument("--allow-overheated", action="store_true", help="Only abort at critical (>=1500K) for thermal evacuation")
     args = parser.parse_args()
 
@@ -328,6 +356,7 @@ def main() -> int:
             max_seconds=args.max_seconds,
             cap_floor_gj=args.cap_floor_gj,
             cap_resume_gj=args.cap_resume_gj,
+            fuel_floor=args.fuel_floor,
             allow_overheated=args.allow_overheated,
         )
         print(json.dumps(res, indent=2))

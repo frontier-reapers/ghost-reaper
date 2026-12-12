@@ -268,6 +268,7 @@ def mine_loop(
     standoff_m: float,
     cap_floor_gj: float,
     cap_resume_gj: float,
+    fuel_floor: float = 50.0,
 ) -> dict[str, Any]:
     _ensure_inflight_and_settle(character=character, program=program)
 
@@ -291,6 +292,9 @@ def mine_loop(
     paused_for_cap = False
     cool_until = 0.0
     beam_held = False
+    low_fuel_warned = False
+    last_fuel: float | None = None
+    last_fuel_pct: float | None = None
     abort_reason: str | None = None
     deadline = time.time() + max_seconds
 
@@ -312,10 +316,20 @@ def mine_loop(
             vitals = _c("get_vitals", character=character, program=program)
             cap = float(vitals.get("capacitor") or 0.0)
             fuel = float(vitals.get("fuel") or 0.0)
+            fuel_cap = float(vitals.get("fuel_capacity") or 0.0)
+            fuel_pct = (fuel / fuel_cap * 100.0) if fuel_cap > 0 else None
+            last_fuel = fuel
+            last_fuel_pct = fuel_pct
             cargo_free = float(vitals.get("cargo_capacity") or 0.0) - float(vitals.get("cargo_used") or 0.0)
-            if fuel <= 50.0:
-                abort_reason = f"low_fuel: {fuel:.1f}"
+            if fuel <= fuel_floor:
+                abort_reason = f"low_fuel: {fuel:.1f} kg <= {fuel_floor:.1f} kg"
                 break
+            if fuel_pct is not None and fuel_pct < 15.0 and not low_fuel_warned:
+                print(
+                    f"[mine] WARNING: low fuel ({fuel:.1f}/{fuel_cap:.1f} kg, {fuel_pct:.1f}% < 15%)",
+                    flush=True,
+                )
+                low_fuel_warned = True
             if cargo_free < 1.5:
                 abort_reason = f"cargo_full: {cargo_free:.2f} m3 free"
                 break
@@ -436,6 +450,13 @@ def mine_loop(
     )
     end_cargo = _c("list_cargo", character=character, program=program)
     end_qty = _cargo_qty(end_cargo, target_ore)
+    try:
+        end_vitals = _c("get_vitals", character=character, program=program)
+        last_fuel = float(end_vitals.get("fuel") or 0.0)
+        end_cap = float(end_vitals.get("fuel_capacity") or 0.0)
+        last_fuel_pct = (last_fuel / end_cap * 100.0) if end_cap > 0 else None
+    except GameError:
+        pass
     return {
         "target_ball_id": ball_id,
         "target_ore": target_ore,
@@ -443,6 +464,8 @@ def mine_loop(
         "end_qty": end_qty,
         "gained_qty": end_qty - start_qty,
         "scoops_count": scoops_count,
+        "fuel": round(last_fuel, 2) if last_fuel is not None else None,
+        "fuel_pct": round(last_fuel_pct, 1) if last_fuel_pct is not None else None,
         "abort_reason": abort_reason,
     }
 
@@ -458,6 +481,7 @@ def main() -> int:
     parser.add_argument("--standoff-m", type=float, default=650.0, help="Preferred surface standoff in metres")
     parser.add_argument("--cap-floor-gj", type=float, default=75.0, help="Pause mining below this capacitor GJ")
     parser.add_argument("--cap-resume-gj", type=float, default=130.0, help="Resume mining above this capacitor GJ")
+    parser.add_argument("--fuel-floor", type=float, default=50.0, help="Abort mining if fuel drops to or below this kg")
     args = parser.parse_args()
 
     try:
@@ -471,6 +495,7 @@ def main() -> int:
             standoff_m=args.standoff_m,
             cap_floor_gj=args.cap_floor_gj,
             cap_resume_gj=args.cap_resume_gj,
+            fuel_floor=args.fuel_floor,
         )
         print(json.dumps(summary, indent=2))
         return 0

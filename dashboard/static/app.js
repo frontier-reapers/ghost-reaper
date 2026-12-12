@@ -15,7 +15,11 @@ const state = {
   runs: [],
   selectedRunId: null,
   runEvents: [],
+  runEventSeqSet: new Set(),
   runEventSource: null,
+  runStreamRetryTimer: null,
+  runStreamRetries: 0,
+  runStreamRenderRaf: 0,
   rawJsonMode: false,
   autoScroll: true,
   detailOverrides: new Map(),
@@ -125,7 +129,45 @@ async function fetchJSON(url, options = {}) {
   return data;
 }
 
-async function loadOverview() {
+const _sseTimers = new Map();
+function scheduleSSERefresh(key, fn, delayMs = 250) {
+  if (_sseTimers.has(key)) return;
+  const id = setTimeout(() => {
+    _sseTimers.delete(key);
+    fn();
+  }, delayMs);
+  _sseTimers.set(key, id);
+}
+
+const _singleFlight = new Map();
+function makeCoalescedLoader(key, fn) {
+  return async function (...args) {
+    let entry = _singleFlight.get(key);
+    if (entry && entry.running) {
+      entry.pending = true;
+      entry.args = args;
+      return entry.promise;
+    }
+    entry = { running: true, pending: false, args, promise: null };
+    _singleFlight.set(key, entry);
+    entry.promise = (async () => {
+      try {
+        do {
+          entry.pending = false;
+          await fn(...entry.args);
+        } while (entry.pending);
+      } finally {
+        entry.running = false;
+        if (_singleFlight.get(key) === entry) {
+          _singleFlight.delete(key);
+        }
+      }
+    })();
+    return entry.promise;
+  };
+}
+
+const _loadOverviewCoalesced = makeCoalescedLoader("overview", async () => {
   try {
     const data = await fetchJSON("/api/overview");
     state.overview = data;
@@ -133,9 +175,13 @@ async function loadOverview() {
   } catch (err) {
     console.error("Failed to load overview:", err);
   }
+});
+
+async function loadOverview() {
+  return _loadOverviewCoalesced();
 }
 
-async function loadStatistics() {
+const _loadStatisticsCoalesced = makeCoalescedLoader("statistics", async () => {
   try {
     const data = await fetchJSON("/api/statistics");
     state.statistics = data;
@@ -143,6 +189,10 @@ async function loadStatistics() {
   } catch (err) {
     console.error("Failed to load statistics:", err);
   }
+});
+
+async function loadStatistics() {
+  return _loadStatisticsCoalesced();
 }
 
 function makeStatCell(label, value, sub = "") {
@@ -3399,6 +3449,7 @@ function switchTab(target) {
     panel.classList.toggle("active", panel.id === `tab-${target}`);
   }
   if (target === "memory") loadMemories();
+  if (target === "statistics") loadStatistics();
   if (target === "objectives") loadObjectives();
   if (target === "intel") {
     loadIntelSummary();
@@ -3742,16 +3793,23 @@ function checkCharacterBusyWarning() {
 function syncAgentCharacterOptions(characters) {
   const sel = document.getElementById("agentCharacterSelect");
   if (!sel) return;
-  const prev = sel.value;
-  sel.replaceChildren(el("option", { value: "", text: "(None / Fleet-wide)" }));
-  for (const ch of characters) {
-    const name = ch.character_name;
-    if (!name) continue;
-    const label = ch.connected ? `${name} (ONLINE)` : `${name} (offline)`;
-    sel.appendChild(el("option", { value: name, text: label }));
-  }
-  if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
-    sel.value = prev;
+  const sig = characters
+    .filter((ch) => ch.character_name)
+    .map((ch) => `${ch.character_name}:${ch.connected ? 1 : 0}`)
+    .join("|");
+  if (sel.dataset.optionsSig !== sig) {
+    const prev = sel.value;
+    sel.replaceChildren(el("option", { value: "", text: "(None / Fleet-wide)" }));
+    for (const ch of characters) {
+      const name = ch.character_name;
+      if (!name) continue;
+      const label = ch.connected ? `${name} (ONLINE)` : `${name} (offline)`;
+      sel.appendChild(el("option", { value: name, text: label }));
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    }
+    sel.dataset.optionsSig = sig;
   }
   checkCharacterBusyWarning();
 }
@@ -3808,13 +3866,17 @@ function renderPrompts() {
   const sel = document.getElementById("agentPresetSelect");
   const delBtn = document.getElementById("agentDeletePresetBtn");
   if (!sel) return;
-  const prev = sel.value;
-  sel.replaceChildren(el("option", { value: "", text: "(Custom prompt)" }));
-  for (const p of state.prompts) {
-    sel.appendChild(el("option", { value: String(p.id), text: p.name }));
-  }
-  if (prev && state.prompts.some((p) => String(p.id) === prev)) {
-    sel.value = prev;
+  const sig = state.prompts.map((p) => `${p.id}:${p.name}`).join("|");
+  if (sel.dataset.promptsSig !== sig) {
+    const prev = sel.value;
+    sel.replaceChildren(el("option", { value: "", text: "(Custom prompt)" }));
+    for (const p of state.prompts) {
+      sel.appendChild(el("option", { value: String(p.id), text: p.name }));
+    }
+    if (prev && state.prompts.some((p) => String(p.id) === prev)) {
+      sel.value = prev;
+    }
+    sel.dataset.promptsSig = sig;
   }
   if (delBtn) delBtn.disabled = !sel.value;
 }
@@ -3830,83 +3892,107 @@ function renderRuns() {
   if (navBadge) navBadge.textContent = String(runningCount);
   if (countLabel) countLabel.textContent = `${runningCount} running / ${state.runs.length} total`;
 
-  list.replaceChildren();
-  if (!state.runs.length) {
-    empty.classList.remove("hidden");
-  } else {
-    empty.classList.add("hidden");
-    for (const r of state.runs) {
-      const tone =
-        r.status === "running"
-          ? "badge-ok"
-          : r.status === "completed"
-            ? "badge-info"
-            : r.status === "stopped"
-              ? "badge-warn"
-              : "badge-danger";
+  const sig = JSON.stringify({
+    sel: state.selectedRunId,
+    runs: state.runs.map((r) => [
+      r.id,
+      r.status,
+      r.runner_id,
+      r.model || "",
+      r.thinking_level || "",
+      r.character_name || "",
+      Array.isArray(r.mcp_servers) ? r.mcp_servers.length : 0,
+      Boolean(r.skip_permissions),
+      Boolean(r.ralph_loop),
+      Boolean(r.ralph_loop_active),
+      r.ralph_restarts || 0,
+      r.tokens_in || 0,
+      r.tokens_out || 0,
+      r.tokens_cached || 0,
+      r.pending_decision ? r.pending_decision.question || "1" : "",
+    ]),
+  });
 
-      const actionKids = [];
-      if (r.status === "running") {
-        actionKids.push(
-          el("button", {
-            class: "btn btn-danger btn-xs",
-            type: "button",
-            text: "STOP",
-            onclick: (ev) => {
-              ev.stopPropagation();
-              stopAgentRun(r.id);
-            },
-          })
-        );
-      }
+  if (list.dataset.runsSig !== sig) {
+    list.dataset.runsSig = sig;
+    list.replaceChildren();
+    if (!state.runs.length) {
+      empty.classList.remove("hidden");
+    } else {
+      empty.classList.add("hidden");
+      for (const r of state.runs) {
+        const tone =
+          r.status === "running"
+            ? "badge-ok"
+            : r.status === "completed"
+              ? "badge-info"
+              : r.status === "stopped"
+                ? "badge-warn"
+                : "badge-danger";
 
-      const hasTok = (r.tokens_in || 0) > 0 || (r.tokens_out || 0) > 0 || (r.tokens_cached || 0) > 0;
-      const item = el(
-        "div",
-        {
-          class: `run-item ${r.status === "running" ? "running" : ""} ${state.selectedRunId === r.id ? "selected" : ""}`.trim(),
-          onclick: () => selectRun(r.id),
-        },
-        [
-          el("div", { class: "run-item-main" }, [
-            el("div", { class: "run-item-top" }, [
-              el("span", { class: "badge badge-accent", text: r.runner_id.toUpperCase() }),
-              el("span", { class: `badge ${tone}`, text: r.status.toUpperCase() }),
-              r.model ? el("span", { class: "badge badge-muted", text: r.model }) : null,
-              r.thinking_level ? el("span", { class: "badge badge-muted", text: `THINK:${String(r.thinking_level).toUpperCase()}` }) : null,
-              r.pending_decision ? el("span", { class: "badge badge-warn", text: "DECISION" }) : null,
-              r.character_name ? el("span", { class: "badge badge-muted", text: r.character_name }) : null,
-              Array.isArray(r.mcp_servers) && r.mcp_servers.length
-                ? el("span", {
-                    class: "badge badge-info",
-                    title: `MCPs: ${r.mcp_servers.join(", ")}`,
-                    text: `MCP:${r.mcp_servers.length}`,
-                  })
-                : null,
-              r.skip_permissions ? el("span", { class: "badge badge-warn", text: "AUTO-APPROVE" }) : null,
-              r.ralph_loop
-                ? el("span", {
-                    class: `badge ${r.ralph_loop_active ? "badge-info" : "badge-muted"}`,
-                    title: r.ralph_stop_reason || "Auto-restarts with same prompt on stop (halts after 3 stops in 5m)",
-                    text: r.ralph_loop_active
-                      ? (r.ralph_restarts > 0 ? `RALPH #${r.ralph_restarts}` : "RALPH LOOP")
-                      : (r.ralph_restarts > 0 ? `RALPH ENDED (${r.ralph_restarts})` : "RALPH ENDED"),
-                  })
-                : null,
-              hasTok
-                ? el("span", {
-                    class: "muted small tech",
-                    text: `${fmtTokens(r.tokens_in)} in / ${fmtTokens(r.tokens_out)} out / ${fmtTokens(r.tokens_cached)} cached`,
-                  })
-                : null,
-              el("span", { class: "muted small tech", text: fmtUtc(r.started_at) }),
+        const actionKids = [];
+        if (r.status === "running") {
+          actionKids.push(
+            el("button", {
+              class: "btn btn-danger btn-xs",
+              type: "button",
+              text: "STOP",
+              onclick: (ev) => {
+                ev.stopPropagation();
+                stopAgentRun(r.id);
+              },
+            })
+          );
+        }
+
+        const hasTok = (r.tokens_in || 0) > 0 || (r.tokens_out || 0) > 0 || (r.tokens_cached || 0) > 0;
+        const item = el(
+          "div",
+          {
+            class: `run-item ${r.status === "running" ? "running" : ""} ${state.selectedRunId === r.id ? "selected" : ""}`.trim(),
+            onclick: () => selectRun(r.id),
+          },
+          [
+            el("div", { class: "run-item-main" }, [
+              el("div", { class: "run-item-top" }, [
+                el("span", { class: "badge badge-accent", text: r.runner_id.toUpperCase() }),
+                el("span", { class: `badge ${tone}`, text: r.status.toUpperCase() }),
+                r.model ? el("span", { class: "badge badge-muted", text: r.model }) : null,
+                r.thinking_level ? el("span", { class: "badge badge-muted", text: `THINK:${String(r.thinking_level).toUpperCase()}` }) : null,
+                r.pending_decision ? el("span", { class: "badge badge-warn", text: "DECISION" }) : null,
+                r.character_name ? el("span", { class: "badge badge-muted", text: r.character_name }) : null,
+                Array.isArray(r.mcp_servers) && r.mcp_servers.length
+                  ? el("span", {
+                      class: "badge badge-info",
+                      title: `MCPs: ${r.mcp_servers.join(", ")}`,
+                      text: `MCP:${r.mcp_servers.length}`,
+                    })
+                  : null,
+                r.skip_permissions ? el("span", { class: "badge badge-warn", text: "AUTO-APPROVE" }) : null,
+                r.ralph_loop
+                  ? el("span", {
+                      class: `badge ${r.ralph_loop_active ? "badge-info" : "badge-muted"}`,
+                      title: r.ralph_stop_reason || "Auto-restarts with same prompt on stop (halts after 3 stops in 5m)",
+                      text: r.ralph_loop_active
+                        ? (r.ralph_restarts > 0 ? `RALPH #${r.ralph_restarts}` : "RALPH LOOP")
+                        : (r.ralph_restarts > 0 ? `RALPH ENDED (${r.ralph_restarts})` : "RALPH ENDED"),
+                    })
+                  : null,
+                hasTok
+                  ? el("span", {
+                      class: "muted small tech",
+                      text: `${fmtTokens(r.tokens_in)} in / ${fmtTokens(r.tokens_out)} out / ${fmtTokens(r.tokens_cached)} cached`,
+                    })
+                  : null,
+                el("span", { class: "muted small tech", text: fmtUtc(r.started_at) }),
+              ]),
+              el("div", { class: "run-item-prompt", text: r.prompt_name ? `[${r.prompt_name}] ${r.prompt}` : r.prompt }),
             ]),
-            el("div", { class: "run-item-prompt", text: r.prompt_name ? `[${r.prompt_name}] ${r.prompt}` : r.prompt }),
-          ]),
-          el("div", { class: "badge-row" }, actionKids),
-        ]
-      );
-      list.appendChild(item);
+            el("div", { class: "badge-row" }, actionKids),
+          ]
+        );
+        list.appendChild(item);
+      }
     }
   }
 
@@ -3978,10 +4064,23 @@ function renderReplyPanel(run) {
   if (!panel) return;
 
   if (!run || run.status === "running") {
+    panel.dataset.replySig = "";
     panel.classList.add("hidden");
     if (errEl) errEl.classList.add("hidden");
     return;
   }
+  const replySig = JSON.stringify([
+    run.id,
+    run.status,
+    run.turn_count || 1,
+    run.session_id || "",
+    Boolean(run.can_resume),
+    run.pending_decision || null,
+  ]);
+  if (panel.dataset.replySig === replySig) {
+    return;
+  }
+  panel.dataset.replySig = replySig;
   panel.classList.remove("hidden");
   if (sendBtn) sendBtn.disabled = false;
   if (inputEl) inputEl.disabled = false;
@@ -4260,53 +4359,106 @@ function renderRunStream() {
   }
 }
 
-function connectRunStream(runId, afterSeq = 0) {
+function closeRunStream() {
+  if (state.runStreamRetryTimer) {
+    clearTimeout(state.runStreamRetryTimer);
+    state.runStreamRetryTimer = null;
+  }
   if (state.runEventSource) {
     state.runEventSource.close();
     state.runEventSource = null;
   }
-  if (!runId) return;
+}
+
+function scheduleRenderRunStream() {
+  if (state.runStreamRenderRaf) return;
+  if (typeof requestAnimationFrame === "function") {
+    state.runStreamRenderRaf = requestAnimationFrame(() => {
+      state.runStreamRenderRaf = 0;
+      renderRunStream();
+    });
+  } else {
+    renderRunStream();
+  }
+}
+
+function connectRunStream(runId, afterSeq = 0) {
+  closeRunStream();
+  if (!runId || state.selectedRunId !== runId) return;
 
   const qs = afterSeq > 0 ? `?after=${encodeURIComponent(String(afterSeq))}` : "";
   const es = new EventSource(`/api/runs/${encodeURIComponent(runId)}/stream${qs}`);
   state.runEventSource = es;
 
   es.addEventListener("init", () => {
+    if (state.runEventSource !== es) return;
+    state.runStreamRetries = 0;
     updateStreamToolbar();
   });
 
   es.addEventListener("chunk", (ev) => {
-    if (state.selectedRunId !== runId) return;
+    if (state.runEventSource !== es || state.selectedRunId !== runId) return;
     try {
       const parsed = JSON.parse(ev.data);
-      if (!state.runEvents.some((e) => e.seq === parsed.seq)) {
+      if (!state.runEventSeqSet.has(parsed.seq)) {
+        state.runEventSeqSet.add(parsed.seq);
         state.runEvents.push(parsed);
       }
-      renderRunStream();
+      scheduleRenderRunStream();
     } catch {
       // ignore malformed chunk
     }
   });
 
-  es.addEventListener("done", () => {
-    es.close();
-    if (state.runEventSource === es) state.runEventSource = null;
-    loadRuns();
+  es.addEventListener("done", (ev) => {
+    if (state.runEventSource !== es) return;
+    try {
+      const finalRun = JSON.parse(ev.data);
+      if (finalRun && finalRun.id) {
+        const idx = state.runs.findIndex((r) => r.id === finalRun.id);
+        if (idx >= 0) state.runs[idx] = finalRun;
+      }
+    } catch {
+      // ignore malformed done payload
+    }
+    closeRunStream();
+    renderRuns();
+    scheduleSSERefresh("runs", loadRuns, 200);
   });
 
   es.onerror = () => {
+    if (state.runEventSource !== es) return;
+    closeRunStream();
     const cur = state.runs.find((r) => r.id === runId);
-    if (cur && cur.status !== "running") {
-      es.close();
-      if (state.runEventSource === es) state.runEventSource = null;
+    if (!cur || cur.status !== "running" || state.selectedRunId !== runId) {
+      return;
     }
+    if (state.runStreamRetries >= 5) {
+      return;
+    }
+    state.runStreamRetries += 1;
+    const delay = Math.min(1000 * state.runStreamRetries, 5000);
+    state.runStreamRetryTimer = setTimeout(async () => {
+      state.runStreamRetryTimer = null;
+      if (state.selectedRunId !== runId) return;
+      await loadRuns();
+      const latest = state.runs.find((r) => r.id === runId);
+      if (!latest || latest.status !== "running" || state.selectedRunId !== runId) {
+        return;
+      }
+      const lastSeq = state.runEvents.length ? state.runEvents[state.runEvents.length - 1].seq || 0 : 0;
+      connectRunStream(runId, lastSeq);
+    }, delay);
   };
 }
 
 function selectRun(runId) {
   state.selectedRunId = runId;
   state.runEvents = [];
+  state.runEventSeqSet = new Set();
+  state.runStreamRetries = 0;
   state.detailOverrides = new Map();
+  closeRunStream();
   const run = state.runs.find((r) => r.id === runId);
   const skipCb = document.getElementById("agentReplySkipPerm");
   if (skipCb && run) {
@@ -4383,12 +4535,21 @@ async function loadPrompts() {
   }
 }
 
-async function loadRuns() {
+const _loadRunsCoalesced = makeCoalescedLoader("runs", async () => {
   try {
     const data = await fetchJSON("/api/runs");
     state.runs = data.runs || [];
     if (state.overview) {
       renderCharacters(state.overview.characters || [], state.overview.pairings || []);
+    }
+    if (state.selectedRunId && !state.runs.some((r) => r.id === state.selectedRunId)) {
+      closeRunStream();
+      state.selectedRunId = null;
+      state.runEvents = [];
+      state.runEventSeqSet = new Set();
+      if (!state.runs.length) {
+        renderRunStream();
+      }
     }
     if (!state.selectedRunId && state.runs.length) {
       selectRun(state.runs[0].id);
@@ -4398,6 +4559,10 @@ async function loadRuns() {
   } catch (err) {
     console.error("Failed to load runs:", err);
   }
+});
+
+async function loadRuns() {
+  return _loadRunsCoalesced();
 }
 
 async function stopAgentRun(runId) {
@@ -4418,6 +4583,7 @@ function setupAgentRunnerControls() {
   const presetNameInput = document.getElementById("agentPresetName");
   const promptInput = document.getElementById("agentPromptInput");
   const savePresetBtn = document.getElementById("agentSavePresetBtn");
+  const resetPresetsBtn = document.getElementById("agentResetPresetsBtn");
   const delPresetBtn = document.getElementById("agentDeletePresetBtn");
   const form = document.getElementById("agentLaunchForm");
   const rawToggle = document.getElementById("agentRawToggle");
@@ -4507,6 +4673,33 @@ function setupAgentRunnerControls() {
       delPresetBtn.disabled = !presetSel.value;
     }
   });
+
+  if (resetPresetsBtn) {
+    resetPresetsBtn.addEventListener("click", async () => {
+      if (
+        !window.confirm(
+          "Reset built-in starter prompt presets to their latest defaults?\n\nAny custom presets you created will be kept."
+        )
+      ) {
+        return;
+      }
+      resetPresetsBtn.disabled = true;
+      try {
+        await fetchJSON("/api/prompts/reset", { method: "POST", body: "{}" });
+        await loadPrompts();
+        const selected = state.prompts.find((p) => String(p.id) === presetSel.value);
+        if (selected) {
+          promptInput.value = selected.prompt;
+          presetNameInput.value = selected.name;
+        }
+        showToast("RESET BUILT-IN PROMPT PRESETS TO DEFAULTS");
+      } catch (err) {
+        showToast(`RESET PRESETS FAILED: ${err.message}`);
+      } finally {
+        resetPresetsBtn.disabled = false;
+      }
+    });
+  }
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -5303,45 +5496,87 @@ function connectSSE() {
   const dot = document.getElementById("streamDot");
   const status = document.getElementById("streamStatus");
   const es = new EventSource("/api/stream");
+  let hasConnectedOnce = false;
 
   es.addEventListener("connected", () => {
     dot.className = "brand-mark live";
     status.className = "badge badge-ok";
     status.textContent = "LIVE STREAM";
+    if (hasConnectedOnce) {
+      scheduleSSERefresh("overview", loadOverview, 150);
+      scheduleSSERefresh("runs", loadRuns, 150);
+    }
+    hasConnectedOnce = true;
   });
 
   es.addEventListener("update", (ev) => {
     try {
       const msg = JSON.parse(ev.data);
       if (msg.type === "memory_update") {
-        loadMemories();
+        scheduleSSERefresh("memories", loadMemories, 200);
+        scheduleSSERefresh("overview", loadOverview, 250);
+        return;
       }
-      if (msg.type === "statistics_update" || msg.type === "telemetry_update") {
-        loadStatistics();
+      if (msg.type === "statistics_update") {
+        if (state.activeTab === "statistics") {
+          scheduleSSERefresh("statistics", loadStatistics, 500);
+        }
+        return;
+      }
+      if (msg.type === "telemetry_update") {
+        scheduleSSERefresh("overview", loadOverview, 250);
+        if (state.activeTab === "statistics") {
+          scheduleSSERefresh("statistics", loadStatistics, 500);
+        }
+        if (state.activeTab === "intel") {
+          scheduleSSERefresh(
+            "intel",
+            () => {
+              loadIntelSummary();
+              loadIntelTab();
+            },
+            250
+          );
+        }
+        return;
       }
       if (msg.type === "run_update") {
-        loadRuns();
+        scheduleSSERefresh("runs", loadRuns, 200);
+        scheduleSSERefresh("overview", loadOverview, 500);
+        return;
       }
       if (msg.type === "prompts_update") {
-        loadPrompts();
+        scheduleSSERefresh("prompts", loadPrompts, 150);
+        return;
       }
       if (msg.type === "mcps_update") {
-        loadMcps();
+        scheduleSSERefresh("mcps", loadMcps, 150);
+        return;
       }
       if (msg.type === "objectives_update") {
-        loadObjectives();
+        scheduleSSERefresh("objectives", loadObjectives, 150);
+        return;
       }
-      if (msg.type === "intel_update" || (msg.type === "telemetry_update" && state.activeTab === "intel")) {
-        loadIntelSummary();
-        loadIntelTab();
+      if (msg.type === "intel_update") {
+        scheduleSSERefresh(
+          "intel",
+          () => {
+            loadIntelSummary();
+            loadIntelTab();
+          },
+          250
+        );
+        scheduleSSERefresh("overview", loadOverview, 400);
+        return;
       }
       if (msg.type === "update_status" && msg.update) {
         if (state.overview) state.overview.update = msg.update;
         renderUpdateStatus(msg.update);
+        return;
       }
-      loadOverview();
+      scheduleSSERefresh("overview", loadOverview, 250);
     } catch {
-      loadOverview();
+      scheduleSSERefresh("overview", loadOverview, 250);
     }
   });
 

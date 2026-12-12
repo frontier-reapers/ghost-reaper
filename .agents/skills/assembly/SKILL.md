@@ -24,9 +24,9 @@ Always check `list_sections()`, `list_modules()`, `list_cargo()`, and `get_vital
 
 Because cargo, fuel, and power modules live physically on specific sections:
 
-1. **Power & fuel:** Confirm the section you are keeping (`set_root_section` / piloted command section) retains at least one generator and an online **Fuel Bay** with matching fuel (`C-Fuel` for `Crude Generator`, `D-Fuel` for `Field Generator`, either for `Emergency Generator`). Losing a section's generation or fuel supply trips the remaining grid's breaker.
+1. **Power & fuel:** Confirm the section you are keeping (`set_root_section` / piloted command section) retains at least one generator and an online **Fuel Bay** with matching fuel (`C-Fuel` for `Crude Generator`, `D-Fuel` for `Field Generator`, either for `Emergency Generator` — see the `fuel` skill). Losing a section's generation or fuel supply trips the remaining grid's breaker.
 2. **Cargo bays:** Check `list_cargo().containers` — detaching a section removes access to its bays. **Removing a storage module destroys its contents.**
-3. **Autonomous detached sections:** An unpiloted detached section (e.g., an industrial refinery or aimed Cast gate) keeps operating only while it retains its own power, fuel, and enabled modules; find your owned assemblies via `list_my_structures()` or the system map.
+3. **Autonomous detached sections:** An unpiloted detached section (e.g., an industrial refinery, aimed Cast gate, or dedicated spares depot — see the `storage` skill) keeps operating only while it retains its own power, fuel, and enabled modules; find your owned assemblies via `list_my_structures()` or the system map.
 
 ## 4. Mass Displacement Shield (Replaces Refuge)
 

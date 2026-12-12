@@ -603,10 +603,11 @@
 
               <div class="field">
                 <label for="agentPresetSelect">Prompt Preset</label>
-                <div class="preset-row">
+                <div class="preset-row preset-row-actions">
                   <select id="agentPresetSelect">
                     <option value="">(Custom prompt)</option>
                   </select>
+                  <button id="agentResetPresetsBtn" class="btn btn-xs" type="button" title="Restore built-in starter prompts to latest defaults (keeps custom presets)">RESET DEFAULTS</button>
                   <button id="agentDeletePresetBtn" class="btn btn-danger btn-xs" type="button" disabled>DELETE</button>
                 </div>
               </div>

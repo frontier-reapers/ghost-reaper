@@ -42,19 +42,19 @@ var starterPrompts = []starterPrompt{
 	{
 		name:          "Continue Active Objectives",
 		description:   "Follow scoped fleet/character objectives from data/memory.db and in-game objectives for {{character}} following AGENTS.md guardrails.",
-		prompt:        "Operate as {{character}} following all AGENTS.md guardrails and the objectives skill. First read open fleet and character objectives from data/memory.db using `python .agents/skills/objectives/scripts/objectives.py list --character \"{{character}}\"`, prioritizing critical/high and character-scoped objectives (updating status/notes as you progress). Keep the dashboard rider card updated with `python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"<brief explanatory task and goal>\"` as your task changes (and `activity.py idle` when finished or waiting). If no open database objectives apply, check in-game list_objectives, list_markers, and get_guidance and advance the active in-game objective safely (keeping Mass Displacement Shield power/fuel rules in mind) while recording key discoveries via `python .agents/skills/pilot/scripts/memory.py add`.",
+		prompt:        "Operate as {{character}} following all AGENTS.md guardrails and the objectives, fuel, storage, and self-destruct skills. First check get_vitals() fuel margins (fuel skill: if < 15% capacity or < 200 kg, immediately preempt non-survival tasks to source fuel; if stranded at 0 fuel without a Stellar Array, reachable fuel, or confirmed swarm mutual aid, log wreck coords and follow the self-destruct skill rather than waiting passively). Then read open fleet and character objectives from data/memory.db using `python .agents/skills/objectives/scripts/objectives.py list --character \"{{character}}\"`, prioritizing critical/high and character-scoped objectives (updating status/notes as you progress). Keep the dashboard rider card updated with `python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"<brief explanatory task and goal>\"` as your task changes (and `activity.py idle` when finished or waiting). Offload surplus intermediates and duplicate modules to storage spares caches (storage skill) before risky runs. If no open database objectives apply, check in-game list_objectives, list_markers, and get_guidance and advance the active in-game objective safely (keeping Mass Displacement Shield power/fuel rules in mind) while recording key discoveries via `python .agents/skills/pilot/scripts/memory.py add`.",
 		defaultRunner: "",
 	},
 	{
 		name:          "System Scout & Intel Sync",
 		description:   "Survey current solar system, take distance snapshots (trilaterate.py), and sync galactic intel.",
-		prompt:        "For {{character}}, survey the current solar system and star-map neighborhood: report your current work via `python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"Scouting <system> and syncing galactic intel\"` (and `activity.py idle` when done), run sync_galactic_intel.py, take a trilaterate.py snapshot at each new vantage point, verify get_cast_quote().arrival >= 1.0 before long casts, check for hazards/hostiles, and record notable resource deposits or structures in MemoryDB.",
+		prompt:        "For {{character}}, survey the current solar system and star-map neighborhood: check get_vitals() fuel margins first (fuel skill: do not cast into unknown systems below Yellow fuel margins or without round-trip fuel), report your current work via `python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"Scouting <system> and syncing galactic intel\"` (and `activity.py idle` when done), run sync_galactic_intel.py, take a trilaterate.py snapshot at each new vantage point, verify get_cast_quote().arrival >= 1.0 and fuel_short == false before long casts, check for hazards/hostiles, and record notable resource deposits or structures in MemoryDB.",
 		defaultRunner: "",
 	},
 	{
 		name:          "Mining & Refining Ops",
-		description:   "Mine nearby resources safely for {{character}} obeying heat, capacitor, Material Analyzer, and zero-hostile guardrails.",
-		prompt:        "Run mining and refining operations for {{character}} following AGENTS.md and the mining/heat/looting skills: report your active mining goal via `python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"Mining <ore> for <purpose>\"` (and `activity.py idle` when done), verify zero hostiles on grid, maintain >= 25% capacitor Cast/Leap reserve, monitor temperature/solar shade, inspect rocks with get_rock_analysis when fitted, mine target ore, and refine or store output safely in your bays.",
+		description:   "Mine nearby resources safely for {{character}} obeying heat, fuel, capacitor, Material Analyzer, and zero-hostile guardrails.",
+		prompt:        "Run mining and refining operations for {{character}} following AGENTS.md and the mining/fuel/storage/heat/looting skills: report your active mining goal via `python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"Mining <ore> for <purpose>\"` (and `activity.py idle` when done), check get_vitals() fuel margins (prioritizing Floe/Hoarfrost/Bitumen/Crude Matter fuel production whenever fuel drops below Yellow/Red thresholds), verify zero hostiles on grid, maintain >= 25% capacitor Cast/Leap reserve, monitor temperature/solar shade, inspect rocks with get_rock_analysis when fitted, mine target ore, and refine or stow spares and surplus safely in storage (storage skill).",
 		defaultRunner: "",
 	},
 }
@@ -200,4 +200,33 @@ func (m *MemoryDB) DeleteAgentPrompt(id int64) (bool, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// ResetAgentPromptsToDefaults restores built-in starter prompts to their latest defaults
+// while preserving any custom user-created presets.
+func (m *MemoryDB) ResetAgentPromptsToDefaults() ([]map[string]any, error) {
+	tx, err := m.sql.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := UTCNow()
+	for _, p := range starterPrompts {
+		if _, err := tx.Exec(`
+			INSERT INTO agent_prompts (name, description, prompt, default_runner, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(name) DO UPDATE SET
+				description = excluded.description,
+				prompt = excluded.prompt,
+				default_runner = excluded.default_runner,
+				updated_at = excluded.updated_at
+		`, p.name, p.description, p.prompt, p.defaultRunner, now, now); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return m.ListAgentPrompts()
 }
