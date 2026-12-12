@@ -3,7 +3,7 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -231,7 +231,7 @@ func summarizeToolCall(toolName string, params any) string {
 	case "read_file", "view_file", "write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content":
 		for _, k := range []string{"Path", "path", "file", "file_path", "TargetFile"} {
 			if p := strField(pm, k); p != "" {
-				return filepath.Base(p)
+				return path.Base(strings.ReplaceAll(p, "\\", "/"))
 			}
 		}
 	case "run_command", "bash", "powershell":

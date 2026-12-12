@@ -62,10 +62,13 @@
     </div>
     <div class="topbar-actions">
       <div class="poll-meta">
+        <span id="appVersion" class="badge badge-muted tech" title="Ghost Reaper version">dev</span>
+        <a id="updateBadge" class="badge badge-accent hidden" href="https://github.com/frontier-reapers/ghost-reaper/releases" target="_blank" rel="noopener noreferrer">UPDATE</a>
         <span id="serverPid" class="badge badge-muted tech" title="Ghost Reaper server process ID">PID --</span>
         <span id="streamStatus" class="badge badge-muted" role="status" aria-live="polite">CONNECTING</span>
         <span id="lastPoll" class="tech muted">LAST POLL: --</span>
       </div>
+      <a id="repoLink" class="btn btn-ghost btn-xs repo-link" href="https://github.com/frontier-reapers/ghost-reaper" target="_blank" rel="noopener noreferrer" title="frontier-reapers/ghost-reaper on GitHub">GITHUB ↗</a>
       <button id="pollNowBtn" class="btn btn-primary" type="button">POLL NOW</button>
     </div>
   </header>
@@ -109,13 +112,20 @@
       </div>
 
       <div class="sidebar-footer">
-        <div class="sidebar-label">STORAGE</div>
+        <div class="sidebar-label">PROJECT</div>
+        <a id="sidebarRepoLink" class="sidebar-repo-link tech" href="https://github.com/frontier-reapers/ghost-reaper" target="_blank" rel="noopener noreferrer">frontier-reapers/ghost-reaper ↗</a>
+        <div class="sidebar-update-row">
+          <span id="sidebarVersionMeta" class="sidebar-meta tech">dev</span>
+          <button id="checkUpdatesBtn" class="btn btn-ghost btn-xs" type="button" title="Check GitHub Releases for a newer version">CHECK</button>
+        </div>
+        <div class="sidebar-label" style="margin-top: 0.85rem;">STORAGE</div>
         <div class="sidebar-meta tech" id="sidebarDbPath">data/memory.db</div>
       </div>
     </nav>
 
     <main class="workspace-main">
       <div id="collectorErrorBanner" class="banner banner-error hidden" role="alert"></div>
+      <div id="updateBanner" class="banner banner-info hidden" role="status" aria-live="polite"></div>
       <div id="toastStatus" class="toast hidden" role="status" aria-live="polite"></div>
 
       <section class="kpi-strip" aria-label="Fleet summary metrics">

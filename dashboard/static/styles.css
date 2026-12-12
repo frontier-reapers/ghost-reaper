@@ -260,6 +260,39 @@ body {
   word-break: break-all;
 }
 
+.sidebar-repo-link {
+  display: block;
+  padding: 0 1.25rem;
+  font-size: 0.74rem;
+  color: var(--info);
+  text-decoration: none;
+  word-break: break-word;
+}
+
+.sidebar-repo-link:hover {
+  color: var(--ivory);
+  text-decoration: underline;
+}
+
+.sidebar-update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.35rem 1.25rem 0 0;
+}
+
+.sidebar-update-row .sidebar-meta {
+  padding-right: 0;
+}
+
+.repo-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  border: 1px solid var(--border);
+}
+
 .workspace-main {
   min-width: 0;
   padding: 1.5rem;
@@ -384,6 +417,29 @@ body {
   color: var(--ivory);
 }
 
+.banner-info {
+  background: var(--info-bg);
+  border-color: var(--info);
+  color: var(--ivory);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
+}
+
+.banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.banner-info a.btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
 .toast {
   padding: 0.65rem 1rem;
   background: var(--accent-dark);
@@ -466,6 +522,15 @@ body {
   background: var(--accent-dark);
   border-color: var(--accent);
   color: var(--ivory);
+}
+
+a.badge {
+  text-decoration: none;
+}
+
+a.badge:hover {
+  background: var(--accent);
+  color: var(--canvas);
 }
 
 .badge-muted {

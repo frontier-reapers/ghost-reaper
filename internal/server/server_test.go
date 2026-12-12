@@ -15,6 +15,7 @@ import (
 	"ghost-reaper/internal/collector"
 	"ghost-reaper/internal/db"
 	"ghost-reaper/internal/runner"
+	"ghost-reaper/internal/updater"
 )
 
 func newLocalRequest(method, target string, body io.Reader) *http.Request {
@@ -645,6 +646,7 @@ func TestCentralLocalBoundaryRouteMatrix(t *testing.T) {
 		"/api/objectives",
 		"/api/runs",
 		"/api/runs/missing/log",
+		"/api/update",
 	}
 	for _, route := range readRoutes {
 		// DNS rebinding Host header must be rejected on all routes
@@ -718,6 +720,7 @@ func TestCentralLocalBoundaryRouteMatrix(t *testing.T) {
 		{http.MethodPost, "/api/runs", `{"runner_id":"agy","prompt":"hi"}`},
 		{http.MethodPost, "/api/runs/1/stop", `{}`},
 		{http.MethodPost, "/api/runs/1/reply", `{"message":"hi"}`},
+		{http.MethodPost, "/api/update/check", `{}`},
 	}
 	for _, m := range mutations {
 		// text/plain without X-Ghost-Reaper header must be rejected (415)
@@ -882,5 +885,88 @@ func TestGalacticIntelAPI(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/intel/rifts/%s expected 200, got %d: %s", riftID, rec.Code, rec.Body.String())
+	}
+}
+
+func TestUpdateStatusAPI(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "update_api.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	ghMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name":     "v0.2.0",
+			"name":         "Ghost Reaper v0.2.0",
+			"html_url":     "https://github.com/frontier-reapers/ghost-reaper/releases/tag/v0.2.0",
+			"published_at": "2026-12-12T17:00:00Z",
+		})
+	}))
+	defer ghMock.Close()
+
+	upd := updater.New(updater.Config{
+		CurrentVersion: "v0.1.0",
+		APIBaseURL:     ghMock.URL,
+		Enabled:        true,
+	})
+	srv := New(store, nil, NewBroker(), runner.NewManager(t.TempDir(), t.TempDir(), nil))
+	srv.SetAllowedPort(8787)
+	srv.SetVersion("v0.1.0")
+	srv.SetUpdater(upd)
+
+	// Embedded index.html includes canonical GitHub link and update UI elements
+	req := newLocalRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / expected 200, got %d", rec.Code)
+	}
+	indexHTML := rec.Body.String()
+	for _, tok := range []string{"https://github.com/frontier-reapers/ghost-reaper", "updateBanner", "checkUpdatesBtn"} {
+		if !strings.Contains(indexHTML, tok) {
+			t.Fatalf("expected %q in index.html", tok)
+		}
+	}
+
+	// GET /api/overview includes version, repo_url, and update object
+	req = newLocalRequest(http.MethodGet, "/api/overview", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/overview expected 200, got %d", rec.Code)
+	}
+	var ovResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &ovResp); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if ovResp["version"] != "v0.1.0" || ovResp["repo_url"] != updater.DefaultRepoURL {
+		t.Fatalf("unexpected version/repo_url in overview: %+v", ovResp)
+	}
+	if _, ok := ovResp["update"].(map[string]any); !ok {
+		t.Fatalf("expected update object in overview, got %T", ovResp["update"])
+	}
+
+	// GET /api/update initial state
+	req = newLocalRequest(http.MethodGet, "/api/update", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/update expected 200, got %d", rec.Code)
+	}
+
+	// POST /api/update/check queries mock GitHub release endpoint
+	req = newLocalRequest(http.MethodPost, "/api/update/check", bytes.NewBufferString(`{}`))
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/update/check expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var st updater.Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode update check status: %v", err)
+	}
+	if !st.UpdateAvailable || st.LatestVersion != "v0.2.0" || st.IntervalHours != 4 {
+		t.Fatalf("unexpected update status after check: %+v", st)
 	}
 }

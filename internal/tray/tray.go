@@ -24,9 +24,11 @@ func OpenBrowser(url string) error {
 }
 
 type Callbacks struct {
-	DashboardURL string
-	OnPollNow    func()
-	OnQuit       func()
+	DashboardURL   string
+	RepoURL        string
+	OnPollNow      func()
+	OnCheckUpdates func()
+	OnQuit         func()
 }
 
 // Run blocks on the native system tray event loop until Quit is selected or systray.Quit() is called.
@@ -42,8 +44,25 @@ func Run(cb Callbacks) {
 
 		mOpen := systray.AddMenuItem("Open Dashboard", "Open the Ghost Reaper web dashboard in your browser")
 		mPoll := systray.AddMenuItem("Poll Telemetry Now", "Trigger an immediate telemetry poll")
+		var mCheck *systray.MenuItem
+		if cb.OnCheckUpdates != nil {
+			mCheck = systray.AddMenuItem("Check for Updates", "Check GitHub Releases for a newer version of Ghost Reaper")
+		}
+		var mRepo *systray.MenuItem
+		if cb.RepoURL != "" {
+			mRepo = systray.AddMenuItem("Open GitHub Repository", cb.RepoURL)
+		}
 		systray.AddSeparator()
 		mQuit := systray.AddMenuItem("Quit", "Stop the Ghost Reaper dashboard server and exit")
+
+		var checkCh <-chan struct{}
+		if mCheck != nil {
+			checkCh = mCheck.ClickedCh
+		}
+		var repoCh <-chan struct{}
+		if mRepo != nil {
+			repoCh = mRepo.ClickedCh
+		}
 
 		go func() {
 			for {
@@ -53,6 +72,14 @@ func Run(cb Callbacks) {
 				case <-mPoll.ClickedCh:
 					if cb.OnPollNow != nil {
 						go cb.OnPollNow()
+					}
+				case <-checkCh:
+					if cb.OnCheckUpdates != nil {
+						go cb.OnCheckUpdates()
+					}
+				case <-repoCh:
+					if cb.RepoURL != "" {
+						_ = OpenBrowser(cb.RepoURL)
 					}
 				case <-mQuit.ClickedCh:
 					systray.Quit()

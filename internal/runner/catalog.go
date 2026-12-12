@@ -528,7 +528,13 @@ func ResolveBinary(name string) (string, bool) {
 		}
 		return p, true
 	}
+	return resolveBinaryWindows(name, os.Getenv("PATH"))
+}
 
+func resolveBinaryWindows(name, pathEnv string) (string, bool) {
+	if strings.TrimSpace(name) == "" {
+		return "", false
+	}
 	// If explicit path or already has an allowed extension
 	if strings.ContainsAny(name, `/\`) {
 		if st, err := os.Stat(name); err == nil && !st.IsDir() {
@@ -547,7 +553,6 @@ func ResolveBinary(name string) (string, bool) {
 		}
 	}
 
-	pathEnv := os.Getenv("PATH")
 	for _, dir := range filepath.SplitList(pathEnv) {
 		dir = strings.TrimSpace(dir)
 		if dir == "" {

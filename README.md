@@ -2,6 +2,9 @@
 
 **Ghost Reaper** is a local web dashboard, shared SQLite long-term memory notebook, and optional local CLI agent runner for **EVE Frontier**. It monitors your running EVE Frontier characters side by side in your browser, indexes discovered systems and structures locally, and lets you launch and monitor local coding-agent CLIs against your fleet.
 
+- **Repository:** https://github.com/frontier-reapers/ghost-reaper
+- **Releases:** https://github.com/frontier-reapers/ghost-reaper/releases
+
 ![Ghost Reaper Fleet Telemetry Dashboard](docs/images/dashboard-screenshot.jpg)
 
 ---
@@ -14,6 +17,7 @@ Ghost Reaper separates **local telemetry/memory** from **optional agent executio
 - **Loopback-only HTTP server:** Refuses non-loopback `--host` bindings and enforces loopback `RemoteAddr`, strict `Host` + port allowlisting, `Origin`/`Sec-Fetch-Site` checks, and CSRF guards across all routes (`http://127.0.0.1:8787` by default).
 - **Local storage permissions:** Stores SQLite state (`memory.db`) and run transcripts (`run-logs/*.jsonl`) inside `0700` directories with `0600` file permissions on Unix.
 - **No telemetry uploads:** Telemetry polling only invokes EVE Frontier's official local **Ghost Protocol** (formerly **ARMY OF ONE**) CLI (`ghostprotocol` / `armyofone` / `swarm`) and writes to your local SQLite database.
+- **Optional read-only release update check:** Every 4 hours (and on manual **CHECK**), Ghost Reaper queries `https://api.github.com/repos/frontier-reapers/ghost-reaper/releases/latest` (sending only a `ghost-reaper/<version>` `User-Agent`; no game, telemetry, or SQLite data is transmitted). Pass `--no-update-check` to disable it.
 
 ### 2. Agent Runner & External MCPs (Operator-Configured Destinations)
 - **External model CLIs:** When you launch a run in the **AGENT RUNNER** tab, Ghost Reaper spawns your locally installed CLI (`agy`, `pi`, `gemini`, `codex`, `claude`, `opencode`, or `grok`). Those CLIs send prompts, working-directory context, and tool outputs to whichever model provider/API you configured them with.
@@ -153,6 +157,9 @@ ghost-reaper serve --cli "/path/to/ghostprotocol" --program ghost-reaper
 
 # Run headless (no tray icon, do not auto-open browser)
 ghost-reaper serve --no-tray --no-open
+
+# Disable periodic 4-hour GitHub release update checks
+ghost-reaper serve --no-update-check
 
 # Consistent online SQLite backup (WAL-safe)
 ghost-reaper backup ./backups/memory-snapshot.db

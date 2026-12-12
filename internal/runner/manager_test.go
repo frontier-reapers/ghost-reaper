@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,13 +201,37 @@ func TestResolveBinaryPrefersExeCmdBatOverPS1(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "mocktool.cmd"), []byte("@echo off\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir)
-	got, ok := ResolveBinary("mocktool")
+	got, ok := resolveBinaryWindows("mocktool", dir)
 	if !ok {
-		t.Fatalf("expected ResolveBinary to find mocktool")
+		t.Fatalf("expected resolveBinaryWindows to find mocktool")
 	}
 	if filepath.Ext(got) == ".ps1" {
-		t.Fatalf("ResolveBinary must never return .ps1, got %s", got)
+		t.Fatalf("resolveBinaryWindows must never return .ps1, got %s", got)
+	}
+	if runtime.GOOS == "windows" {
+		t.Setenv("PATH", dir)
+		gotWin, okWin := ResolveBinary("mocktool")
+		if !okWin || filepath.Ext(gotWin) != ".cmd" {
+			t.Fatalf("expected ResolveBinary on Windows to return .cmd, got (%q, %v)", gotWin, okWin)
+		}
+	}
+}
+
+func TestResolveBinaryCrossPlatform(t *testing.T) {
+	dir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		if err := os.WriteFile(filepath.Join(dir, "mocktool.cmd"), []byte("@echo off\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := os.WriteFile(filepath.Join(dir, "mocktool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+	got, ok := ResolveBinary("mocktool")
+	if !ok || got == "" {
+		t.Fatalf("expected ResolveBinary to locate mocktool on %s, got (%q, %v)", runtime.GOOS, got, ok)
 	}
 }
 
@@ -631,8 +656,14 @@ func TestManagerRalphLoopSlidingWindowAndManualStop(t *testing.T) {
 		t.Fatalf("expected sliding window to allow 4th launch (3 restarts)")
 	}
 
-	// Wait briefly until TurnCount reaches 4 and run is active, then stop manually.
-	time.Sleep(100 * time.Millisecond)
+	// Wait until TurnCount reaches 4 and run is active, then stop manually.
+	readyDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(readyDeadline) {
+		if r, ok := mgr.GetRun(run.ID); ok && r.Status == "running" && r.TurnCount >= 4 && r.RalphRestarts >= 3 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	stopped, err := mgr.StopRun(run.ID)
 	if err != nil {
 		t.Fatalf("StopRun: %v", err)

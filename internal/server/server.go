@@ -23,6 +23,7 @@ import (
 	"ghost-reaper/internal/collector"
 	"ghost-reaper/internal/db"
 	"ghost-reaper/internal/runner"
+	"ghost-reaper/internal/updater"
 )
 
 const maxBodyBytes = 262_144 // 256 KiB
@@ -78,6 +79,9 @@ type Server struct {
 	Runners     *runner.Manager
 	mux         *http.ServeMux
 	allowedPort int
+	metaMu      sync.RWMutex
+	version     string
+	updater     *updater.Updater
 }
 
 func New(store *db.MemoryDB, col *collector.Collector, broker *Broker, runners *runner.Manager) *Server {
@@ -87,9 +91,58 @@ func New(store *db.MemoryDB, col *collector.Collector, broker *Broker, runners *
 		Broker:    broker,
 		Runners:   runners,
 		mux:       http.NewServeMux(),
+		version:   "dev",
 	}
 	s.routes()
 	return s
+}
+
+// SetVersion configures the running Ghost Reaper build version exposed by /api/overview and /api/update.
+func (s *Server) SetVersion(v string) {
+	clean := strings.TrimSpace(v)
+	if clean == "" {
+		clean = "dev"
+	}
+	s.metaMu.Lock()
+	s.version = clean
+	s.metaMu.Unlock()
+}
+
+// SetUpdater attaches a periodic GitHub release update checker to the server.
+func (s *Server) SetUpdater(u *updater.Updater) {
+	s.metaMu.Lock()
+	s.updater = u
+	s.metaMu.Unlock()
+}
+
+func (s *Server) versionOrDefault() string {
+	s.metaMu.RLock()
+	v := s.version
+	s.metaMu.RUnlock()
+	if strings.TrimSpace(v) == "" {
+		return "dev"
+	}
+	return v
+}
+
+func (s *Server) currentUpdater() *updater.Updater {
+	s.metaMu.RLock()
+	u := s.updater
+	s.metaMu.RUnlock()
+	return u
+}
+
+func (s *Server) updateStatus() updater.Status {
+	if u := s.currentUpdater(); u != nil {
+		return u.Status()
+	}
+	return updater.Status{
+		CurrentVersion: s.versionOrDefault(),
+		RepoURL:        updater.DefaultRepoURL,
+		ReleaseURL:     updater.DefaultReleasesURL,
+		IntervalHours:  int(updater.DefaultCheckInterval / time.Hour),
+		Enabled:        false,
+	}
 }
 
 // SetAllowedPort restricts Host and Origin header validation to the bound TCP port.
@@ -252,6 +305,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/objectives/", s.handleObjectiveByID)
 	s.mux.HandleFunc("/api/runs", s.handleRuns)
 	s.mux.HandleFunc("/api/runs/", s.handleRunByID)
+	s.mux.HandleFunc("/api/update", s.handleUpdate)
+	s.mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
 }
 
 func sortedKeys(m map[string]bool) []string {
@@ -309,10 +364,34 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		ov["collector"] = map[string]any{"running": false}
 	}
 	ov["server_pid"] = os.Getpid()
+	ov["version"] = s.versionOrDefault()
+	ov["repo_url"] = updater.DefaultRepoURL
+	ov["update"] = s.updateStatus()
 	ov["memory_categories"] = sortedKeys(db.ValidCategories)
 	ov["memory_confidences"] = sortedKeys(db.ValidConfidence)
 	ov["required_pair_scopes"] = collector.RequiredPairScopes()
 	writeJSON(w, http.StatusOK, ov)
+}
+
+func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.updateStatus())
+}
+
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	u := s.currentUpdater()
+	if u == nil || !u.Enabled() {
+		writeErr(w, http.StatusBadRequest, "update checks disabled")
+		return
+	}
+	writeJSON(w, http.StatusOK, u.CheckNow(r.Context()))
 }
 
 func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {

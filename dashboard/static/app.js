@@ -25,6 +25,7 @@ const state = {
   pendingDelete: null,
   deleteTriggerEl: null,
   toastTimer: null,
+  dismissedUpdateVersion: null,
   intel: {
     activeSubTab: "systems",
     summary: null,
@@ -498,6 +499,102 @@ async function loadMemories() {
   }
 }
 
+const DEFAULT_REPO_URL = "https://github.com/frontier-reapers/ghost-reaper";
+const DEFAULT_RELEASES_URL = "https://github.com/frontier-reapers/ghost-reaper/releases";
+
+function safeGithubUrl(raw, fallback = DEFAULT_RELEASES_URL) {
+  const s = String(raw || "").trim();
+  if (s.startsWith("https://github.com/")) return s;
+  return fallback;
+}
+
+function renderUpdateStatus(upd) {
+  const ov = state.overview || {};
+  const info = upd || ov.update || {};
+  const curVer = String(info.current_version || ov.version || "dev");
+  const repoUrl = safeGithubUrl(info.repo_url || ov.repo_url, DEFAULT_REPO_URL);
+  const relUrl = safeGithubUrl(info.release_url, DEFAULT_RELEASES_URL);
+
+  const verEl = document.getElementById("appVersion");
+  if (verEl) {
+    verEl.textContent = curVer;
+    verEl.title = info.checked_at
+      ? `Version ${curVer} · Last update check: ${fmtUtc(info.checked_at)}`
+      : `Ghost Reaper ${curVer}`;
+  }
+
+  const repoLinkEl = document.getElementById("repoLink");
+  if (repoLinkEl) repoLinkEl.setAttribute("href", repoUrl);
+  const sidebarRepoEl = document.getElementById("sidebarRepoLink");
+  if (sidebarRepoEl) sidebarRepoEl.setAttribute("href", repoUrl);
+
+  const sideVerEl = document.getElementById("sidebarVersionMeta");
+  const checkBtn = document.getElementById("checkUpdatesBtn");
+  if (sideVerEl) {
+    if (info.enabled === false) {
+      sideVerEl.textContent = `${curVer} · checks off`;
+    } else if (info.update_available && info.latest_version) {
+      sideVerEl.textContent = `${curVer} → ${info.latest_version}`;
+    } else if (info.latest_version) {
+      sideVerEl.textContent = `${curVer} (latest ${info.latest_version})`;
+    } else {
+      sideVerEl.textContent = `${curVer} · every ${info.interval_hours || 4}h`;
+    }
+  }
+  if (checkBtn) {
+    checkBtn.disabled = info.enabled === false;
+  }
+
+  const badgeEl = document.getElementById("updateBadge");
+  const bannerEl = document.getElementById("updateBanner");
+  const hasUpdate = Boolean(info.update_available && info.latest_version);
+
+  if (badgeEl) {
+    if (hasUpdate) {
+      badgeEl.textContent = `UPDATE ${info.latest_version}`;
+      badgeEl.setAttribute("href", relUrl);
+      badgeEl.title = `New release ${info.latest_version} available on GitHub`;
+      badgeEl.classList.remove("hidden");
+    } else {
+      badgeEl.classList.add("hidden");
+    }
+  }
+
+  if (bannerEl) {
+    if (hasUpdate && state.dismissedUpdateVersion !== info.latest_version) {
+      bannerEl.textContent = "";
+      bannerEl.appendChild(
+        el("span", {
+          text: `NEW RELEASE AVAILABLE: ${info.latest_version} (running ${curVer})`,
+        })
+      );
+      bannerEl.appendChild(
+        el("div", { class: "banner-actions" }, [
+          el("a", {
+            class: "btn btn-xs btn-primary",
+            href: relUrl,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            text: "VIEW RELEASE ↗",
+          }),
+          el("button", {
+            class: "btn btn-xs btn-ghost",
+            type: "button",
+            text: "DISMISS",
+            onclick: () => {
+              state.dismissedUpdateVersion = info.latest_version;
+              bannerEl.classList.add("hidden");
+            },
+          }),
+        ])
+      );
+      bannerEl.classList.remove("hidden");
+    } else {
+      bannerEl.classList.add("hidden");
+    }
+  }
+}
+
 function renderOverview() {
   const ov = state.overview;
   if (!ov) return;
@@ -550,6 +647,7 @@ function renderOverview() {
     banner.classList.add("hidden");
   }
 
+  renderUpdateStatus(ov.update);
   renderCharacters(ov.characters || [], ov.pairings || []);
   renderEvents(ov.events || []);
   syncAgentCharacterOptions(ov.characters || []);
@@ -2721,6 +2819,36 @@ function setupFormsAndControls() {
     }
   });
 
+  const checkUpdatesBtn = document.getElementById("checkUpdatesBtn");
+  if (checkUpdatesBtn) {
+    checkUpdatesBtn.addEventListener("click", async () => {
+      checkUpdatesBtn.disabled = true;
+      checkUpdatesBtn.textContent = "...";
+      try {
+        const res = await fetchJSON("/api/update/check", { method: "POST", body: "{}" });
+        if (state.overview) state.overview.update = res;
+        state.dismissedUpdateVersion = null;
+        renderUpdateStatus(res);
+        if (res.last_error) {
+          showToast(`UPDATE CHECK FAILED: ${res.last_error}`);
+        } else if (res.update_available && res.latest_version) {
+          showToast(`UPDATE AVAILABLE: ${res.latest_version}`);
+        } else if (res.latest_version) {
+          showToast(`UP TO DATE (${res.latest_version})`);
+        } else {
+          showToast("NO RELEASES PUBLISHED YET");
+        }
+      } catch (err) {
+        showToast(`UPDATE CHECK FAILED: ${err.message}`);
+      } finally {
+        checkUpdatesBtn.textContent = "CHECK";
+        if (!(state.overview && state.overview.update && state.overview.update.enabled === false)) {
+          checkUpdatesBtn.disabled = false;
+        }
+      }
+    });
+  }
+
   document.getElementById("memoryCancelEditBtn").addEventListener("click", resetMemoryForm);
 
   document.getElementById("memoryForm").addEventListener("submit", async (e) => {
@@ -4582,6 +4710,10 @@ function connectSSE() {
       if (msg.type === "intel_update" || (msg.type === "telemetry_update" && state.activeTab === "intel")) {
         loadIntelSummary();
         loadIntelTab();
+      }
+      if (msg.type === "update_status" && msg.update) {
+        if (state.overview) state.overview.update = msg.update;
+        renderUpdateStatus(msg.update);
       }
       loadOverview();
     } catch {

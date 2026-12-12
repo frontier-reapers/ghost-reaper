@@ -22,6 +22,7 @@ import (
 	"ghost-reaper/internal/runner"
 	"ghost-reaper/internal/server"
 	"ghost-reaper/internal/tray"
+	"ghost-reaper/internal/updater"
 )
 
 // version is overridden at build time via -ldflags "-X main.version=vX.Y.Z".
@@ -86,6 +87,7 @@ func runServe(args []string) int {
 	program := fs.String("program", "", "Optional Ghost Protocol / ARMY OF ONE paired program name")
 	pollInterval := fs.Float64("poll-interval", 3.0, "Seconds between live telemetry polls")
 	noCollector := fs.Bool("no-collector", false, "Disable live Ghost Protocol telemetry polling")
+	noUpdateCheck := fs.Bool("no-update-check", false, "Disable periodic GitHub release update checks")
 	noTray := fs.Bool("no-tray", false, "Run headless without system tray icon")
 	noOpen := fs.Bool("no-open", false, "Do not auto-open the dashboard in the browser on startup")
 	_ = fs.Parse(args)
@@ -165,7 +167,21 @@ func runServe(args []string) int {
 		return out, nil
 	})
 
+	upd := updater.New(updater.Config{
+		CurrentVersion: version,
+		RepoURL:        updater.DefaultRepoURL,
+		Interval:       updater.DefaultCheckInterval,
+		Enabled:        !*noUpdateCheck,
+		Publish:        broker.Publish,
+	})
+	if !*noUpdateCheck {
+		upd.Start()
+		defer upd.Stop()
+	}
+
 	srv := server.New(store, col, broker, runnerMgr)
+	srv.SetVersion(version)
+	srv.SetUpdater(upd)
 	cleanHost := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(*host), "["), "]")
 	addr := net.JoinHostPort(cleanHost, strconv.Itoa(*port))
 	ln, err := net.Listen("tcp", addr)
@@ -201,6 +217,7 @@ func runServe(args []string) int {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(ctx)
+		upd.Stop()
 		runnerMgr.StopAll()
 		if col != nil {
 			col.Stop()
@@ -225,9 +242,15 @@ func runServe(args []string) int {
 
 	tray.Run(tray.Callbacks{
 		DashboardURL: url,
+		RepoURL:      updater.DefaultRepoURL,
 		OnPollNow: func() {
 			if col != nil {
 				col.PollOnce()
+			}
+		},
+		OnCheckUpdates: func() {
+			if upd.Enabled() {
+				upd.CheckNow(context.Background())
 			}
 		},
 		OnQuit: shutdown,
