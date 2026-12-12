@@ -188,7 +188,22 @@ jobs:
               print("".join(lines), end="")
           PY
 
+      - name: Check repository visibility
+        id: repo-visibility
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VISIBILITY="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.visibility // (if .private then "private" else "public" end)')"
+          echo "Repository visibility: ${VISIBILITY}"
+          if [[ "${VISIBILITY}" == "public" ]]; then
+            echo "is_public=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "is_public=false" >> "${GITHUB_OUTPUT}"
+            echo "Repository is not public (${VISIBILITY}); skipping SLSA Build Provenance attestation."
+          fi
+
       - name: Attest SLSA Build Provenance
+        if: ${{ steps.repo-visibility.outputs.is_public == 'true' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -201,13 +216,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
           FULL_SEMVER: ${{ needs.version.outputs.fullSemVer }}
+          IS_PUBLIC: ${{ steps.repo-visibility.outputs.is_public }}
         run: |
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             echo "Release ${RELEASE_TAG} already exists; skipping duplicate creation."
             exit 0
           fi
+          if [[ "${IS_PUBLIC}" == "true" ]]; then
+            RELEASE_NOTES="Automated release **${RELEASE_TAG}** (\`${FULL_SEMVER}\`). Verify downloads against \`SHA256SUMS.txt\`, \`SHA3-256SUMS.txt\`, and \`gh attestation verify\` before running."
+          else
+            RELEASE_NOTES="Automated release **${RELEASE_TAG}** (\`${FULL_SEMVER}\`). Verify downloads against \`SHA256SUMS.txt\` and \`SHA3-256SUMS.txt\` before running."
+          fi
           gh release create "${RELEASE_TAG}" dist/ghost-reaper-* dist/SHA256SUMS.txt dist/SHA3-256SUMS.txt \
             --target "${GITHUB_SHA}" \
             --title "Ghost Reaper ${RELEASE_TAG}" \
-            --notes "Automated release **${RELEASE_TAG}** (\`${FULL_SEMVER}\`). Verify downloads against \`SHA256SUMS.txt\`, \`SHA3-256SUMS.txt\`, and \`gh attestation verify\` before running." \
+            --notes "${RELEASE_NOTES}" \
             --generate-notes
