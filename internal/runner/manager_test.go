@@ -1038,3 +1038,77 @@ func TestManagerCurrentActivityTracking(t *testing.T) {
 		t.Fatalf("expected CurrentActivity cleared on completion, got %q", done.CurrentActivity)
 	}
 }
+
+func TestManagerExtraEnvPropagationAndPrecedence(t *testing.T) {
+	mgr := newTestManager(t, "decision_turn1")
+	mgr.SetExtraEnv([]string{
+		"EVE_FRONTIER_SERVER=liminality",
+		`GHOSTPROTOCOL_CLI=C:\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe`,
+		`ARMYOFONE_CLI=C:\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe`,
+		"INVALID_NO_EQUALS",
+		"  ",
+	})
+
+	var startExtraEnv, replyExtraEnv []string
+	baseCmdFn := mgr.cmdFn
+	mgr.cmdFn = func(spec RunnerSpec, binPath, prompt string, opts RunOptions, cwd string) *exec.Cmd {
+		startExtraEnv = append([]string(nil), opts.ExtraEnv...)
+		return baseCmdFn(spec, binPath, prompt, opts, cwd)
+	}
+	mgr.resumeCmdFn = func(spec RunnerSpec, binPath, sessionID, prompt string, opts RunOptions, cwd string) *exec.Cmd {
+		replyExtraEnv = append([]string(nil), opts.ExtraEnv...)
+		return baseCmdFn(spec, binPath, prompt, opts, cwd)
+	}
+
+	run, err := mgr.StartRun(StartRequest{
+		RunnerID: "agy",
+		Prompt:   "Test env propagation",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	_ = waitRunDone(t, mgr, run.ID, 1)
+
+	if len(startExtraEnv) != 3 {
+		t.Fatalf("expected 3 cleaned ExtraEnv entries on StartRun, got %v", startExtraEnv)
+	}
+	if startExtraEnv[0] != "EVE_FRONTIER_SERVER=liminality" {
+		t.Fatalf("unexpected startExtraEnv[0]: %q", startExtraEnv[0])
+	}
+
+	if _, err := mgr.ReplyRun(run.ID, ReplyRequest{Message: "Yes"}); err != nil {
+		t.Fatalf("ReplyRun: %v", err)
+	}
+	_ = waitRunDone(t, mgr, run.ID, 2)
+
+	if len(replyExtraEnv) != 3 || replyExtraEnv[1] != `GHOSTPROTOCOL_CLI=C:\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe` {
+		t.Fatalf("expected ExtraEnv propagated to ReplyRun, got %v", replyExtraEnv)
+	}
+
+	// Verify applyCmdEnv precedence: os.Environ() < ExtraEnv < BuildEnv < MCPEnv
+	cmd := exec.Command("echo")
+	spec := RunnerSpec{
+		BuildEnv: func(RunOptions) []string {
+			return []string{"TEST_OVERRIDE=from_build", "MCP_WINS=from_build"}
+		},
+	}
+	applyCmdEnv(cmd, spec, RunOptions{
+		ExtraEnv: []string{"TEST_OVERRIDE=from_extra", "EXTRA_ONLY=liminality"},
+		MCPEnv:   []string{"MCP_WINS=from_mcp"},
+	})
+	envMap := map[string]string{}
+	for _, kv := range cmd.Env {
+		if idx := strings.IndexByte(kv, '='); idx >= 0 {
+			envMap[kv[:idx]] = kv[idx+1:]
+		}
+	}
+	if envMap["EXTRA_ONLY"] != "liminality" {
+		t.Fatalf("expected EXTRA_ONLY=liminality, got %q", envMap["EXTRA_ONLY"])
+	}
+	if envMap["TEST_OVERRIDE"] != "from_build" {
+		t.Fatalf("expected BuildEnv to override ExtraEnv, got %q", envMap["TEST_OVERRIDE"])
+	}
+	if envMap["MCP_WINS"] != "from_mcp" {
+		t.Fatalf("expected MCPEnv to override BuildEnv, got %q", envMap["MCP_WINS"])
+	}
+}

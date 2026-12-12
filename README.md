@@ -98,7 +98,7 @@ gh attestation verify ./ghost-reaper-windows-amd64.exe --repo Scetrov/ghost-reap
   ```
   *(On macOS, Gatekeeper will prompt for unsigned binaries under **System Settings → Privacy & Security**.)*
 
-Ghost Reaper starts at **http://127.0.0.1:8787**, opens your browser, and adds a tray/menu bar icon (**Open Dashboard**, **Poll Telemetry Now**, **Quit**). It defaults to `stillness`; if you play on the `liminality` test server, launch with `--server liminality` (or set `--cli` / `GHOSTPROTOCOL_CLI` / `ARMYOFONE_CLI`).
+Ghost Reaper starts at **http://127.0.0.1:8787**, opens your browser, and adds a tray/menu bar icon (**Open Dashboard**, **Poll Telemetry Now**, **Quit**). It defaults to `stillness` (falling back to `liminality` if `stillness` has no CLI installed); if you play on the `liminality` test server, launch with `--server liminality` (or set `EVE_FRONTIER_SERVER=liminality` / `--cli` / `GHOSTPROTOCOL_CLI` / `ARMYOFONE_CLI`). Ghost Reaper automatically propagates the active server and resolved CLI path (`EVE_FRONTIER_SERVER`, `GHOSTPROTOCOL_CLI`, `ARMYOFONE_CLI`) to all Agent Runner subprocesses and exposes them on `/api/overview`.
 
 ### Step 5 — Pair Your Characters
 

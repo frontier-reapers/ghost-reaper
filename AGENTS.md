@@ -4,18 +4,18 @@ Connect to EVE Frontier via its local CLI (`ghostprotocol` / `armyofone` / `swar
 
 ## 1. Choose the server and locate the CLI
 
-Before executing any CLI command, check whether the active server is recorded below; if not, ask the user which server (`<SERVER>`) they are playing on (e.g. `stillness` for release, `liminality` for test) and record it here.
+Before executing any CLI command, determine `<SERVER>` and resolve `<CLI>` automatically:
 
-- **Active server**: `stillness`
-
-Find `ghostprotocol` (preferred on Cycle 8) or `armyofone` / `swarm` (legacy identical binary) for `<SERVER>` on the current OS:
+- **Default server**: `stillness` (override with `ghost-reaper serve --server liminality`, `EVE_FRONTIER_SERVER=liminality`, or `GHOSTPROTOCOL_CLI` / `ARMYOFONE_CLI`).
+- **Auto-resolve `<CLI>` first**: Run `python .agents/skills/pilot/scripts/aoo.py --resolve-cli` (or pass `--server <SERVER> --resolve-cli`), or read `$env:GHOSTPROTOCOL_CLI` / `$env:ARMYOFONE_CLI` (injected automatically by Ghost Reaper's Agent Runner) or `http://127.0.0.1:8787/api/overview` (`cli_path` / `collector.cli_path`).
+- **Fallback order**: Check `ghostprotocol` → `armyofone` → `swarm` on the active/default server (`stillness`) and automatically fall back to `liminality` (or vice versa) if the requested server has no CLI binary yet:
 
 - **Windows**: `C:\CCP\EVE Frontier\<SERVER>\bin64\ghostprotocol.exe` (or `armyofone.exe` / `swarm.exe`). Quote the path; in PowerShell, prefix with `& `.
 - **WSL**: `/mnt/c/CCP/EVE Frontier/<SERVER>/bin64/ghostprotocol.exe` (or `armyofone.exe` / `swarm.exe`). Redirect `< /dev/null` in non-interactive shells so the Windows binary does not hang waiting on stdin.
 - **macOS**: Locate `ghostprotocol` (or `armyofone` / `swarm`) for `<SERVER>` inside the EVE Frontier installation (e.g. under `~/Library/Application Support/EVE Frontier` or `/Applications/EVE Frontier.app`).
 - **Linux (Wine / Proton)**: Locate `ghostprotocol.exe` (or `armyofone.exe` / `swarm.exe`) inside the game's Wine prefix (e.g. `$WINEPREFIX/drive_c/CCP/EVE Frontier/<SERVER>/bin64/`) and run it under the same `WINEPREFIX` with `wine` (passing `--registry-dir` if the registry is outside the default prefix path).
 
-If the binary is not at the default path, ask the user for its location before continuing. Refer to the resolved command below as `<CLI>`.
+Only ask the user for the CLI path if `aoo.py --resolve-cli` fails and none of the candidate paths exist on either `stillness` or `liminality`. Refer to the resolved command below as `<CLI>`.
 
 ## 2. Inspect commands and choose a character
 

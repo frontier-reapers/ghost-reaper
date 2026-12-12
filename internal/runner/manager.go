@@ -159,6 +159,7 @@ type Manager struct {
 	runs          map[string]*runState
 	runOrder      []string
 	activeChars   map[string]string
+	extraEnv      []string
 
 	ralphWindow       time.Duration
 	ralphMaxStops     int
@@ -184,6 +185,36 @@ func (m *Manager) SetMCPServersProvider(fn func() ([]MCPServerConfig, error)) {
 	m.mu.Lock()
 	m.mcpProvider = fn
 	m.mu.Unlock()
+}
+
+// SetExtraEnv configures environment variable overrides (KEY=VALUE) injected into all runner subprocesses.
+func (m *Manager) SetExtraEnv(env []string) {
+	cleaned := make([]string, 0, len(env))
+	for _, kv := range env {
+		kv = strings.TrimSpace(kv)
+		if kv == "" || !strings.Contains(kv, "=") {
+			continue
+		}
+		cleaned = append(cleaned, kv)
+	}
+	m.mu.Lock()
+	m.extraEnv = cleaned
+	m.mu.Unlock()
+}
+
+func (m *Manager) extraEnvCopyLocked() []string {
+	if len(m.extraEnv) == 0 {
+		return nil
+	}
+	out := make([]string, len(m.extraEnv))
+	copy(out, m.extraEnv)
+	return out
+}
+
+func (m *Manager) extraEnvCopy() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.extraEnvCopyLocked()
 }
 
 func (m *Manager) prepareMCP(runnerID string) (*PreparedMCP, error) {
@@ -334,6 +365,9 @@ func newRunID() string {
 
 func applyCmdEnv(cmd *exec.Cmd, spec RunnerSpec, opts RunOptions) {
 	var extra []string
+	if len(opts.ExtraEnv) > 0 {
+		extra = append(extra, opts.ExtraEnv...)
+	}
 	if spec.BuildEnv != nil {
 		extra = append(extra, spec.BuildEnv(opts)...)
 	}
@@ -377,6 +411,7 @@ func defaultBuildResumeCmd(spec RunnerSpec, binPath, sessionID, prompt string, o
 func redactedRunOptions(opts RunOptions, prep *PreparedMCP) RunOptions {
 	cp := opts
 	cp.MCPEnv = nil
+	cp.ExtraEnv = nil
 	if prep != nil {
 		cp.MCPArgs = prep.RedactedArgs
 	} else {
@@ -494,6 +529,7 @@ func (m *Manager) StartRun(req StartRequest) (*RunSummary, error) {
 		Model:           model,
 		ThinkingLevel:   thinkingLevel,
 		SkipPermissions: req.SkipPermissions,
+		ExtraEnv:        m.extraEnvCopy(),
 	}
 
 	runID := newRunID()
@@ -1004,6 +1040,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 						restartOpts := opts
 						restartOpts.MCPArgs = prepMCP.ExtraArgs
 						restartOpts.MCPEnv = prepMCP.ExtraEnv
+						restartOpts.ExtraEnv = m.extraEnvCopy()
 
 						m.mu.Lock()
 						cmdBuilder := m.cmdFn
@@ -1360,6 +1397,7 @@ func (m *Manager) ReplyRun(id string, req ReplyRequest) (*RunSummary, error) {
 		Model:           model,
 		ThinkingLevel:   thinkingLevel,
 		SkipPermissions: skip,
+		ExtraEnv:        m.extraEnvCopyLocked(),
 	}
 	prevTurnStart := rs.turnStartIdx
 	if prevTurnStart < 0 || prevTurnStart > len(rs.events) {

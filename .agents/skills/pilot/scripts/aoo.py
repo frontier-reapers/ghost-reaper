@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -14,15 +16,32 @@ from typing import Any, Iterator
 def _cli_candidates(server: str | None = None) -> tuple[Path, ...]:
     srv = (server or os.environ.get("EVE_FRONTIER_SERVER") or "stillness").strip().lower() or "stillness"
     other = "liminality" if srv == "stillness" else "stillness"
-    bins = ("ghostprotocol.exe", "armyofone.exe", "swarm.exe")
+    servers = (srv,) if other == srv else (srv, other)
     out: list[Path] = []
-    for target in (srv, other):
-        if os.name == "nt":
+    if os.name == "nt":
+        bins = ("ghostprotocol.exe", "armyofone.exe", "swarm.exe")
+        for target in servers:
             for b in bins:
                 out.append(Path(rf"C:\CCP\EVE Frontier\{target}\bin64\{b}"))
-        else:
+    elif sys.platform == "darwin":
+        bins = ("ghostprotocol", "armyofone", "swarm")
+        home = Path.home()
+        for target in servers:
+            for b in bins:
+                out.append(home / "Library" / "Application Support" / "EVE Frontier" / target / "bin64" / b)
+        for b in bins:
+            out.append(Path("/Applications/EVE Frontier.app/Contents/Resources/bin64") / b)
+    else:
+        bins = ("ghostprotocol.exe", "armyofone.exe", "swarm.exe")
+        for target in servers:
             for b in bins:
                 out.append(Path(f"/mnt/c/CCP/EVE Frontier/{target}/bin64/{b}"))
+                out.append(Path(f"/c/CCP/EVE Frontier/{target}/bin64/{b}"))
+        wine_prefix = os.environ.get("WINEPREFIX", "").strip()
+        if wine_prefix:
+            for target in servers:
+                for b in bins:
+                    out.append(Path(wine_prefix) / "drive_c" / "CCP" / "EVE Frontier" / target / "bin64" / b)
     return tuple(out)
 
 
@@ -97,15 +116,97 @@ class GameError(RuntimeError):
         self.code = code
 
 
-def resolve_cli() -> Path:
+def _which_cli() -> Path | None:
+    if os.name == "nt":
+        names = ("ghostprotocol.exe", "ghostprotocol", "armyofone.exe", "armyofone", "swarm.exe", "swarm")
+    elif sys.platform == "darwin":
+        names = ("ghostprotocol", "armyofone", "swarm")
+    else:
+        names = ("ghostprotocol", "ghostprotocol.exe", "armyofone", "armyofone.exe", "swarm", "swarm.exe")
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            p = Path(found)
+            if p.is_file():
+                return p
+    return None
+
+
+def _dashboard_cli_path(timeout: float = 0.5) -> Path | None:
+    base = (os.environ.get("GHOST_REAPER_URL") or "http://127.0.0.1:8787").strip().rstrip("/")
+    if not base:
+        return None
+    try:
+        with urllib.request.urlopen(f"{base}/api/overview", timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    candidates: list[Any] = [payload.get("cli_path")]
+    collector = payload.get("collector")
+    if isinstance(collector, dict):
+        candidates.append(collector.get("cli_path"))
+    for raw in candidates:
+        if isinstance(raw, str) and raw.strip():
+            p = Path(raw.strip())
+            if p.is_file():
+                return p
+    return None
+
+
+def _pick_existing_candidate(server: str) -> tuple[Path | None, tuple[Path, ...]]:
+    candidates = _cli_candidates(server)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate, candidates
+    return None, candidates
+
+
+def resolve_cli(
+    server: str | None = None,
+    cli: str | None = None,
+    *,
+    check_dashboard: bool = False,
+) -> Path:
+    if cli and cli.strip():
+        return Path(cli.strip())
+
+    if server and server.strip():
+        found, candidates = _pick_existing_candidate(server.strip())
+        if found is not None:
+            return found
+        which = _which_cli()
+        if which is not None:
+            return which
+        return candidates[0] if candidates else DEFAULT_CLI
+
     for env_key in ("GHOSTPROTOCOL_CLI", "ARMYOFONE_CLI"):
-        env_path = os.environ.get(env_key)
+        env_path = os.environ.get(env_key, "").strip()
         if env_path:
             return Path(env_path)
-    candidates = _cli_candidates()
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
+
+    env_server = os.environ.get("EVE_FRONTIER_SERVER", "").strip()
+    if env_server:
+        found, candidates = _pick_existing_candidate(env_server)
+        if found is not None:
+            return found
+        which = _which_cli()
+        if which is not None:
+            return which
+        return candidates[0] if candidates else DEFAULT_CLI
+
+    if check_dashboard:
+        dash_cli = _dashboard_cli_path()
+        if dash_cli is not None:
+            return dash_cli
+
+    found, candidates = _pick_existing_candidate("stillness")
+    if found is not None:
+        return found
+    which = _which_cli()
+    if which is not None:
+        return which
     return candidates[0] if candidates else DEFAULT_CLI
 
 
@@ -141,12 +242,14 @@ def call(
     *,
     character: str | None = None,
     program: str | None = None,
+    server: str | None = None,
+    cli: str | None = None,
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     """Execute a catalog command via `armyofone call-json` and return parsed JSON."""
-    cli = resolve_cli()
+    cli_path = resolve_cli(server=server, cli=cli)
     resolved_program = program or os.environ.get("GHOSTPROTOCOL_PROGRAM") or os.environ.get("ARMYOFONE_PROGRAM")
-    cmd = [str(cli)]
+    cmd = [str(cli_path)]
     if character:
         cmd.extend(["--character", character])
     if resolved_program:
@@ -201,10 +304,12 @@ def stream_events(
     *,
     character: str | None = None,
     program: str | None = None,
+    server: str | None = None,
+    cli: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield live JSON events from `armyofone events`."""
-    cli = resolve_cli()
-    cmd = [str(cli)]
+    cli_path = resolve_cli(server=server, cli=cli)
+    cmd = [str(cli_path)]
     if character:
         cmd.extend(["--character", character])
     program = program or os.environ.get("GHOSTPROTOCOL_PROGRAM") or os.environ.get("ARMYOFONE_PROGRAM")
@@ -242,8 +347,36 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Call an ARMY OF ONE command via call-json.")
     parser.add_argument("--character", default=None, help="Target character name")
     parser.add_argument("--program", default=None, help="Paired ARMY OF ONE program name")
-    parser.add_argument("command", help="ARMY OF ONE command name")
+    parser.add_argument("--server", default=None, help="EVE Frontier server (stillness|liminality)")
+    parser.add_argument("--cli", default=None, help="Explicit path to ghostprotocol/armyofone/swarm binary")
+    parser.add_argument("--resolve-cli", action="store_true", help="Print resolved CLI path and exit")
+    parser.add_argument("--no-dashboard", action="store_true", help="Skip querying running Ghost Reaper dashboard during --resolve-cli")
+    parser.add_argument("command", nargs="?", default=None, help="ARMY OF ONE command name")
     parser.add_argument("json_args", nargs="?", default="{}", help="Optional JSON object of arguments")
     args = parser.parse_args()
+    if args.resolve_cli:
+        resolved = resolve_cli(server=args.server, cli=args.cli, check_dashboard=not args.no_dashboard)
+        if resolved.is_file():
+            print(str(resolved))
+            sys.exit(0)
+        print(
+            f"Ghost Protocol / ARMY OF ONE CLI not found (best candidate: {resolved})",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if not args.command:
+        parser.error("the following arguments are required: command")
     cmd_args = json.loads(args.json_args)
-    print(json.dumps(call(args.command, cmd_args, character=args.character, program=args.program), indent=2))
+    print(
+        json.dumps(
+            call(
+                args.command,
+                cmd_args,
+                character=args.character,
+                program=args.program,
+                server=args.server,
+                cli=args.cli,
+            ),
+            indent=2,
+        )
+    )

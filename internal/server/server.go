@@ -82,6 +82,8 @@ type Server struct {
 	metaMu      sync.RWMutex
 	version     string
 	updater     *updater.Updater
+	eveServer   string
+	cliPath     string
 }
 
 func New(store *db.MemoryDB, col *collector.Collector, broker *Broker, runners *runner.Manager) *Server {
@@ -113,6 +115,20 @@ func (s *Server) SetUpdater(u *updater.Updater) {
 	s.metaMu.Lock()
 	s.updater = u
 	s.metaMu.Unlock()
+}
+
+// SetEVEConfig records the active EVE Frontier server and resolved CLI path exposed on /api/overview.
+func (s *Server) SetEVEConfig(eveServer, cliPath string) {
+	s.metaMu.Lock()
+	s.eveServer = strings.ToLower(strings.TrimSpace(eveServer))
+	s.cliPath = strings.TrimSpace(cliPath)
+	s.metaMu.Unlock()
+}
+
+func (s *Server) eveConfig() (string, string) {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.eveServer, s.cliPath
 }
 
 func (s *Server) versionOrDefault() string {
@@ -363,6 +379,14 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		ov["collector"] = s.Collector.Status()
 	} else {
 		ov["collector"] = map[string]any{"running": false}
+	}
+	if eveSrv, cliPath := s.eveConfig(); eveSrv != "" || cliPath != "" {
+		if eveSrv != "" {
+			ov["eve_server"] = eveSrv
+		}
+		if cliPath != "" {
+			ov["cli_path"] = cliPath
+		}
 	}
 	ov["server_pid"] = os.Getpid()
 	ov["version"] = s.versionOrDefault()

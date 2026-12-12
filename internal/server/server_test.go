@@ -38,6 +38,7 @@ func TestServerOverviewAndMemoryAPI(t *testing.T) {
 
 	srv := New(store, nil, NewBroker(), runner.NewManager(t.TempDir(), t.TempDir(), nil))
 	srv.SetAllowedPort(8787)
+	srv.SetEVEConfig("liminality", `C:\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe`)
 
 	// Index HTML served from embedded assets
 	req := newLocalRequest(http.MethodGet, "/", nil)
@@ -74,6 +75,12 @@ func TestServerOverviewAndMemoryAPI(t *testing.T) {
 	}
 	if ovResp["server_pid"] != float64(os.Getpid()) {
 		t.Fatalf("expected server_pid %d, got %v", os.Getpid(), ovResp["server_pid"])
+	}
+	if ovResp["eve_server"] != "liminality" {
+		t.Fatalf("expected eve_server liminality, got %v", ovResp["eve_server"])
+	}
+	if ovResp["cli_path"] != `C:\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe` {
+		t.Fatalf("expected cli_path in overview, got %v", ovResp["cli_path"])
 	}
 	rawScopes, ok := ovResp["required_pair_scopes"].([]any)
 	if !ok {

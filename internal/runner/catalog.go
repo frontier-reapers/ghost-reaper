@@ -43,6 +43,7 @@ type RunOptions struct {
 	SkipPermissions bool
 	MCPArgs         []string
 	MCPEnv          []string
+	ExtraEnv        []string
 }
 
 // RunnerSpec defines how a supported CLI agent is detected and invoked in NDJSON stream mode.

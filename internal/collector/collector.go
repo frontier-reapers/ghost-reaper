@@ -60,53 +60,114 @@ var telemetryCommands = []telemetryCmd{
 	{"respawn", "get_respawn_state"},
 }
 
-// ResolveCLI locates the Ghost Protocol / ARMY OF ONE binary across Windows, macOS, WSL, and Linux/Wine.
-func ResolveCLI(serverName string) string {
-	return resolveCLIWith(runtime.GOOS, os.Getenv, func(p string) bool {
-		_, err := os.Stat(p)
-		return err == nil
-	}, serverName)
+// ResolvedCLI describes the resolved Ghost Protocol / ARMY OF ONE CLI binary and server context.
+type ResolvedCLI struct {
+	Path            string
+	Server          string
+	RequestedServer string
+	Exists          bool
+	Explicit        bool
 }
 
-func resolveCLICandidates(goos, home, winePrefix, serverName string) []string {
+type cliCandidate struct {
+	path   string
+	server string
+}
+
+// InferServerFromCLIPath extracts the EVE Frontier server name (e.g. "liminality" or "stillness")
+// from a CLI executable path, falling back to fallback (or "stillness") if unknown.
+func InferServerFromCLIPath(cliPath, fallback string) string {
+	fb := strings.ToLower(strings.TrimSpace(fallback))
+	if fb == "" {
+		fb = "stillness"
+	}
+	cleaned := strings.TrimSpace(cliPath)
+	if cleaned == "" {
+		return fb
+	}
+	parts := strings.Split(strings.ToLower(filepath.ToSlash(cleaned)), "/")
+	for i, seg := range parts {
+		if seg == "eve frontier" && i+1 < len(parts) && parts[i+1] != "" && parts[i+1] != "bin64" {
+			return parts[i+1]
+		}
+	}
+	for _, seg := range parts {
+		if seg == "liminality" || seg == "stillness" {
+			return seg
+		}
+	}
+	return fb
+}
+
+// ResolveCLI locates the Ghost Protocol / ARMY OF ONE binary across Windows, macOS, WSL, and Linux/Wine.
+func ResolveCLI(serverName string) string {
+	return ResolveCLIInfo(serverName).Path
+}
+
+// ResolveCLIInfo locates the Ghost Protocol / ARMY OF ONE binary and reports server/existence metadata.
+func ResolveCLIInfo(serverName string) ResolvedCLI {
+	return resolveCLIInfoWith(runtime.GOOS, os.Getenv, func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && !st.IsDir()
+	}, exec.LookPath, serverName)
+}
+
+func resolveCLICandidatesWithServer(goos, home, winePrefix, serverName string) []cliCandidate {
+	serverName = strings.ToLower(strings.TrimSpace(serverName))
 	if serverName == "" {
 		serverName = "stillness"
 	}
 	otherServer := "stillness"
-	if strings.EqualFold(serverName, "stillness") {
+	if serverName == "stillness" {
 		otherServer = "liminality"
 	}
+	servers := []string{serverName}
+	if otherServer != serverName {
+		servers = append(servers, otherServer)
+	}
 
-	var candidates []string
+	var candidates []cliCandidate
 	switch goos {
 	case "windows":
-		for _, srv := range []string{serverName, otherServer} {
+		for _, srv := range servers {
 			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
-				candidates = append(candidates, filepath.Join(`C:\CCP\EVE Frontier`, srv, "bin64", bin))
+				candidates = append(candidates, cliCandidate{
+					path:   filepath.Join(`C:\CCP\EVE Frontier`, srv, "bin64", bin),
+					server: srv,
+				})
 			}
 		}
 	case "darwin":
-		for _, srv := range []string{serverName, otherServer} {
+		for _, srv := range servers {
 			for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
-				candidates = append(candidates, filepath.Join(home, "Library", "Application Support", "EVE Frontier", srv, "bin64", bin))
+				candidates = append(candidates, cliCandidate{
+					path:   filepath.Join(home, "Library", "Application Support", "EVE Frontier", srv, "bin64", bin),
+					server: srv,
+				})
 			}
 		}
 		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
-			candidates = append(candidates, "/Applications/EVE Frontier.app/Contents/Resources/bin64/"+bin)
+			candidates = append(candidates, cliCandidate{
+				path:   "/Applications/EVE Frontier.app/Contents/Resources/bin64/" + bin,
+				server: serverName,
+			})
 		}
 	default: // linux / WSL
-		for _, srv := range []string{serverName, otherServer} {
+		for _, srv := range servers {
 			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
 				candidates = append(candidates,
-					"/mnt/c/CCP/EVE Frontier/"+srv+"/bin64/"+bin,
-					"/c/CCP/EVE Frontier/"+srv+"/bin64/"+bin,
+					cliCandidate{path: "/mnt/c/CCP/EVE Frontier/" + srv + "/bin64/" + bin, server: srv},
+					cliCandidate{path: "/c/CCP/EVE Frontier/" + srv + "/bin64/" + bin, server: srv},
 				)
 			}
 		}
 		if wp := strings.TrimSpace(winePrefix); wp != "" {
-			for _, srv := range []string{serverName, otherServer} {
+			for _, srv := range servers {
 				for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
-					candidates = append(candidates, filepath.Join(wp, "drive_c", "CCP", "EVE Frontier", srv, "bin64", bin))
+					candidates = append(candidates, cliCandidate{
+						path:   filepath.Join(wp, "drive_c", "CCP", "EVE Frontier", srv, "bin64", bin),
+						server: srv,
+					})
 				}
 			}
 		}
@@ -114,28 +175,83 @@ func resolveCLICandidates(goos, home, winePrefix, serverName string) []string {
 	return candidates
 }
 
-func resolveCLIWith(goos string, getenv func(string) string, exists func(string) bool, serverName string) string {
+func resolveCLIInfoWith(
+	goos string,
+	getenv func(string) string,
+	exists func(string) bool,
+	lookPath func(string) (string, error),
+	serverName string,
+) ResolvedCLI {
+	requested := strings.ToLower(strings.TrimSpace(serverName))
+	if requested == "" {
+		requested = strings.ToLower(strings.TrimSpace(getenv("EVE_FRONTIER_SERVER")))
+	}
+	if requested == "" {
+		requested = "stillness"
+	}
+
 	for _, envKey := range []string{"GHOSTPROTOCOL_CLI", "ARMYOFONE_CLI"} {
 		if env := strings.TrimSpace(getenv(envKey)); env != "" {
-			return env
+			return ResolvedCLI{
+				Path:            env,
+				Server:          InferServerFromCLIPath(env, requested),
+				RequestedServer: requested,
+				Exists:          exists(env),
+				Explicit:        true,
+			}
 		}
 	}
+
 	home, _ := os.UserHomeDir()
-	candidates := resolveCLICandidates(goos, home, getenv("WINEPREFIX"), serverName)
+	candidates := resolveCLICandidatesWithServer(goos, home, getenv("WINEPREFIX"), requested)
 	for _, c := range candidates {
-		if exists(c) {
-			return c
+		if exists(c.path) {
+			return ResolvedCLI{
+				Path:            c.path,
+				Server:          c.server,
+				RequestedServer: requested,
+				Exists:          true,
+			}
 		}
 	}
-	if len(candidates) > 0 {
-		return candidates[0]
+
+	if lookPath != nil {
+		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
+			if p, err := lookPath(bin); err == nil && strings.TrimSpace(p) != "" {
+				return ResolvedCLI{
+					Path:            p,
+					Server:          InferServerFromCLIPath(p, requested),
+					RequestedServer: requested,
+					Exists:          true,
+				}
+			}
+		}
 	}
-	return "ghostprotocol"
+
+	if len(candidates) > 0 {
+		return ResolvedCLI{
+			Path:            candidates[0].path,
+			Server:          requested,
+			RequestedServer: requested,
+			Exists:          false,
+		}
+	}
+	return ResolvedCLI{
+		Path:            "ghostprotocol",
+		Server:          requested,
+		RequestedServer: requested,
+		Exists:          false,
+	}
+}
+
+func resolveCLIWith(goos string, getenv func(string) string, exists func(string) bool, serverName string) string {
+	return resolveCLIInfoWith(goos, getenv, exists, nil, serverName).Path
 }
 
 type Collector struct {
 	db           *db.MemoryDB
 	cliPath      string
+	server       string
 	program      string
 	pollInterval time.Duration
 	onUpdate     func(map[string]any)
@@ -185,6 +301,13 @@ func New(
 	}
 }
 
+// SetServer records the active EVE Frontier server name reported in Collector.Status().
+func (c *Collector) SetServer(server string) {
+	c.mu.Lock()
+	c.server = strings.ToLower(strings.TrimSpace(server))
+	c.mu.Unlock()
+}
+
 func (c *Collector) Status() map[string]any {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -195,13 +318,17 @@ func (c *Collector) Status() map[string]any {
 	if c.lastError != "" {
 		lastErr = c.lastError
 	}
-	return map[string]any{
+	out := map[string]any{
 		"running":         c.running,
 		"cli_path":        c.cliPath,
 		"poll_interval_s": c.pollInterval.Seconds(),
 		"last_poll_at":    lastPoll,
 		"last_error":      lastErr,
 	}
+	if c.server != "" {
+		out["server"] = c.server
+	}
+	return out
 }
 
 func (c *Collector) Start() {

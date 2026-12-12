@@ -1,0 +1,191 @@
+"""Unit tests for Ghost Protocol / ARMY OF ONE CLI resolution in aoo.py."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Iterable
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+AOO_SCRIPT = REPO_ROOT / ".agents" / "skills" / "pilot" / "scripts" / "aoo.py"
+sys.path.insert(0, str(AOO_SCRIPT.parent))
+
+import aoo  # noqa: E402
+
+
+def _make_candidates(base: Path, servers: Iterable[str], bins: Iterable[str]) -> tuple[Path, ...]:
+    out: list[Path] = []
+    for srv in servers:
+        for b in bins:
+            out.append(base / srv / "bin64" / b)
+    return tuple(out)
+
+
+def _clear_cli_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ("GHOSTPROTOCOL_CLI", "ARMYOFONE_CLI", "EVE_FRONTIER_SERVER"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_default_prefers_stillness_and_falls_back_to_liminality(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_cli_env(monkeypatch)
+    bins = ("ghostprotocol.exe", "armyofone.exe", "swarm.exe")
+    stillness_gp = tmp_path / "stillness" / "bin64" / "ghostprotocol.exe"
+    liminality_gp = tmp_path / "liminality" / "bin64" / "ghostprotocol.exe"
+    liminality_gp.parent.mkdir(parents=True)
+    liminality_gp.write_text("", encoding="utf-8")
+
+    def fake_candidates(server: str | None = None) -> tuple[Path, ...]:
+        srv = (server or os.environ.get("EVE_FRONTIER_SERVER") or "stillness").strip().lower() or "stillness"
+        other = "liminality" if srv == "stillness" else "stillness"
+        return _make_candidates(tmp_path, (srv, other), bins)
+
+    monkeypatch.setattr(aoo, "_cli_candidates", fake_candidates)
+    monkeypatch.setattr(aoo, "_which_cli", lambda: None)
+
+    # Only liminality exists -> falls back cleanly to liminality
+    assert aoo.resolve_cli() == liminality_gp
+
+    # Both exist -> default prefers stillness
+    stillness_gp.parent.mkdir(parents=True)
+    stillness_gp.write_text("", encoding="utf-8")
+    assert aoo.resolve_cli() == stillness_gp
+
+
+def test_env_server_and_explicit_server_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_cli_env(monkeypatch)
+    bins = ("ghostprotocol.exe", "armyofone.exe", "swarm.exe")
+    stillness_gp = tmp_path / "stillness" / "bin64" / "ghostprotocol.exe"
+    liminality_gp = tmp_path / "liminality" / "bin64" / "ghostprotocol.exe"
+    custom_cli = tmp_path / "custom" / "armyofone.exe"
+    for p in (stillness_gp, liminality_gp, custom_cli):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("", encoding="utf-8")
+
+    def fake_candidates(server: str | None = None) -> tuple[Path, ...]:
+        srv = (server or os.environ.get("EVE_FRONTIER_SERVER") or "stillness").strip().lower() or "stillness"
+        other = "liminality" if srv == "stillness" else "stillness"
+        return _make_candidates(tmp_path, (srv, other), bins)
+
+    monkeypatch.setattr(aoo, "_cli_candidates", fake_candidates)
+    monkeypatch.setattr(aoo, "_which_cli", lambda: None)
+
+    # EVE_FRONTIER_SERVER=liminality prefers liminality even when stillness exists
+    monkeypatch.setenv("EVE_FRONTIER_SERVER", "liminality")
+    assert aoo.resolve_cli() == liminality_gp
+
+    # Explicit server="liminality" overrides both GHOSTPROTOCOL_CLI and EVE_FRONTIER_SERVER
+    monkeypatch.setenv("EVE_FRONTIER_SERVER", "stillness")
+    monkeypatch.setenv("GHOSTPROTOCOL_CLI", str(custom_cli))
+    assert aoo.resolve_cli(server="liminality") == liminality_gp
+
+    # Explicit cli overrides everything
+    assert aoo.resolve_cli(server="liminality", cli=str(custom_cli)) == custom_cli
+
+
+def test_cli_env_override_and_binary_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_cli_env(monkeypatch)
+    gp_custom = tmp_path / "gp.exe"
+    aoo_custom = tmp_path / "aoo.exe"
+    gp_custom.write_text("", encoding="utf-8")
+    aoo_custom.write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("ARMYOFONE_CLI", str(aoo_custom))
+    assert aoo.resolve_cli() == aoo_custom
+
+    monkeypatch.setenv("GHOSTPROTOCOL_CLI", str(gp_custom))
+    assert aoo.resolve_cli() == gp_custom
+
+    # Binary precedence: ghostprotocol.exe > armyofone.exe > swarm.exe
+    _clear_cli_env(monkeypatch)
+    bins = ("ghostprotocol.exe", "armyofone.exe", "swarm.exe")
+    bin_dir = tmp_path / "liminality" / "bin64"
+    bin_dir.mkdir(parents=True)
+    swarm_bin = bin_dir / "swarm.exe"
+    aoo_bin = bin_dir / "armyofone.exe"
+    gp_bin = bin_dir / "ghostprotocol.exe"
+
+    monkeypatch.setattr(
+        aoo,
+        "_cli_candidates",
+        lambda server=None: _make_candidates(tmp_path, ("stillness", "liminality"), bins),
+    )
+    monkeypatch.setattr(aoo, "_which_cli", lambda: None)
+
+    swarm_bin.write_text("", encoding="utf-8")
+    assert aoo.resolve_cli() == swarm_bin
+
+    aoo_bin.write_text("", encoding="utf-8")
+    assert aoo.resolve_cli() == aoo_bin
+
+    gp_bin.write_text("", encoding="utf-8")
+    assert aoo.resolve_cli() == gp_bin
+
+
+def test_dashboard_cli_path_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_cli_env(monkeypatch)
+    bins = ("ghostprotocol.exe", "armyofone.exe", "swarm.exe")
+    stillness_gp = tmp_path / "stillness" / "bin64" / "ghostprotocol.exe"
+    liminality_gp = tmp_path / "liminality" / "bin64" / "ghostprotocol.exe"
+    dash_cli = tmp_path / "dashboard" / "ghostprotocol.exe"
+    for p in (stillness_gp, liminality_gp, dash_cli):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("", encoding="utf-8")
+
+    def fake_candidates(server: str | None = None) -> tuple[Path, ...]:
+        srv = (server or os.environ.get("EVE_FRONTIER_SERVER") or "stillness").strip().lower() or "stillness"
+        other = "liminality" if srv == "stillness" else "stillness"
+        return _make_candidates(tmp_path, (srv, other), bins)
+
+    monkeypatch.setattr(aoo, "_cli_candidates", fake_candidates)
+    monkeypatch.setattr(aoo, "_which_cli", lambda: None)
+    monkeypatch.setattr(aoo, "_dashboard_cli_path", lambda timeout=0.5: dash_cli)
+
+    # With no env/explicit override, check_dashboard=True uses dashboard cli_path
+    assert aoo.resolve_cli(check_dashboard=True) == dash_cli
+
+    # Explicit server or EVE_FRONTIER_SERVER is NOT overridden by dashboard
+    assert aoo.resolve_cli(server="liminality", check_dashboard=True) == liminality_gp
+    monkeypatch.setenv("EVE_FRONTIER_SERVER", "liminality")
+    assert aoo.resolve_cli(check_dashboard=True) == liminality_gp
+
+
+def test_resolve_cli_subprocess_exit_codes(tmp_path: Path) -> None:
+    found_bin = tmp_path / "ghostprotocol.exe"
+    found_bin.write_text("", encoding="utf-8")
+    missing_bin = tmp_path / "does-not-exist.exe"
+
+    env = os.environ.copy()
+    for key in ("GHOSTPROTOCOL_CLI", "ARMYOFONE_CLI", "EVE_FRONTIER_SERVER"):
+        env.pop(key, None)
+
+    ok_proc = subprocess.run(
+        [sys.executable, str(AOO_SCRIPT), "--cli", str(found_bin), "--resolve-cli", "--no-dashboard"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10.0,
+    )
+    assert ok_proc.returncode == 0
+    assert ok_proc.stdout.strip() == str(found_bin)
+
+    miss_proc = subprocess.run(
+        [sys.executable, str(AOO_SCRIPT), "--cli", str(missing_bin), "--resolve-cli", "--no-dashboard"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10.0,
+    )
+    assert miss_proc.returncode == 1
+    assert "not found" in miss_proc.stderr.lower()

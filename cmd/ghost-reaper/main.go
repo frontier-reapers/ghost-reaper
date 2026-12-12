@@ -77,12 +77,34 @@ func validateLoopbackHost(host string) error {
 	return nil
 }
 
+func defaultEVEServer() string {
+	if srv := strings.ToLower(strings.TrimSpace(os.Getenv("EVE_FRONTIER_SERVER"))); srv != "" {
+		return srv
+	}
+	return "stillness"
+}
+
+func buildRunnerEVEEnv(effectiveServer, cliPath, effectiveProgram string, exportCLI bool) []string {
+	var env []string
+	if srv := strings.ToLower(strings.TrimSpace(effectiveServer)); srv != "" {
+		env = append(env, "EVE_FRONTIER_SERVER="+srv)
+	}
+	if exportCLI && strings.TrimSpace(cliPath) != "" {
+		cleaned := strings.TrimSpace(cliPath)
+		env = append(env, "GHOSTPROTOCOL_CLI="+cleaned, "ARMYOFONE_CLI="+cleaned)
+	}
+	if prog := strings.TrimSpace(effectiveProgram); prog != "" {
+		env = append(env, "GHOSTPROTOCOL_PROGRAM="+prog, "ARMYOFONE_PROGRAM="+prog)
+	}
+	return env
+}
+
 func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	host := fs.String("host", "127.0.0.1", "Bind host (loopback only: 127.0.0.1, ::1, or localhost)")
 	port := fs.Int("port", 8787, "Bind port")
 	dbPath := fs.String("db", defaultDBPath(), "Path to shared SQLite memory database")
-	eveServer := fs.String("server", "stillness", "EVE Frontier server (stillness|liminality)")
+	eveServer := fs.String("server", defaultEVEServer(), "EVE Frontier server (stillness|liminality)")
 	cliPath := fs.String("cli", "", "Optional explicit path to ghostprotocol/armyofone/swarm binary")
 	program := fs.String("program", "", "Optional Ghost Protocol / ARMY OF ONE paired program name")
 	pollInterval := fs.Float64("poll-interval", 3.0, "Seconds between live telemetry polls")
@@ -103,9 +125,33 @@ func runServe(args []string) int {
 	defer store.Close()
 
 	broker := server.NewBroker()
-	resolvedCLI := *cliPath
+	resolvedCLI := strings.TrimSpace(*cliPath)
+	var cliInfo collector.ResolvedCLI
 	if resolvedCLI == "" {
-		resolvedCLI = collector.ResolveCLI(*eveServer)
+		cliInfo = collector.ResolveCLIInfo(*eveServer)
+		resolvedCLI = cliInfo.Path
+	} else {
+		cliInfo = collector.ResolvedCLI{
+			Path:            resolvedCLI,
+			Server:          collector.InferServerFromCLIPath(resolvedCLI, *eveServer),
+			RequestedServer: strings.ToLower(strings.TrimSpace(*eveServer)),
+			Explicit:        true,
+		}
+		if st, statErr := os.Stat(resolvedCLI); statErr == nil && !st.IsDir() {
+			cliInfo.Exists = true
+		}
+	}
+	effectiveServer := cliInfo.Server
+	if effectiveServer == "" {
+		effectiveServer = defaultEVEServer()
+	}
+	exportCLI := *cliPath != "" || cliInfo.Exists || cliInfo.Explicit
+	effectiveProgram := strings.TrimSpace(*program)
+	if effectiveProgram == "" {
+		effectiveProgram = strings.TrimSpace(os.Getenv("GHOSTPROTOCOL_PROGRAM"))
+	}
+	if effectiveProgram == "" {
+		effectiveProgram = strings.TrimSpace(os.Getenv("ARMYOFONE_PROGRAM"))
 	}
 
 	var col *collector.Collector
@@ -117,6 +163,7 @@ func runServe(args []string) int {
 			time.Duration(*pollInterval*float64(time.Second)),
 			broker.Publish,
 		)
+		col.SetServer(effectiveServer)
 		col.Start()
 		defer col.Stop()
 	}
@@ -124,6 +171,7 @@ func runServe(args []string) int {
 	defaultCwd, _ := os.Getwd()
 	logDir := filepath.Join(filepath.Dir(store.Path), "run-logs")
 	runnerMgr := runner.NewManager(defaultCwd, logDir, broker.Publish)
+	runnerMgr.SetExtraEnv(buildRunnerEVEEnv(effectiveServer, resolvedCLI, effectiveProgram, exportCLI))
 	runnerMgr.SetTokenUsageCallback(func(rec runner.TokenUsageRecord) {
 		if _, err := store.RecordTokenUsage(db.TokenUsageInput{
 			RunID:          rec.RunID,
@@ -182,6 +230,7 @@ func runServe(args []string) int {
 	srv := server.New(store, col, broker, runnerMgr)
 	srv.SetVersion(version)
 	srv.SetUpdater(upd)
+	srv.SetEVEConfig(effectiveServer, resolvedCLI)
 	cleanHost := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(*host), "["), "]")
 	addr := net.JoinHostPort(cleanHost, strconv.Itoa(*port))
 	ln, err := net.Listen("tcp", addr)
@@ -200,7 +249,13 @@ func runServe(args []string) int {
 	log.Printf("Ghost Reaper Dashboard running at %s", url)
 	log.Printf("Shared SQLite memory: %s", store.Path)
 	if !*noCollector {
-		log.Printf("Ghost Protocol CLI: %s", resolvedCLI)
+		if cliInfo.RequestedServer != "" && effectiveServer != cliInfo.RequestedServer {
+			log.Printf("Ghost Protocol CLI: %s (server=%s, fallback from requested %s)", resolvedCLI, effectiveServer, cliInfo.RequestedServer)
+		} else {
+			log.Printf("Ghost Protocol CLI: %s (server=%s)", resolvedCLI, effectiveServer)
+		}
+	} else {
+		log.Printf("EVE Frontier server: %s (CLI: %s)", effectiveServer, resolvedCLI)
 	}
 
 	go func() {

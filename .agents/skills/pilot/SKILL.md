@@ -19,7 +19,7 @@ Execute open database objectives first (updating `status`/`notes` as you progres
 
 ## Scripts
 
-- `scripts/aoo.py`: Thin Python client for Ghost Protocol / ARMY OF ONE (`call()`, `stream_events()`, and `iter_core_modules()`). Respects `GHOSTPROTOCOL_CLI`/`ARMYOFONE_CLI`, `GHOSTPROTOCOL_PROGRAM`/`ARMYOFONE_PROGRAM` (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted), and `EVE_FRONTIER_SERVER` (default `stillness`, falling back to `liminality`); auto-resolves native Windows (`C:\CCP\EVE Frontier\<server>\bin64\ghostprotocol.exe` / `armyofone.exe` / `swarm.exe`) and WSL paths.
+- `scripts/aoo.py`: Thin Python client for Ghost Protocol / ARMY OF ONE (`call()`, `stream_events()`, `resolve_cli()`, and `iter_core_modules()`). Respects `--cli`/`--server`/`--resolve-cli`, `GHOSTPROTOCOL_CLI`/`ARMYOFONE_CLI`, `GHOSTPROTOCOL_PROGRAM`/`ARMYOFONE_PROGRAM` (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted), `EVE_FRONTIER_SERVER` (default `stillness`, falling back to `liminality`), running dashboard `/api/overview` (with `--resolve-cli`), and `PATH`; auto-resolves native Windows (`C:\CCP\EVE Frontier\<server>\bin64\ghostprotocol.exe` / `armyofone.exe` / `swarm.exe`), macOS, WSL, and Wine paths.
 - `scripts/power_up.py`: Powers on the ship (retrying through post-spawn network sync), brings the generator and core modules online in dependency order, loads any lens in cargo into the `Cutting Laser`, and prints ship readiness.
 - `scripts/scout_system.py`: Runs a fast tactical recon snapshot of the current solar system, ship vitals/cargo, nearby objects, structures, gates, and sites.
 - `scripts/leap_to.py`: Loop 1 multi-hop `Leap` transit controller with `inflight` view setup, alignment, `look_around` obstacle avoidance, capacitor reserve floor (`--cap-floor-gj` / `--cap-resume-gj`), hostile abort guard, and `--allow-overheated` thermal evacuation override.
@@ -31,6 +31,9 @@ Execute open database objectives first (updating `status`/`notes` as you progres
 ## Usage
 
 ```bash
+# Resolve the active Ghost Protocol / ARMY OF ONE executable path (pass --server liminality to force test server)
+python .agents/skills/pilot/scripts/aoo.py --resolve-cli
+
 # Direct command call (pass --program or set ARMYOFONE_PROGRAM when multiple programs are paired)
 python .agents/skills/pilot/scripts/aoo.py --character "<CHARACTER>" --program ghost-reaper get_ship_state
 

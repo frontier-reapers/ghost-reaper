@@ -91,3 +91,97 @@ func TestIsClientHung(t *testing.T) {
 		t.Fatal("missing or zero timestamps should not flag hung")
 	}
 }
+
+func TestResolveCLIInfoAndServerInference(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	wantStillnessGP := filepath.Join(`C:\CCP\EVE Frontier`, "stillness", "bin64", "ghostprotocol.exe")
+	wantLiminalityGP := filepath.Join(`C:\CCP\EVE Frontier`, "liminality", "bin64", "ghostprotocol.exe")
+	wantLiminalityAOO := filepath.Join(`C:\CCP\EVE Frontier`, "liminality", "bin64", "armyofone.exe")
+
+	// Empty serverName honors EVE_FRONTIER_SERVER=liminality even when stillness exists.
+	gotEnvSrv := resolveCLIInfoWith(
+		"windows",
+		func(k string) string {
+			if k == "EVE_FRONTIER_SERVER" {
+				return "liminality"
+			}
+			return ""
+		},
+		func(p string) bool { return p == wantStillnessGP || p == wantLiminalityGP },
+		nil,
+		"",
+	)
+	if gotEnvSrv.Path != wantLiminalityGP || gotEnvSrv.Server != "liminality" || gotEnvSrv.RequestedServer != "liminality" || !gotEnvSrv.Exists {
+		t.Fatalf("expected liminality via EVE_FRONTIER_SERVER, got %+v", gotEnvSrv)
+	}
+
+	// Explicit serverName overrides EVE_FRONTIER_SERVER.
+	gotExplicitSrv := resolveCLIInfoWith(
+		"windows",
+		func(k string) string {
+			if k == "EVE_FRONTIER_SERVER" {
+				return "stillness"
+			}
+			return ""
+		},
+		func(p string) bool { return p == wantStillnessGP || p == wantLiminalityGP },
+		nil,
+		"liminality",
+	)
+	if gotExplicitSrv.Path != wantLiminalityGP || gotExplicitSrv.Server != "liminality" || gotExplicitSrv.RequestedServer != "liminality" {
+		t.Fatalf("expected explicit serverName to override EVE_FRONTIER_SERVER, got %+v", gotExplicitSrv)
+	}
+
+	// Fallback from stillness to liminality reports Server="liminality", RequestedServer="stillness".
+	gotFallback := resolveCLIInfoWith(
+		"windows",
+		noEnv,
+		func(p string) bool { return p == wantLiminalityAOO },
+		nil,
+		"stillness",
+	)
+	if gotFallback.Path != wantLiminalityAOO || gotFallback.Server != "liminality" || gotFallback.RequestedServer != "stillness" || !gotFallback.Exists {
+		t.Fatalf("expected fallback to liminality armyofone.exe, got %+v", gotFallback)
+	}
+
+	// Both servers present: empty serverName selects stillness; "liminality" selects liminality.
+	bothExist := func(p string) bool { return p == wantStillnessGP || p == wantLiminalityGP }
+	if got := resolveCLIInfoWith("windows", noEnv, bothExist, nil, ""); got.Path != wantStillnessGP || got.Server != "stillness" {
+		t.Fatalf("expected empty serverName to choose stillness when both exist, got %+v", got)
+	}
+	if got := resolveCLIInfoWith("windows", noEnv, bothExist, nil, "liminality"); got.Path != wantLiminalityGP || got.Server != "liminality" {
+		t.Fatalf("expected liminality when requested and both exist, got %+v", got)
+	}
+
+	// lookPath fallback when standard install dirs are absent.
+	gotLookPath := resolveCLIInfoWith(
+		"windows",
+		noEnv,
+		func(string) bool { return false },
+		func(bin string) (string, error) {
+			if bin == "armyofone" {
+				return `D:\tools\liminality\bin64\armyofone.exe`, nil
+			}
+			return "", osErrNotExist()
+		},
+		"stillness",
+	)
+	if gotLookPath.Path != `D:\tools\liminality\bin64\armyofone.exe` || gotLookPath.Server != "liminality" || !gotLookPath.Exists {
+		t.Fatalf("expected lookPath fallback, got %+v", gotLookPath)
+	}
+
+	// InferServerFromCLIPath handles mixed separators and non-standard roots.
+	if got := InferServerFromCLIPath(`C:\CCP\EVE Frontier\liminality\bin64\swarm.exe`, "stillness"); got != "liminality" {
+		t.Fatalf("expected liminality inferred, got %q", got)
+	}
+	if got := InferServerFromCLIPath(`/mnt/c/CCP/EVE Frontier/nova/bin64/ghostprotocol.exe`, "stillness"); got != "nova" {
+		t.Fatalf("expected nova inferred after EVE Frontier segment, got %q", got)
+	}
+	if got := InferServerFromCLIPath(`D:\custom\ghostprotocol.exe`, "liminality"); got != "liminality" {
+		t.Fatalf("expected fallback liminality, got %q", got)
+	}
+}
+
+func osErrNotExist() error {
+	return filepath.ErrBadPattern
+}
