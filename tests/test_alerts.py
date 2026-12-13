@@ -59,6 +59,71 @@ class DefendUnitTests(unittest.TestCase):
         )
         self.assertEqual(mode_pack, "evade")
 
+    def test_has_online_leap_boosters_and_evade_alignment(self):
+        no_boost = {
+            "ship_powered": True,
+            "modules": [{"module_id": 1, "type_name": "Leap", "online": True}],
+        }
+        self.assertFalse(defend.has_online_leap_boosters(no_boost))
+
+        with_boost = {
+            "ship_powered": True,
+            "modules": [
+                {"module_id": 1, "type_name": "Leap", "online": True},
+                {"module_id": 2, "type_name": "Leap Booster", "online": True},
+            ],
+        }
+        self.assertTrue(defend.has_online_leap_boosters(with_boost))
+
+        # _run_evade skips Leap when mods has 0 online Leap Boosters
+        orig_c = defend._c
+        orig_sleep = defend.time.sleep
+        calls = []
+
+        def fake_c(cmd, args=None, **kw):
+            calls.append((cmd, args or {}))
+            if cmd == "get_ship_state":
+                return {"position": [0.0, 0.0, 0.0]}
+            if cmd == "get_direction":
+                return {"direction": [1.0, 0.0, 0.0], "ahead": -0.95, "angle_off_nose": 165.0}
+            if cmd == "get_vitals":
+                return {"capacitor": 200.0}
+            if cmd == "list_ships":
+                return {"ships": []}
+            return {}
+
+        defend._c = fake_c
+        defend.time.sleep = lambda s: None
+        try:
+            res_noboost = defend._run_evade(
+                character="Tester",
+                program="ghost-reaper",
+                cli=None,
+                leap_id=1,
+                ships=[{"ball_id": "99", "attacking_me": True}],
+                max_seconds=2.0,
+                mods=no_boost,
+            )
+            self.assertIn("skipped Leap: no online Leap Boosters", res_noboost["notes"])
+            self.assertFalse(any(c == "activate_module" for c, _ in calls))
+
+            # With online booster and aligned away (ahead <= -0.82), Leap activates after checking alignment
+            calls.clear()
+            res_boost = defend._run_evade(
+                character="Tester",
+                program="ghost-reaper",
+                cli=None,
+                leap_id=1,
+                ships=[{"ball_id": "99", "attacking_me": True}],
+                max_seconds=2.0,
+                mods=with_boost,
+            )
+            self.assertIn("engaged emergency Leap burst", res_boost["notes"])
+            self.assertTrue(any(c == "activate_module" for c, _ in calls))
+        finally:
+            defend._c = orig_c
+            defend.time.sleep = orig_sleep
+
 
 class AlertsCLITests(unittest.TestCase):
     def test_alerts_cli_roundtrip(self):

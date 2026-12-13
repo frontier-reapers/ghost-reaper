@@ -5,12 +5,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Iterator
+
+_RESOLVED_PROGRAM_CACHE: dict[tuple[str, str], str] = {}
 
 
 def _cli_candidates(server: str | None = None) -> tuple[Path, ...]:
@@ -248,7 +253,13 @@ def call(
 ) -> dict[str, Any]:
     """Execute a catalog command via `armyofone call-json` and return parsed JSON."""
     cli_path = resolve_cli(server=server, cli=cli)
-    resolved_program = program or os.environ.get("GHOSTPROTOCOL_PROGRAM") or os.environ.get("ARMYOFONE_PROGRAM")
+    cache_key = (str(cli_path), (character or "").strip().lower())
+    resolved_program = (
+        program
+        or os.environ.get("GHOSTPROTOCOL_PROGRAM")
+        or os.environ.get("ARMYOFONE_PROGRAM")
+        or _RESOLVED_PROGRAM_CACHE.get(cache_key)
+    )
     cmd = [str(cli_path)]
     if character:
         cmd.extend(["--character", character])
@@ -278,11 +289,14 @@ def call(
         if resolved_program is None:
             progs = _extract_several_programs(parsed, stderr, stdout)
             if "ghost-reaper" in progs:
+                _RESOLVED_PROGRAM_CACHE[cache_key] = "ghost-reaper"
                 return call(
                     command,
                     arguments,
                     character=character,
                     program="ghost-reaper",
+                    server=server,
+                    cli=cli,
                     timeout=timeout,
                 )
         msg = stderr or stdout or f"armyofone exited with code {proc.returncode}"
@@ -298,6 +312,300 @@ def call(
         msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
         raise GameError(msg, data=parsed)
     return parsed
+
+
+def _parse_mcp_tool_response(resp: dict[str, Any]) -> dict[str, Any]:
+    """Decode an MCP tools/call JSON-RPC response, raising GameError on errors."""
+    if not isinstance(resp, dict):
+        raise GameError(f"Malformed MCP response: {resp!r}")
+    if "error" in resp:
+        err = resp["error"]
+        msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+        raise GameError(msg, data=resp)
+
+    result = resp.get("result")
+    if not isinstance(result, dict):
+        return {"raw": resp}
+
+    is_error = bool(result.get("isError"))
+    text_parts: list[str] = []
+    for item in result.get("content") or []:
+        if isinstance(item, dict) and isinstance(item.get("text"), str):
+            text_parts.append(item["text"])
+    raw_text = "\n".join(text_parts).lstrip("\ufeff").strip()
+
+    parsed: Any = None
+    if raw_text:
+        try:
+            parsed = json.loads(raw_text)
+        except json.JSONDecodeError:
+            parsed = None
+
+    if is_error:
+        msg = raw_text or "MCP tool returned isError=true"
+        data: dict[str, Any] = parsed if isinstance(parsed, dict) else {"raw": raw_text}
+        if isinstance(parsed, dict) and isinstance(parsed.get("message"), str) and parsed["message"]:
+            msg = parsed["message"]
+        raise GameError(msg, data=data)
+
+    if isinstance(parsed, dict):
+        if "error" in parsed:
+            err = parsed["error"]
+            msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+            raise GameError(msg, data=parsed)
+        return parsed
+    if raw_text:
+        return {"raw": raw_text}
+    return result
+
+
+class GhostSession:
+    """Persistent MCP stdio session (`mcp --reuse-connections`) for low-latency Loop 1 calls."""
+
+    def __init__(
+        self,
+        *,
+        character: str | None = None,
+        program: str | None = None,
+        server: str | None = None,
+        cli: str | None = None,
+        init_timeout: float = 10.0,
+    ) -> None:
+        self._character = character
+        self._server = server
+        self._cli = cli
+        self._init_timeout = init_timeout
+        cli_path = resolve_cli(server=server, cli=cli)
+        self._cli_path = cli_path
+        cache_key = (str(cli_path), (character or "").strip().lower())
+        self._program = (
+            program
+            or os.environ.get("GHOSTPROTOCOL_PROGRAM")
+            or os.environ.get("ARMYOFONE_PROGRAM")
+            or _RESOLVED_PROGRAM_CACHE.get(cache_key)
+            or "ghost-reaper"
+        )
+        self._proc: subprocess.Popen[str] | None = None
+        self._queue: queue.Queue[str | None] = queue.Queue()
+        self._reader: threading.Thread | None = None
+        self._next_id = 1
+        self._lock = threading.Lock()
+        self.transport = "cli"
+
+    def start(self) -> GhostSession:
+        cmd = [str(self._cli_path), "--program", self._program, "mcp", "--reuse-connections"]
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+            self._queue = queue.Queue()
+            self._reader = threading.Thread(target=self._reader_loop, daemon=True)
+            self._reader.start()
+            self._rpc(
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "ghost-reaper-loop1", "version": "1.0"},
+                },
+                timeout=self._init_timeout,
+            )
+            self._notify("notifications/initialized", {})
+            self.transport = "mcp_reuse"
+        except Exception:
+            self.close()
+            self.transport = "cli"
+        return self
+
+    def __enter__(self) -> GhostSession:
+        return self.start()
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def __exit__(self, *exc_info: Any) -> None:
+        self.close()
+
+    def _reader_loop(self) -> None:
+        proc = self._proc
+        if proc is None or proc.stdout is None:
+            self._queue.put(None)
+            return
+        try:
+            for line in proc.stdout:
+                self._queue.put(line)
+        except Exception:
+            pass
+        finally:
+            self._queue.put(None)
+
+    def _notify(self, method: str, params: dict[str, Any]) -> None:
+        proc = self._proc
+        if proc is None or proc.stdin is None or proc.poll() is not None:
+            raise RuntimeError("MCP process is not running")
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method, "params": params}) + "\n")
+        proc.stdin.flush()
+
+    def _rpc(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        with self._lock:
+            proc = self._proc
+            if proc is None or proc.stdin is None or proc.poll() is not None:
+                raise RuntimeError("MCP process is not running")
+            req_id = self._next_id
+            self._next_id += 1
+            proc.stdin.write(
+                json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}) + "\n"
+            )
+            proc.stdin.flush()
+
+            end_t = time.monotonic() + timeout
+            while True:
+                rem = end_t - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError(f"Timed out waiting for MCP response to {method}")
+                try:
+                    line = self._queue.get(timeout=rem)
+                except queue.Empty as exc:
+                    raise TimeoutError(f"Timed out waiting for MCP response to {method}") from exc
+                if line is None:
+                    raise RuntimeError("MCP process closed stdout unexpectedly")
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(msg, dict) and msg.get("id") == req_id:
+                    return msg
+
+    def call(
+        self,
+        command: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        character: str | None = None,
+        timeout: float = 20.0,
+    ) -> dict[str, Any]:
+        eff_char = character or self._character
+        if self._proc is None or self._proc.poll() is not None:
+            self.transport = "cli"
+            return call(
+                command,
+                arguments,
+                character=eff_char,
+                program=self._program,
+                server=self._server,
+                cli=self._cli,
+                timeout=timeout,
+            )
+
+        args = dict(arguments or {})
+        if eff_char and "character" not in args:
+            args["character"] = eff_char
+        try:
+            resp = self._rpc("tools/call", {"name": command, "arguments": args}, timeout=timeout)
+        except GameError:
+            raise
+        except Exception:
+            self.close()
+            self.transport = "cli"
+            return call(
+                command,
+                arguments,
+                character=eff_char,
+                program=self._program,
+                server=self._server,
+                cli=self._cli,
+                timeout=timeout,
+            )
+        return _parse_mcp_tool_response(resp)
+
+
+ZERO_FLIGHT_INPUT: dict[str, float] = {
+    "pitch": 0.0,
+    "yaw": 0.0,
+    "roll": 0.0,
+    "horizontal_strafe": 0.0,
+    "vertical_strafe": 0.0,
+    "brake": 0.0,
+}
+
+
+def _clamp(val: float, lo: float = -1.0, hi: float = 1.0) -> float:
+    return max(lo, min(hi, float(val)))
+
+
+def turret_alignment_dot(facing: str | None, dir_res: dict[str, Any]) -> float:
+    """Return cosine similarity between a turret's hull facing normal and target direction."""
+    ahead = float(dir_res.get("ahead") or 0.0)
+    right = float(dir_res.get("right") or 0.0)
+    up = float(dir_res.get("up") or 0.0)
+    f = (facing or "y+").strip().lower()
+    if f == "y-":
+        return -ahead
+    if f == "x+":
+        return right
+    if f == "x-":
+        return -right
+    if f == "up":
+        return up
+    if f == "down":
+        return -up
+    return ahead
+
+
+def turret_alignment_input(facing: str | None, dir_res: dict[str, Any]) -> dict[str, float]:
+    """Compute manual `set_flight_input` axes to rotate `facing` normal onto the target."""
+    ahead = float(dir_res.get("ahead") or 0.0)
+    right = float(dir_res.get("right") or 0.0)
+    up = float(dir_res.get("up") or 0.0)
+    out = dict(ZERO_FLIGHT_INPUT)
+    f = (facing or "y+").strip().lower()
+
+    if f == "y-":
+        out["yaw"] = 1.0 if (ahead > 0.85 and abs(right) < 0.25) else _clamp(right * 2.0)
+        out["pitch"] = _clamp(up * 2.0)
+    elif f == "x+":
+        out["yaw"] = 1.0 if (right < -0.5 and abs(ahead) < 0.25) else _clamp(ahead * 2.0)
+        out["pitch"] = 0.0
+        if abs(up) > 0.20:
+            out["roll"] = _clamp(-up * 2.0)
+    elif f == "x-":
+        out["yaw"] = -1.0 if (right > 0.5 and abs(ahead) < 0.25) else _clamp(-ahead * 2.0)
+        out["pitch"] = 0.0
+        if abs(up) > 0.20:
+            out["roll"] = _clamp(up * 2.0)
+    elif f == "up":
+        out["pitch"] = 1.0 if (up < -0.5 and abs(ahead) < 0.25) else _clamp(ahead * 2.0)
+        out["yaw"] = _clamp(-right * 1.5)
+    elif f == "down":
+        out["pitch"] = -1.0 if (up > 0.5 and abs(ahead) < 0.25) else _clamp(-ahead * 2.0)
+        out["yaw"] = _clamp(-right * 1.5)
+    else:
+        out["yaw"] = -1.0 if (ahead < -0.85 and abs(right) < 0.25) else _clamp(-right * 2.0)
+        out["pitch"] = _clamp(-up * 2.0)
+    return out
 
 
 def stream_events(

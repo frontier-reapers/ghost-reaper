@@ -189,3 +189,73 @@ def test_resolve_cli_subprocess_exit_codes(tmp_path: Path) -> None:
     )
     assert miss_proc.returncode == 1
     assert "not found" in miss_proc.stderr.lower()
+
+
+def test_call_caches_resolved_program_after_several_programs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_cli = tmp_path / "ghostprotocol.exe"
+    fake_cli.write_text("", encoding="utf-8")
+    monkeypatch.setattr(aoo, "resolve_cli", lambda **kw: fake_cli)
+    monkeypatch.delenv("GHOSTPROTOCOL_PROGRAM", raising=False)
+    monkeypatch.delenv("ARMYOFONE_PROGRAM", raising=False)
+    aoo._RESOLVED_PROGRAM_CACHE.clear()
+
+    invocations: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        invocations.append(list(cmd))
+        if "--program" not in cmd:
+            err_payload = {
+                "data": {
+                    "code": "usage",
+                    "detail": {"kind": "SeveralPrograms", "programs": ["other", "ghost-reaper"]},
+                }
+            }
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr='{"error": ' + repr(err_payload).replace("'", '"') + "}")
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}', stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    res1 = aoo.call("get_ship_state", character="Tester")
+    assert res1 == {"ok": True}
+    assert len(invocations) == 2
+
+    res2 = aoo.call("get_vitals", character="Tester")
+    assert res2 == {"ok": True}
+    # Second call uses cached "ghost-reaper" without double-spawning.
+    assert len(invocations) == 3
+    assert "--program" in invocations[2]
+
+
+def test_parse_mcp_tool_response_handles_ok_and_error() -> None:
+    ok = aoo._parse_mcp_tool_response(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "content": [{"type": "text", "text": '{"external": 177.9, "state": "nominal"}'}],
+                "isError": False,
+            },
+        }
+    )
+    assert ok == {"external": 177.9, "state": "nominal"}
+
+    with pytest.raises(aoo.GameError) as exc_info:
+        aoo._parse_mcp_tool_response(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": '{"code": -32000, "data": {"code": "game_error", "detail": {"reason": "unknown_object"}}, "message": "No object 1 near your ship"}',
+                        }
+                    ],
+                    "isError": True,
+                },
+            }
+        )
+    assert "No object 1 near your ship" in str(exc_info.value)
+    assert exc_info.value.data["data"]["detail"]["reason"] == "unknown_object"
