@@ -138,8 +138,12 @@ Once the Solo Spawn area is cleared and cataloged (deep asteroid ores, NPCs, sal
   - `Cutting Laser` (`range: 11,708 m`, `Beam Ramp Peak: ×2.3` over `16 s`) is a **hitscan beam** — applying angular velocity lead (`lead_seconds = 0.25`) while flying at `77 m/s` caused `aim_weapon` to miss; zeroing lead (`lead_seconds = 0.0`) and stopping steady at `~2.5 km` fixes tracking and lets the beam ramp.
 
 ### Run #1 Summary (`J51|221`, `30019794`, `Crèche III` Solo Spawn)
-- Spawned into `470.4 K` external sunlight (`overheat_at: 500.0 K`, `state: nominal`) with `Shocked Ingot` at `2.56 km` (`2.7 K` umbra), `252LV` salvage/NPC signature at `49.0 km`, `Supply Station` at `75.4 km`, `Slingshot` at `98.8 km`, and starter kit cargo (`592.0 kg Silicon carbide`, `80 × Structural Plate`, `2 × Thermal Salve`).
-- *Full end-to-end Run #1 (`bore_mine.py`, `solo_combat.py`, assembly merge, dock loot) pending continuation.*
+- **Thermal profile & grid layout:** Spawned in `470.4 K` sunlight (`overheat_at: 500.0 K`), with `Shocked Ingot` at `2.56 km` (`2.7–177.9 K` umbra), `252LV` (`3 × Quarrier` + `Assembly #WN-2QEF` + salvage) at `49.0 km`, `Supply Station` at `75.4 km`, and `Slingshot` at `98.8 km`.
+- **Deep single-spot borehole (`Shocked Ingot` `9223372036840482594`):** `90 s` bore at `(0, 0, 0)` revealed a second crust variant: `t=9.9 s` yielded **`7 × Clinker`**, then `t=16.4–76.7 s` (9 drops) yielded **`54 × Bloom`**.
+- **Boosters & Leap (`bootstrap_boosters.py` + `leap_to.py`):** Offlined `Headlight`s/`Headlight Controller` (`0.01 MW` each), crafted and fitted `2 × Leap Booster` on propulsion section `facing: "y-"`, and completed a single-hop `46.9 km` Leap to `252LV` (`2,521 m/s`, `365.8 m` arrival).
+- **10 Hz Combat validation (`solo_combat.py` + `GhostSession` `mcp_reuse`):**
+  - Starter `Cutting Laser` is mounted **`facing: "x+"`** (starboard broadside). Aligning the `x+` hemisphere via `turret_alignment_input` + `stop()` + zero-lead hitscan `aim_weapon` (`3.9 Hz` steady loop via persistent `mcp --reuse-connections` pipe) held continuous lock and ramped damage **`15 → 20 → 24 → 28 → 31 → 39` dmg/hit** (`~0.4 s`/tick), destroying `Quarrier` `9223372036845204943`.
+  - **Operational limit observed:** Firing `Cutting Laser` continuously in `470.4 K` sunlight drove ship `internal` heat to `950.3 K` after `Thermal Salve` expired (`35.4 s`), and tanking multiple `Quarrier`s (`31–86` dmg/hit) pushed `hull_damage` to `1,877.6 / 2,100` across the fight and retreat — bail out to asteroid umbra to cool between kills when fighting with `Cutting Laser` without a `Hull Repairer`.
 
 ### Run #2 Summary (`GES|V11`)
 - *Pending validation run.*
