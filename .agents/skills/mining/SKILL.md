@@ -8,9 +8,9 @@ description: Gather ore and regolith in EVE Frontier with asteroid analysis, str
 ## Prospecting & Approach
 
 1. **Scan before sweeping:** On arrival at a site with visible geometry or beacons, fire `directional_scan(module_id, x, y, z)` along `get_direction(ball_id)` toward the geometry before doing wide 3D sweeps.
-2. **Pre-flight settle:** After `cast_commit`, `undock`, or `respawn_at`, verify `open_view(view="inflight")`, zero `set_flight_input` axes, and wait until `speed < 2 m/s` before guided approach.
+2. **Pre-flight settle:** After `cast_commit`, `undock`, or `respawn_at`, verify `open_view(view="inflight")`, zero `set_flight_input` axes, and wait until `speed < 2 m/s` before guided approach. When positioning manually in asteroid shade, call `stop()` once settled so residual drift does not carry the ship back into sunlight.
 3. **Analyze & approach:** Select a target asteroid by exact 64-bit string `ball_id` from `list_nearby(category_ids=[25])`. Hold a **Material Analyzer** (`get_rock_analysis`) on composite asteroids, assembly wrecks, or salvage to read color-coded surface composition and deeper material pockets before cutting, then approach to ~850 m surface standoff (`400–2000 m`).
-4. **Post-Leap capacitor wait:** If using `Leap` to close distance, wait until `capacitor >= 150 GJ` before calling `start_mining`, or the beam fails immediately with `NotEnoughEnergy`.
+4. **Post-Leap capacitor & thermal wait:** If using `Leap` to close distance, wait until `capacitor >= 150 GJ` (or `>= 180 GJ` and `internal < 180 K` before sustained borehole mining) before calling `start_mining`, or the beam fails immediately with `NotEnoughEnergy`.
 
 ## Automated Mining Script (Loop 1)
 
@@ -24,7 +24,7 @@ python3 .agents/skills/mining/scripts/mine_asteroid.py --character "<CHARACTER>"
 
 1. **Lens management:** Check `list_charges(module_id)` on `Cutting Laser` and load a lens from cargo via `load_charge(module_id, type_id)` (takes `type_id`, not `item_id`; carry at least 1 spare lens and abort cleanly if `loaded` becomes `null` mid-run). `Recycled M-Lens` (`83463`) fits `Cutting Laser` (`95317`) but is rejected by `Crude Matter Extractor` (`95503`, `list_charges` returns `available: []`).
 2. **Mineable targets:** Mineable objects are `Asteroid` (`group_id: 5012`) and `Cuttable Container Debris` (`5133`). `DynamicVolumetricClouds` (`Landscape cloud 05`) and `Wreck, Ruin & Debris` return `not_a_rock` / `not_mineable`.
-3. **Strata cutting:** Call `start_mining(module_id, ball_id, x, y, z)` (`x, y, z` are metre offsets relative to the rock's centre `(0, 0, 0)` in world axes) and poll `get_beam_state(module_id=...)` (`module_id` is required; active beam status is `firing: true`, not `active`). Hold any `hit: true` aim point to cut into inner strata; cycle `aim_mining(module_id, x, y, z)` across a face grid if `hit` is `false` for 2 consecutive ticks. Switch asteroids if inner-core target ore stops dropping across full cycles.
+3. **Strata cutting:** Call `start_mining(module_id, ball_id, x, y, z)` (`x, y, z` are metre offsets relative to the rock's centre `(0, 0, 0)` in world axes) and poll `get_beam_state(module_id=...)` (`module_id` is required; active beam status is `firing: true`, not `active`). Hold any `hit: true` aim point that yields drops to cut into inner strata; cycle `aim_mining(module_id, x, y, z)` across a face grid if `hit` is `false` for 2 consecutive ticks **or** if a `hit: true` spot at `(0, 0, 0)` yields zero ore drops across a full cycle (offsetting aim, e.g. `--aim-x 120 --aim-y 80`, breaks zero-drop dead spots). Switch asteroids if inner-core target ore stops dropping across full cycles.
 4. **Scoop loose drops:** `Cutting Laser` ejects loose ore chunks into space rather than auto-depositing them. Poll `list_nearby` every tick and scoop matching drops within `2,500 m` via `take(ball_id)`.
 
 ## Verified Cycle 8 Refining Yields (`Emergency Processor`)

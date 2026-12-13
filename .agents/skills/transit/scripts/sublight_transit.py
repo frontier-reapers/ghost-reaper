@@ -5,7 +5,7 @@ Prevents silent turn exits during sublight approaches and enforces strict
 cost-benefit ETA caps plus real-time stall, thermal, and hostile guards:
 - Evaluates ETA = max(0, dist - stop_distance) / max_speed before flying.
 - Refuses sublight transits with ETA > 600 s unless --force-long is passed.
-- Ensures `inflight` view and zeroed manual inputs (aborting blocking casts).
+- Ensures `inflight` view and zeroed manual inputs (aborting blocking casts), and stops cleanly (`set_flight_input` zeroed + `stop()`) on arrival or abort.
 - Monitors distance progress (stall detection), internal heat, and hostile
   locks at ~0.5 Hz until arrival or abort.
 """
@@ -140,6 +140,8 @@ def sublight_transit(
     }
 
     if init_dist <= stop_distance + 50.0:
+        if not eta_check_only and float(ship.get("speed") or 0.0) >= 2.0:
+            _stop_ship(character=character, program=program)
         return 0, {**base_res, "status": "arrived", "final_distance_m": round(init_dist, 1), "elapsed_s": 0.0}
 
     if eta_s > HARD_ETA_CAP_SECONDS and not force_long:
@@ -255,13 +257,7 @@ def sublight_transit(
             return 1, {**base_res, "status": "no_ship", "abort_reason": str(exc), "elapsed_s": round(time.time() - start_t, 1)}
         raise
     finally:
-        if status != "arrived":
-            _stop_ship(character=character, program=program)
-        else:
-            try:
-                _c("set_flight_input", ZERO_INPUT, character=character, program=program)
-            except GameError:
-                pass
+        _stop_ship(character=character, program=program)
 
     try:
         dist = _target_distance(ball_id=ball_id, xyz=xyz, character=character, program=program)

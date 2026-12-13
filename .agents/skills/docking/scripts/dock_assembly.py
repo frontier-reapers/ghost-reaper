@@ -188,7 +188,7 @@ def _normalize_lanes(ports_resp: dict[str, Any]) -> dict[str, dict[str, list[dic
     elif isinstance(lanes, list):
         for entry in lanes:
             if isinstance(entry, dict):
-                lane_name = str(entry.get("name") or entry.get("lane") or "dock")
+                lane_name = str(entry.get("kind") or entry.get("name") or entry.get("lane") or "dock")
                 _add_lane(lane_name, entry)
 
     for lane_name in ("dock", "quay", "connect"):

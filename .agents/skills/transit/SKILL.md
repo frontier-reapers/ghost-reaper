@@ -17,7 +17,7 @@ Pick the fastest safe mode in priority order:
 
 | Priority | Mode | When to Use | Guardrails & Failure Rule |
 |---|---|---|---|
-| **1** | **Cast / Slingshot** | Target `>= 15 km` (or any cross-grid/system move) and you have an online `Cast Vector Controller` + linked `Lantern` (`Cast Torch`) or a `Slingshot` | Filter out `- S1` / `- S2` / `Sun` targets. Require `get_cast_quote().arrival >= 1.0`, `fuel_short == false`, and `temperature_k < heat_limit_k`. |
+| **1** | **Cast / Slingshot** | Target `>= 15 km` (or any cross-grid/system move) and you have an online `Cast Vector Controller` + linked `Lantern` (`Cast Torch`) or a `Slingshot` | Filter out `- S1` / `- S2` / `Sun` targets. For player Cast, require `get_cast_quote().arrival >= 1.0`, `fuel_short == false`, and `temperature_k < heat_limit_k`. For `Slingshot` static casts, close to `<= 500 m` before `initiate_static_cast` (farther calls can return `initiated: true` with `get_cast_status().static == null`), fly to `static.field.centre` (`--stop-distance 10 --no-go-around`), confirm `inside && ready`, then `cast_commit()`. |
 | **2** | **Leap (`leap_to.py`)** | Target `3 km – 250 km` intra-grid, `Leap` + `Leap Booster`(s) online, `warp_scrambled == false` | `leap_to.py` runs a pre-flight check for online `Leap` and `Leap Booster`s (exiting with code `2` and `missing_leap_boosters` / `leap_boosters_offline` / `no_leap_module` / `leap_offline` on Solo/Alone Spawn or unboosted hulls). If `Leap` aborts pre-flight, returns `held=true, active=false`, or fails to accelerate above sublight speed on Hop #1, **abort `Leap` immediately** and re-evaluate — do not loop `leap_to.py` or fall back to a slowboat. **NEVER** pass `--allow-overheated` when `internal >= 480 K` for multi-minute sunlit transits (only for `< 60 s` dashes *into verified shade*). Cool `< 200 K` in shade first. |
 | **3** | **Sublight (`sublight_transit.py`)** | `ETA <= 300 s` (soft cap) or `<= 600 s` (hard cap on high-value hull) | See strict ETA bands below. Always run via `scripts/sublight_transit.py` so stall, overheat, and hostile checks run at ~0.5 Hz. |
 | **4** | **Re-target or Cost-Benefit Reset** | Sublight `ETA > 600 s` (`> 10 min`) and Cast/Slingshot/Leap unavailable | **Do NOT slow-boat.** Pick a closer target (`< 25 km`), recover/fit `Leap`, reach a `Slingshot`, or execute a `self-destruct` cost-benefit reset if on a starter/low-value hull. |
@@ -60,7 +60,7 @@ python .agents/skills/transit/scripts/sublight_transit.py --character "<CHARACTE
 
 | `status` | Exit Code | Meaning & Next Action |
 |---|---|---|
-| `arrived` | `0` | Within `stop_distance + 50 m`. Proceed immediately (dock, mine, scan, cast, etc.). |
+| `arrived` | `0` | Within `stop_distance + 50 m`. `sublight_transit.py` zeros manual inputs and issues `stop()` on arrival to eliminate coast drift (unless `--eta-check-only` is set); proceed immediately (dock, mine, scan, cast, etc.). |
 | `eta_exceeded` | `2` | `ETA > 600 s` (`10 min`). Do not slow-boat — use Cast/Slingshot/Leap, pick a closer target, or `self_destruct` if starter hull. (Override only in rare emergencies with `--force-long`.) |
 | `stalled` | `1` | Distance failed to shrink by `>= 20 m` over `--stall-seconds` (default `25 s`). Back off `~500 m` with `--no-go-around`; if wedged in Crèche mesh after 2 attempts, `self_destruct`. |
 | `overheated` | `1` | `internal >= 470 K` or Shell `heat` triggered. Abort transit, immediately fly/Leap to nearest umbra (`Shocked Ingot` / `Access Dock`) or pop a `Thermal Salve`. |

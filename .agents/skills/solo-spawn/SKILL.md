@@ -101,12 +101,12 @@ Once verified (`Leap` + `2 × Leap Booster` all `online: true`), use `.agents/sk
    - Dock at the cluster's **`Access Dock`** (`type_id: 99591`) via `dock_assembly.py --ball-id "<ACCESS_DOCK_ID>" --lane dock --refuel --take-all` to top off `D-Fuel` and retrieve **`2 × Thermal Salve`** + **`1 × Directional Scanner`**, then `--undock` (note: `Access Dock` / `Abandoned Wreck` also provides `2.7 K` local shade behind the wreck structure).
    - Scoop loose `Mummified Corpse`s and salvage within `2.5 km` via `take(ball_id)`. To harvest `Cuttable Container Debris` (`Salvageable Section` / `Salvageable Scrap` / `Salvageable Debris`), cut with `start_mining(ball_id, ...)` and `take` ejected pieces; skip `Contaminated Neuron`s unless ready to handle Shell `Corruption` (`corruption` skill).
 4. **Inspect & attach the extra `Assembly` (`docking` + `assembly` skills):**
-   - Solo Spawn cluster `Assembly` hulls expose structural connectors on **`--lane dock`** (not `connect`). Check `list_sections()` against the **15 exterior module cap** and connector `load_t / limit_t`, preview first, then merge:
+   - Solo Spawn cluster `Assembly` hulls expose structural connectors on **`--lane dock`** (not `connect`). Inspect ports first, check `list_sections()` against the **15 exterior module cap** and connector `load_t / limit_t`, and merge directly (do **not** chain `--merge-preview` then `--merge` — `--merge-preview` stays docked, causing `--merge` to fail with `already_docked_elsewhere`; `--merge` checks `get_merge_preview()` internally):
    ```bash
-   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<ASSEMBLY_BALL_ID>" --lane dock --merge-preview
-   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<ASSEMBLY_BALL_ID>" --lane dock --merge
+   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<ASSEMBLY_BALL_ID>" --lane dock --inspect-ports
+   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<ASSEMBLY_BALL_ID>" --lane dock --merge --ship-port "<X_MINUS_ROOT_CONNECTOR_ID>:6" --target-port "<TARGET_CONNECTOR_ID>:1"
    ```
-   - **Nose-clearance warning:** Merging onto root connector `1` (`y+` forward) extends the hull ahead of `Docking Clamp` (`y+`) and blocks docking at `Supply Dock`'s quay. Either loot `Supply Dock` **before** merging forward `y+`, or pin `--ship-port` onto a lateral connector (`x+` / `x-`, e.g., `2` or `6`). Audit `list_modules()` and `list_cargo()` afterward and verify `power_load <= power_output`.
+   - **Nose & broadside clearance:** Merging onto root connector `1` (`y+` forward) extends the hull ahead of `Docking Clamp` (`y+`) and blocks docking at `Supply Dock`'s quay. Prefer pinning `--ship-port` onto the lateral `x-` root connector (`6`, targeting `y+` / `1` on the extra section) so both the forward `y+` `Docking Clamp` and broadside `x+` `Cutting Laser` remain clear. If a forward merge is already attached before looting `Supply Dock`, loot `Supply Dock` first or detach the empty nose section via `detach_section(..., confirm=True)`. Audit `list_modules()` and `list_cargo()` afterward and verify `power_load <= power_output`.
 
 ---
 
@@ -118,26 +118,37 @@ Once verified (`Leap` + `2 × Leap Booster` all `online: true`), use `.agents/sk
 > 2. **Loot `Supply Dock` BEFORE forward `y+` merges:** Any section attached forward of `Docking Clamp` (`y+`) collides with `Supply Dock`'s quay platform at `gap ≈ 10.7 m` before the magnetic clamp seats. Detach an empty nose section via `detach_section(..., confirm=True)` if needed, or loot `Supply Dock` prior to Step 3 merges.
 
 1. **Reach the open-space `Supply Dock` corridor (cooled `< 150 K`, `0` hostiles):**
-   - If `<SUPPLY_DOCK_ID>` is not yet known, Leap to `Supply Station` with `--final-distance 2500` (clear of its `~1.1–2.6 km` mesh), circumnavigate `180°` opposite the spawn/arrival side to reveal `Supply Dock` (`group_id: 5135`), and call `get_direction` on both `Supply Station` and `Supply Dock` to compute `u_dock = norm(pos_dock - pos_station)`.
-   - Leap or fly to the unobstructed radial corridor point `pos_station + 2800 * u_dock` (`leap_to.py --x ... --y ... --z ... --stop-distance 6000 --final-distance 200`), staying outside the station wall until aligned straight on `Supply Dock`'s face.
+   - If `<SUPPLY_DOCK_ID>` is not yet known, Leap to `Slingshot` first and then Leap back to `Supply Station` (putting you on the `180°` opposite face from spawn); if `Supply Dock` (`group_id: 5135`, `~842–848 m` offset on `+Y/+Z`) is still occluded, orbit `+1,400 m` in `+Y` to reveal it, then call `get_direction` on both `Supply Station` and `Supply Dock` to compute `u_dock = norm(pos_dock - pos_station)`.
+   - Fly or Leap to the unobstructed radial corridor point `pos_dock + 300 * u_dock` (using `--no-go-around` + explicit `stop()`), staying clear of `Supply Station`'s `~4,053.5 m` bounding sphere until aligned straight on `Supply Dock`'s face.
 2. **Dock, refuel, inspect & take all (`docking` + `displacement-shield` skills):**
    ```bash
    python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<SUPPLY_DOCK_BALL_ID>" --lane dock --refuel --take-all
    ```
    *(On `Supply Dock`, `list_dock_ports()` reports `kind: "quay"`, which `dock_assembly.py` exposes under `--lane dock`. Expect `2.7 K` external shade while docked.)*
-3. **Inspect & fit loot:** Check `list_cargo()` and `show_info(type_id=...)` for **`Displacement Shield`** (`type_id: 99034`, `128.0 m³`, `~10.43 t`) and **`Anchor`** (`type_id: 99419`, `96.0 m³`). Fit `Displacement Shield` internally via `list_fit_spots` → `install_module` when ready (keep it **inactive** until parked in cool shade for offline protection), then undock cleanly (`dock_assembly.py --undock`).
+3. **Inspect, fit & back clear:** Check `list_cargo()` and `show_info(type_id=...)` for **`Displacement Shield`** (`type_id: 99034`, `128.0 m³`, `~10.43 t`) and **`Anchor`** (`type_id: 99419`, `96.0 m³`). Fit `Displacement Shield` internally via `list_fit_spots` → `install_module` when ready (keep it **inactive** until parked in cool shade for offline protection). Undock cleanly (`dock_assembly.py --undock`) and back `~2.5 km` clear along `+u_dock` before Leaping.
 
 ---
 
-## 7. Step 5 — Completion & Reset Loop (`self-destruct` + `respawn`)
+## 7. Step 5 — `Slingshot` Static Cast Exit
 
-Once the Solo Spawn area is cleared and cataloged (deep asteroid ores, NPCs, salvage, extra assembly, and Supply Dock loot):
+Once all extra `Assembly` sections are merged, both `Supply Dock` and `Access Dock` are looted, and all local NPCs are destroyed:
+
+1. **Approach `Slingshot` closely (`<= 500 m`):** Leap to `Slingshot` and close to `<= 500 m`, then call `stop()`. Do **not** initiate from farther away — initiating at `4,401 m` returned `initiated: true` while leaving `get_cast_status().static == null` until re-initiated at `501.7 m`.
+2. **Initiate static cast:** Call `initiate_static_cast(ball_id="<SLINGSHOT_BALL_ID>")` and inspect `get_cast_status().static` (destination `"Ossuary Mill"`, `distance`, `temperature_k`, `field.centre`, `field.semi_axes_m`). Static field `semi_axes_m` are `[136.3, 134.9, 126.8]` m — a merged 3-section hull (`hull_radius_m: 33.2 m`) fits cleanly inside (`to_edge: 0.0`).
+3. **Center & commit:** Fly to `static.field.centre` via `sublight_transit.py --stop-distance 10 --no-go-around` (which now calls `_stop_ship()` on arrival to eliminate coast drift). Confirm `inside: true` and `ready: true` in `get_cast_status()`, call `stop()` if still coasting, and execute `cast_commit()` (`charge_s: ~4.36 s`, `transit_s: ~3.04–3.05 s`).
+4. **Secure arrival at `Ossuary Mill`:** Check `get_temperature()` and `list_ships()` immediately (`external` is often `~465–502 K` in sunlight on arrival; move/Leap into `Ossuary Mill` shade for `2.7 K` protection before idling or activating `Displacement Shield`), run `sync_galactic_intel.py`, and run `trilaterate.py snapshot`.
+
+---
+
+## 8. Step 6 — Completion & Reset Loop (`self-destruct` + `respawn`)
+
+Once the Solo Spawn area is cleared and cataloged (deep asteroid ores, NPCs, salvage, extra assembly, and Supply Dock loot) and you are ready to run another drill:
 1. Record notable intel/findings in `MemoryDB` (`memory.py add`) and `intel.py`.
 2. Call `self_destruct(confirm=true)` → poll `get_respawn_state()` until `death_screen` → `sever_connection()` → `respawn_at(..., method_index=1)` (excluding known `> 600 K` lethal spawns like `G.J7B.S31`), then `power_up.py` to start the next Solo Spawn cycle.
 
 ---
 
-## 8. Empirical Solo Spawn Field Notes (Cycle 8 `liminality`)
+## 9. Empirical Solo Spawn Field Notes (Cycle 8 `liminality`)
 
 *(Updated continuously across live Solo Spawn validation runs.)*
 
@@ -173,3 +184,15 @@ Once the Solo Spawn area is cleared and cataloged (deep asteroid ores, NPCs, sal
     2. **`Supply Dock` (`9223372036829467149`, `97523`, `kind: "quay"`)** at `Supply Station` (`75.4 km`), located **`842 m` offset on the `180°` opposite face** of `Supply Station` (masked from `list_nearby` on the spawn/sunward side; `dock(Supply Station)` returns a `not_a_port` redirect naming `port_ball_id`).
   - Extra `Assembly` exposed structural connectors only on **`lane: "dock"`** (no `connect` lane); `dock_assembly.py --lane dock --merge-preview` confirmed `mergeable: true`, `shed_section_ids: []`, and `merge_section` attached `Exclave Utility Section 01v07` cleanly onto `Section #2` connector `1` (`y+`).
   - **Quay collision finding:** Merging the extra section forward onto `y+` (`radius: 24.06 m → 34.18 m`) blocked `Docking Clamp` (`y+`) at `Supply Dock`'s quay (`gap: 10.7 m` bounce, `17.8 m` stall). Detaching the empty nose section (`detach_section`, `0` modules lost) restored `radius: 24.06 m`, and `dock_assembly.py --lane dock` docked at `Supply Dock` on Attempt 1 (`26.7 s`, `gap: 24.9 m`, `tilt: 0.1°`, `2.7 K` docked shade), refueling `D-Fuel` and collecting **`1 × Displacement Shield` (`99034`, `128.0 m³`)** + **`1 × Anchor` (`99419`, `96.0 m³`)**.
+### Drill 1 (`GES|V11`, `30020687` — Run #2 completion + `Slingshot` validation)
+  - Merged `Assembly #OB-TL28` onto lateral `x-` root connector `6` (`sections: 3`, `modules: 26`, `shed_section_ids: []`, `hull_radius_m: 33.2 m`).
+  - Initiating `Slingshot` at `4,401 m` left `get_cast_status().static == null`; closing to `501.7 m` before `initiate_static_cast` succeeded, flying to `field.centre` (`--stop-distance 10 --no-go-around`), and calling `stop()` + `cast_commit()` (`charge_s: 4.36 s`, `transit_s: 3.04 s`) landed cleanly at `Ossuary Mill` (`external: 501.9 K`, `0` hostiles).
+### Run #3 Summary (`J51|221`, `30019794`, `Crèche III` — Drill 2 full loop)
+  - Bore-mined `6 × Bloom` in `Shocked Ingot` `178.0 K` umbra (`hit_ticks: 65`, `1` scoop at `t=52.9 s`); crafted and fitted `2 × Leap Booster` on propulsion `y-`.
+  - Leaped to `Slingshot` → `Supply Station` (`180°` opposite), approached `pos_dock + 300 * u_dock`, docked Attempt 1 (`gap: 23.2 m`, `tilt: 0.0°`, `2.7 K` shade), refueled (`1957.5/1997.8`), looted **`1 × Displacement Shield` (`99034`)** + **`1 × Anchor` (`99419`)**, and backed `2.5 km` clear along `+u_dock`.
+  - Destroyed all `3 × Quarrier`s across 3 sorties (cooling at `Slingshot` `2.7 K` shade between passes; `1,172.9/2,100` hull dmg), docked Attempt 1 at `Access Dock` (`gap: 28.6 m`, `tilt: 0.1°`, `2.7 K` shade), refueled, looted **`1 × Directional Scanner` (`95322`)** + **`2 × Thermal Salve` (`95340`)**, scooped `Mummified Corpse`, merged `Assembly #TJ-5LEO` onto `x-` root connector `6` (`sections: 3`, `modules: 26`), and Slingshot-casted `425,507 km` (`charge_s: 4.36 s`, `transit_s: 3.05 s`) to `Ossuary Mill` (`external: 464.8 K`, `0` hostiles).
+### Run #4 Summary (`GES|V11`, `30020687`, `Crèche III` — Drill 3 full loop, kept intact)
+  - **Umbra drift & borehole aim:** `sublight_transit.py` previously zeroed `set_flight_input` on `arrived` without calling `stop()`, causing slow drift out of asteroid shade during idle capacitor waits (subsequently fixed in `sublight_transit.py` to call `_stop_ship()` on `arrived`). Waiting for `capacitor >= 180 GJ` and `internal < 180 K`, borehole aim `(0, 0, 0)` at `220.7 m` standoff yielded `0` drops while offsetting (`--aim-x 120 --aim-y 80`) yielded **`60 × Bloom` (`10` scoops)** starting at `t=7.9 s`.
+  - Docked `Supply Dock` Attempt 1 (`gap: 25.0 m`, `tilt: 0.0°`, `2.7 K` shade) after orbiting `+1,400 m` in `+Y` to reveal it on the `+Y/+Z` face (`1,702 m` away); looted **`1 × Displacement Shield`** + **`1 × Anchor`**.
+  - Cleared all `3 × Quarrier`s in a **single `99.1 s` sortie** (`231.6/2,100` hull dmg, `0` remaining), docked `Access Dock` Attempt 1 (`gap: 27.8 m`, `tilt: 0.1°`), looted **`1 × Directional Scanner`** + **`2 × Thermal Salve`**, scooped `Mummified Corpse`, backed `500 m` clear of `Abandoned Wreck` (`distance: 0.0` otherwise stalls approach), and merged `Assembly #8F-1KMA` onto lateral `x-` root connector `6` (`sections: 3`, `modules: 26`).
+  - Slingshot-casted `455,194 km` (`charge_s: 4.36 s`, `transit_s: 3.04 s`) to `Ossuary Mill` (`0` hostiles within `57 km`; `Collier` at `58.0 km`, `Ostler`s at `273–380 km`) and settled in `2.7 K` shade.

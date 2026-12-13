@@ -26,8 +26,8 @@ Within `250 m`, `list_dock_ports(ball_id)` groups ports by **lane**:
 | Lane | What It Connects | Typical Use |
 |---|---|---|
 | `dock` | Your ship's `Docking Clamp` ↔ target berth, or `dock_assembly.py`'s normalized port map | `Access Dock`, `Supply Dock` (`kind: "quay"`), `Supply Station`, parked depot transfer, and Cycle 8 loose `Assembly` merges |
-| `quay` | Quay-side berths (`list_dock_ports` `kind: "quay"`) | Station / structure quay ports (`dock_assembly.py` normalizes ready quay pairs under `--lane dock`; passing `--lane quay` can return `no_ready_ports`) |
-| `connect` | Section-to-Section structural ports (when exposed separately from `dock`) | Merging loose `Section`s when `lanes["connect"]` exists; if `--lane connect` returns `no_ready_ports`, use `--lane dock` |
+| `quay` | Quay-side berths (`list_dock_ports` `kind: "quay"`) | `Supply Dock` (`dock_assembly.py` exposes `Supply Dock` under `--lane dock` or `--lane quay`) and Crèche `Fueling Dock` (`97524`, requires `--lane quay`; refueling only, `list_dock_hold()` returns `no_hold`) |
+| `connect` | Section-to-Section structural ports (`list_dock_ports` `kind: "connect"`) | Merging Crèche companion `Assembly` (`Exclave Mobility Extension 01`) or loose `Section`s when `lanes["connect"]` exists; if `--lane connect` returns `no_ready_ports`, use `--lane dock` |
 
 Each port reports `[section_id, connector_id]`, `mark` (`ready`, `offline`, or `blocked`), `facing` (`x+`, `x-`, `y+`, `y-`, `up`, `down`), and local coordinates.
 - If `mark == "offline"` on your ship's `Docking Clamp`, online it with `set_module_online(module_id, online=true)` before docking.
@@ -56,7 +56,7 @@ python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>"
 ```
 
 > [!NOTE]
-> `--undock` is a standalone mode: combining `--undock` with `--refuel` or `--take-all` skips docking and returns `already_undocked`. Run `--undock` as its own follow-up call after inspecting/looting the dock hold.
+> `--undock` is a standalone mode: combining `--undock` with `--refuel` or `--take-all` skips docking and returns `already_undocked`. Run `--undock` as its own follow-up call after inspecting/looting the dock hold. Also, do **not** chain `--merge-preview` then `--merge`: `--merge-preview` docks and stays docked, so running `--merge` afterward fails with `already_docked_elsewhere`. Run `--inspect-ports` → `--merge` directly (`--merge` checks `get_merge_preview()` internally), or call `merge_section()` directly if already docked.
 
 ### Handling JSON `status` Results
 
@@ -77,8 +77,8 @@ python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>"
 ## 4. Failure Modes & Recovery Playbook
 
 - **`not_a_port` (objective marker redirect):** Objective markers (such as `Docking Point`) and station shells (`Supply Station`) are not dockable Creations; the game returns `port_ball_id` in the error payload. `dock_assembly.py` redirects automatically to `port_ball_id`, approaches if `> 240 m`, and continues.
-- **Mesh-touch stall (`distance == 0.0` / `short_of_gap: "touching the dock's structure"`):** When flush against a dock or `Supply Station` collision mesh, `fly_to(..., go_around=True)` can stall in place (`0 m` progress). Back clear ~`250–500 m` straight outward (manual `yaw`/`pitch` + short `set_throttle(1.0)` burst or straight `fly_to(..., go_around=False)` away from center) before calling `leap_to.py` or `go_around=True`.
-- **Forward `y+` nose section obstructing `quay` clamp (`Supply Dock`):** Merging an extra `Assembly` onto root connector `1` (`y+` forward) pushes the nose past `Docking Clamp` (`y+`) and bounces off quay platforms (`gap ≈ 10.7 m` magnet release). Either loot `Supply Dock` **before** merging forward `y+`, attach extra sections onto lateral connectors (`x+`/`x-`), or `detach_section` the empty nose section first.
+- **Mesh-touch stall (`distance == 0.0` / `short_of_gap: "touching the dock's structure"`):** When flush against a dock, `Abandoned Wreck`, or `Supply Station` (`~4,053.5 m` bounding sphere) collision mesh, `fly_to(..., go_around=True)` can stall in place (`0 m` progress). Back clear straight outward (`~2.5 km` along `+u_dock` after `Supply Dock` `--undock`, or `~500 m` clear of `Abandoned Wreck` after `Access Dock` `--undock`, using `--no-go-around` + `stop()`) before calling `leap_to.py` or `go_around=True`. If a `Supply Dock` remains occluded on the opposite face after arriving at `Supply Station` from the `Slingshot` side, orbit `+1,400 m` in `+Y` to reveal it.
+- **Forward `y+` nose section obstructing `quay` clamp (`Supply Dock`):** Merging an extra `Assembly` onto root connector `1` (`y+` forward) pushes the nose past `Docking Clamp` (`y+`) and bounces off quay platforms (`gap ≈ 10.7 m` magnet release). Either loot `Supply Dock` **before** merging forward `y+`, prefer pinning extra sections onto lateral connector **`x-` (`:6`)** (avoiding `x+` on starter hulls so the starboard `x+` `Cutting Laser` stays clear), or `detach_section` the empty nose section first.
 - **`blocked` straight-line approach:** `dock` flies straight to the port and aborts as `blocked` if structure geometry intervenes. Cancel (`cancel_docking()`), clear the obstacle via `fly_to(ball_id, distance=60, go_around=True)` (or short lateral strafe inside `Creche 01`), and retry.
 - **Recessed Docking Clamp stall (`gap` / `tilt` stops closing):** After magnet capture (`approach.ended == true`), `approach.gap`/`approach.tilt_degrees` freeze — read top-level `gap`, `tilt_degrees`, and `magnet` in `get_dock_status()`. If stalled, call `cancel_docking()` (note: if `MagnetCaptured` refuses cancel, wait up to `10 s` for seating or `undock()`), then re-run `dock` with an alternate ready `(ship_port, target_port)` pair from `list_dock_ports`.
 - **`not_settled` / `dock_revoked` on `refuel_at_dock`:** Wait `~2 s` and retry once on `not_settled`; if `dock_revoked`, re-dock before refueling.
