@@ -930,6 +930,13 @@ textarea:focus {
   border-color: var(--accent);
 }
 
+.skill-preview {
+  max-height: 30rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .form-error {
   background: var(--danger-bg);
   border: 1px solid var(--danger);

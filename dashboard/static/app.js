@@ -127,7 +127,7 @@ async function fetchJSON(url, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
   }
   return data;
 }
@@ -3792,7 +3792,7 @@ function setupRiderActivityDialog() {
   });
 }
 
-function switchTab(target) {
+function switchTab(target, skillsOptions) {
   state.activeTab = target;
   for (const b of document.querySelectorAll(".nav-item")) {
     const active = b.dataset.tab === target;
@@ -3804,6 +3804,7 @@ function switchTab(target) {
   }
   if (target === "memory") loadMemories();
   if (target === "statistics") loadStatistics();
+  if (target === "skills") loadSkills(skillsOptions);
   if (target === "objectives") loadObjectives();
   if (target === "intel") {
     loadIntelSummary();
@@ -6042,6 +6043,19 @@ function setupTopbarHeightSync() {
 
 setupTopbarHeightSync();
 setupTabs();
+setupSkills();
+function openSkillsFromHash() {
+  const [fragment, query] = location.hash.split("?", 2);
+  if (["#skills", "#skills-auth-error"].includes(fragment)) {
+    switchTab("skills", {
+      authFailed: fragment === "#skills-auth-error",
+      localId: new URLSearchParams(query).get("local"),
+    });
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+}
+window.addEventListener("hashchange", openSkillsFromHash);
+openSkillsFromHash();
 setupDeleteDialog();
 setupRiderActivityDialog();
 setupFormsAndControls();

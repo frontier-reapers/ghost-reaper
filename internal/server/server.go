@@ -100,18 +100,20 @@ func (b *Broker) Publish(evt map[string]any) {
 }
 
 type Server struct {
-	DB          *db.MemoryDB
-	Collector   *collector.Collector
-	Broker      *Broker
-	Runners     *runner.Manager
-	Alerts      *alerts.Engine
-	mux         *http.ServeMux
-	allowedPort int
-	metaMu      sync.RWMutex
-	version     string
-	updater     *updater.Updater
-	eveServer   string
-	cliPath     string
+	DB              *db.MemoryDB
+	Collector       *collector.Collector
+	Broker          *Broker
+	Runners         *runner.Manager
+	Alerts          *alerts.Engine
+	mux             *http.ServeMux
+	allowedPort     int
+	metaMu          sync.RWMutex
+	version         string
+	updater         *updater.Updater
+	eveServer       string
+	cliPath         string
+	arsenal         *arsenalConnection
+	skillsWorkspace string
 }
 
 func New(store *db.MemoryDB, col *collector.Collector, broker *Broker, runners *runner.Manager) *Server {
@@ -362,6 +364,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/prompts/", s.handlePromptByID)
 	s.mux.HandleFunc("/api/mcps", s.handleMCPs)
 	s.mux.HandleFunc("/api/mcps/", s.handleMCPByID)
+	s.mux.HandleFunc("/api/arsenal/connection", s.handleArsenalConnection)
+	s.mux.HandleFunc("GET "+arsenalCallbackPath, s.handleArsenalCallback)
+	s.mux.HandleFunc("GET /api/skills", s.handleSkillList)
+	for _, method := range []string{"GET", "POST", "PUT"} {
+		s.mux.HandleFunc(method+" /api/skills/{id}", s.handleSkill)
+	}
+	s.mux.HandleFunc("POST /api/skills/{id}/install", s.handleSkillInstall)
+	s.mux.HandleFunc("GET /api/local-skills", s.handleLocalSkillList)
+	s.mux.HandleFunc("GET /api/local-skills/{id}", s.handleLocalSkill)
+	s.mux.HandleFunc("POST /api/local-skills/{id}", s.handleLocalSkill)
+	s.mux.HandleFunc("POST /api/local-skills/{id}/publish", s.handleLocalSkillPublish)
 	s.mux.HandleFunc("/api/objectives", s.handleObjectives)
 	s.mux.HandleFunc("/api/objectives/", s.handleObjectiveByID)
 	s.mux.HandleFunc("/api/runs", s.handleRuns)

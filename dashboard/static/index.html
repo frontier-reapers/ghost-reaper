@@ -107,6 +107,9 @@
           <span class="nav-name">AGENT RUNNER</span>
           <span class="nav-count tech" id="navCountAgents">0</span>
         </button>
+        <button class="nav-item" data-tab="skills" role="tab" aria-selected="false" aria-controls="tab-skills" id="nav-skills" type="button">
+          <span class="nav-name">SKILLS</span>
+        </button>
         <button class="nav-item" data-tab="mcps" role="tab" aria-selected="false" aria-controls="tab-mcps" id="nav-mcps" type="button">
           <span class="nav-name">MCPS</span>
           <span class="nav-count tech" id="navCountMcps">0/0</span>
@@ -728,6 +731,60 @@
       </section>
 
       <!-- MODULE: MCP Servers -->
+      <section id="tab-skills" class="module-section" role="tabpanel" aria-labelledby="nav-skills">
+        <div class="section-header">
+          <h2>SKILLS</h2>
+          <span class="muted small">Browse Reapers Arsenal and install skills into your agent workspace</span>
+        </div>
+        <div class="surface-block stack-form">
+          <p id="skillsConnectionStatus" role="status">Checking Arsenal connection…</p>
+          <div class="badge-row">
+            <button id="skillsNew" class="btn btn-primary" type="button">NEW SKILL</button>
+            <button id="skillsConnect" class="btn btn-ghost hidden" type="button">CONNECT TO ARSENAL</button>
+            <button id="skillsDisconnect" class="btn btn-ghost hidden" type="button">DISCONNECT</button>
+            <button id="skillsRefresh" class="btn btn-ghost hidden" type="button">REFRESH CATALOG</button>
+          </div>
+          <p id="skillsMessage" role="status"></p>
+          <div id="skillsError" class="form-error hidden" role="alert"></div>
+        </div>
+        <div id="skillsContent" class="memory-layout">
+          <div class="stack-form">
+            <div class="surface-block">
+              <div class="block-header"><h3>YOUR LOCAL SKILLS</h3></div>
+              <div id="localSkillsList" class="stack-form"></div>
+            </div>
+            <div id="skillsCatalog" class="surface-block hidden">
+              <div class="block-header"><h3>ARSENAL CATALOG</h3></div>
+              <div id="skillsList" class="stack-form"></div>
+              <button id="skillsMore" class="btn btn-ghost hidden" type="button">LOAD MORE</button>
+            </div>
+          </div>
+          <div class="surface-block">
+            <div class="block-header"><h3 id="skillsDetailTitle">SKILL PREVIEW</h3></div>
+            <div id="skillsDetail" class="stack-form">
+              <p class="muted">Create a local skill or select a skill to preview.</p>
+            </div>
+            <form id="skillsEditor" class="stack-form hidden">
+              <p class="muted" id="skillsEditorMode"></p>
+              <div class="form-row">
+                <div class="field"><label for="skillId">Skill ID</label><input id="skillId" required maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="map-notes" /></div>
+                <div class="field"><label for="skillTitle">Title</label><input id="skillTitle" required maxlength="120" /></div>
+                <div class="field"><label for="skillAuthor">Display author</label><input id="skillAuthor" required maxlength="120" /></div>
+                <div class="field"><label for="skillCategory">Category</label><input id="skillCategory" required maxlength="80" /></div>
+              </div>
+              <div class="field"><label for="skillDescription">Short description</label><textarea id="skillDescription" rows="2" required maxlength="1024"></textarea></div>
+              <div class="field"><label for="skillTags">Tags (one per line)</label><textarea id="skillTags" rows="2"></textarea></div>
+              <div class="field"><label for="skillGitHub">GitHub repository URL (optional)</label><input id="skillGitHub" type="url" placeholder="https://github.com/owner/repo" /></div>
+              <div class="field"><label for="skillBody">Markdown instructions</label><textarea id="skillBody" class="tech" rows="12"></textarea></div>
+              <div class="badge-row">
+                <button id="skillSave" class="btn btn-primary" type="submit">SAVE LOCALLY</button>
+                <button id="skillCancel" class="btn btn-ghost" type="button">CANCEL</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
       <section id="tab-mcps" class="module-section" role="tabpanel" aria-labelledby="nav-mcps">
         <div class="section-header">
           <h2>MCP SERVERS</h2>
@@ -925,6 +982,7 @@
     </div>
   </dialog>
 
+  <script src="/static/skills.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

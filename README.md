@@ -121,8 +121,13 @@ Before clicking **PAIR**, verify you are ready to grant the full Ghost Protocol 
 - **GALACTIC INTEL:** Auto-indexed solar systems (resources, infestation, crude, composition) and structures.
 - **STATISTICS:** Per-character and fleet lifetime metrics (combat, mining, manufacturing, exploration, playtime, token usage).
 - **EVENT FEED:** UTC-timestamped audit timeline of connections, system jumps, pairing results, and alerts.
+- **SKILLS:** Use **New Skill** to save instructions locally without signing in. Then preview the saved skill and optionally post a copy to Reapers Arsenal. You can also browse, preview and install catalog skills, or update Arsenal entries you own.
 - **MCPS:** Manage local stdio and remote HTTP/SSE MCP servers injected into agent runs (stored secrets are masked in UI/API responses).
 - **AGENT RUNNER:** Auto-detects local CLI agents (`agy`, `pi`, `gemini`, `codex`, `claude`, `opencode`, `grok`), manages saved prompt presets, supports per-run unattended permission bypass, enforces single-writer character safety, and streams live normalized or raw NDJSON output.
+
+**Arsenal setup.** Skills defaults to `https://arsenal-dev.reapers.win`. Set `GHOST_REAPER_ARSENAL_ORIGIN` to another Arsenal HTTPS origin before launching Ghost Reaper to use a different deployment. **Connect to Arsenal** requests `skills:read` and `skills:write`. If you are already connected with a read-only grant, use **Enable Arsenal publishing**. Arsenal handles sign-in, character selection and consent; posting requires contributor access. Ghost Reaper keeps tokens in server memory; connect again after restarting. Disconnect attempts to revoke the active grant; you can also revoke it in Arsenal under **Account → Connections**.
+
+**Local installs.** Ghost Reaper writes `.agents/skills/<id>/SKILL.md` under the directory it was launched from, the default Agent Runner workspace. Start a new run there or in a project subdirectory with a runner that discovers `.agents/skills` (such as Pi). Install only skills you trust: the Markdown can give instructions to agents. Saving or installing never fetches linked repositories, overwrites existing skills, or publishes anything. Authoring also writes a `.ghost-reaper.json` metadata file beside `SKILL.md` so the dashboard can preview and post the saved skill later. Posting creates a copy on Arsenal, and a remote edit does not change the local file.
 
 ---
 

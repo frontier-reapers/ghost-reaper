@@ -251,6 +251,9 @@ func runServe(args []string) int {
 	}
 
 	srv := server.New(store, col, broker, runnerMgr)
+	if err := srv.ConfigureArsenal(os.Getenv("GHOST_REAPER_ARSENAL_ORIGIN"), defaultCwd); err != nil {
+		log.Printf("Skills unavailable: %v", err)
+	}
 	srv.SetAlerts(alertEngine)
 	srv.SetVersion(version)
 	srv.SetUpdater(upd)
