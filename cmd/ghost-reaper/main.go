@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"ghost-reaper/internal/alerts"
 	"ghost-reaper/internal/collector"
 	"ghost-reaper/internal/db"
 	"ghost-reaper/internal/runner"
@@ -165,14 +166,35 @@ func runServe(args []string) int {
 			broker.Publish,
 		)
 		col.SetServer(effectiveServer)
-		col.Start()
-		defer col.Stop()
 	}
 
 	defaultCwd, _ := os.Getwd()
 	logDir := filepath.Join(filepath.Dir(store.Path), "run-logs")
 	runnerMgr := runner.NewManager(defaultCwd, logDir, broker.Publish)
 	runnerMgr.SetExtraEnv(buildRunnerEVEEnv(effectiveServer, resolvedCLI, effectiveProgram, exportCLI))
+
+	reflexRunner := alerts.NewDefaultReflexRunner(resolvedCLI, effectiveProgram, defaultCwd)
+	alertEngine := alerts.NewEngine(alerts.EngineConfig{
+		DB:           store,
+		Publish:      broker.Publish,
+		HasActiveRun: runnerMgr.ActiveRunForCharacter,
+		Reflex:       reflexRunner.Run,
+		Steer: func(req alerts.SteerDispatch) error {
+			_, err := runnerMgr.SteerCharacter(runner.SteerRequest{
+				CharacterName: req.CharacterName,
+				HighestTier:   req.HighestTier,
+				Summary:       req.Summary,
+				Prompt:        req.Prompt,
+				RunReflex:     req.RunReflex,
+			})
+			return err
+		},
+	})
+	if col != nil {
+		col.SetAlertHooks(alertEngine.HandleSnapshot, alertEngine.HandleLiveEvent)
+		col.Start()
+		defer col.Stop()
+	}
 	runnerMgr.SetTokenUsageCallback(func(rec runner.TokenUsageRecord) {
 		if _, err := store.RecordTokenUsage(db.TokenUsageInput{
 			RunID:          rec.RunID,
@@ -229,6 +251,7 @@ func runServe(args []string) int {
 	}
 
 	srv := server.New(store, col, broker, runnerMgr)
+	srv.SetAlerts(alertEngine)
 	srv.SetVersion(version)
 	srv.SetUpdater(upd)
 	srv.SetEVEConfig(effectiveServer, resolvedCLI)

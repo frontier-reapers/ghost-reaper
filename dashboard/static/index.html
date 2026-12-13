@@ -62,6 +62,8 @@
     </div>
     <div class="topbar-actions">
       <div class="poll-meta">
+        <span id="fleetAlertPill" class="alert-pill hidden" role="status" aria-live="polite"></span>
+        <button id="alertMuteBtn" class="btn btn-ghost btn-xs" type="button" title="Toggle Web Audio chime &amp; desktop notifications for new Red/Black alerts">ALERT AUDIO: ON</button>
         <span id="appVersion" class="badge badge-muted tech" title="Ghost Reaper version">dev</span>
         <a id="updateBadge" class="badge badge-accent hidden" href="https://github.com/frontier-reapers/ghost-reaper/releases" target="_blank" rel="noopener noreferrer">UPDATE</a>
         <span id="serverPid" class="badge badge-muted tech" title="Ghost Reaper server process ID">PID --</span>
@@ -124,6 +126,7 @@
     </nav>
 
     <main class="workspace-main">
+      <div id="fleetAlertBanner" class="banner banner-alert hidden" role="alert"></div>
       <div id="collectorErrorBanner" class="banner banner-error hidden" role="alert"></div>
       <div id="updateBanner" class="banner banner-info hidden" role="status" aria-live="polite"></div>
       <div id="toastStatus" class="toast hidden" role="status" aria-live="polite"></div>

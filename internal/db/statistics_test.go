@@ -176,6 +176,13 @@ func TestStatisticsStoreAllMetrics(t *testing.T) {
 	if ch["ships_lost_count"] != 1 {
 		t.Fatalf("ships_lost_count = %v", ch["ships_lost_count"])
 	}
+	if math.Abs(ch["ships_lost_per_hour"].(float64)-360.0) > 1e-6 {
+		t.Fatalf("ships_lost_per_hour = %v, want 360.0", ch["ships_lost_per_hour"])
+	}
+	fleet1 := out["fleet"].(map[string]any)
+	if math.Abs(fleet1["ships_lost_per_hour"].(float64)-360.0) > 1e-6 {
+		t.Fatalf("fleet ships_lost_per_hour = %v, want 360.0", fleet1["ships_lost_per_hour"])
+	}
 	if ch["total_death_damage"] != 2100.0 {
 		t.Fatalf("total_death_damage = %v", ch["total_death_damage"])
 	}
@@ -247,18 +254,67 @@ func TestStatisticsStoreAllMetrics(t *testing.T) {
 	if fleet2["tokens_in"] != int64(19000) || fleet2["tokens_out"] != int64(1000) || fleet2["tokens_cached"] != int64(5500) {
 		t.Fatalf("unexpected fleet token totals: %+v", fleet2)
 	}
+	if math.Abs(fleet2["cache_hit_rate"].(float64)-22.45) > 1e-6 {
+		t.Fatalf("unexpected fleet cache_hit_rate: %v", fleet2["cache_hit_rate"])
+	}
 	ch2 := out2["characters"].([]map[string]any)[0]
 	if ch2["tokens_in"] != int64(17000) || ch2["tokens_out"] != int64(900) || ch2["tokens_cached"] != int64(5000) {
 		t.Fatalf("unexpected character token totals: in=%v out=%v cached=%v", ch2["tokens_in"], ch2["tokens_out"], ch2["tokens_cached"])
 	}
+	if math.Abs(ch2["cache_hit_rate"].(float64)-22.73) > 1e-6 {
+		t.Fatalf("unexpected character cache_hit_rate: %v", ch2["cache_hit_rate"])
+	}
 	tokUsage := out2["token_usage"].(map[string]any)
 	byModel := tokUsage["by_model"].([]map[string]any)
 	byThinking := tokUsage["by_thinking"].([]map[string]any)
+	byRunner := tokUsage["by_runner"].([]map[string]any)
+	recentRuns := tokUsage["recent_runs"].([]map[string]any)
 	if len(byModel) != 2 || byModel[0]["model"] != "gemini-4-neon-high" || byModel[0]["thinking_level"] != "high" {
 		t.Fatalf("unexpected by_model breakdown: %+v", byModel)
 	}
+	if math.Abs(byModel[0]["cache_hit_rate"].(float64)-22.73) > 1e-6 {
+		t.Fatalf("unexpected by_model cache_hit_rate: %v", byModel[0]["cache_hit_rate"])
+	}
 	if len(byThinking) != 2 || byThinking[0]["thinking_level"] != "high" || byThinking[0]["tokens_in"] != int64(17000) {
 		t.Fatalf("unexpected by_thinking breakdown: %+v", byThinking)
+	}
+	if math.Abs(byThinking[0]["cache_hit_rate"].(float64)-22.73) > 1e-6 {
+		t.Fatalf("unexpected by_thinking cache_hit_rate: %v", byThinking[0]["cache_hit_rate"])
+	}
+	if len(byRunner) != 2 || math.Abs(byRunner[0]["cache_hit_rate"].(float64)-22.73) > 1e-6 || math.Abs(byRunner[1]["cache_hit_rate"].(float64)-20.0) > 1e-6 {
+		t.Fatalf("unexpected by_runner cache_hit_rate: %+v", byRunner)
+	}
+	if len(recentRuns) != 2 || recentRuns[0]["cache_hit_rate"].(float64) <= 0 {
+		t.Fatalf("unexpected recent_runs cache_hit_rate: %+v", recentRuns)
+	}
+}
+
+func TestCalcCacheHitRate(t *testing.T) {
+	cases := []struct {
+		in, cached int64
+		want       float64
+	}{
+		{0, 0, 0.0},
+		{1000, 0, 0.0},
+		{11719186, 425312273, 97.32},
+		{0, 500, 100.0},
+	}
+	for _, tc := range cases {
+		if got := calcCacheHitRate(tc.in, tc.cached); math.Abs(got-tc.want) > 1e-6 {
+			t.Fatalf("calcCacheHitRate(%d, %d) = %v, want %v", tc.in, tc.cached, got, tc.want)
+		}
+	}
+}
+
+func TestCalcRatePerHour(t *testing.T) {
+	if got := calcRatePerHour(0, 3600); got != 0.0 {
+		t.Fatalf("calcRatePerHour(0, 3600) = %v, want 0", got)
+	}
+	if got := calcRatePerHour(3, 0); got != 0.0 {
+		t.Fatalf("calcRatePerHour(3, 0) = %v, want 0", got)
+	}
+	if got := calcRatePerHour(11, 48161.2); math.Abs(got-0.82) > 1e-6 {
+		t.Fatalf("calcRatePerHour(11, 48161.2) = %v, want 0.82", got)
 	}
 }
 

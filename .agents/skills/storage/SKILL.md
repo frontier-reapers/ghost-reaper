@@ -35,7 +35,7 @@ When building a dedicated depot section or parking a storage assembly (`assembly
 
 1. Fit storage capacity (`Emergency Printer` recipes: `Cargo Hold` `type_id: 98308`, `recipe_id: 233`, `349.8 m³` capacity, `47 s`; `Cargo Container` `99029`, `recipe_id: 337`, `12.3 m³`, `23 s`; `Cargo Blister` / `Cargo Bin` `95315`, `recipe_id: 143`, `12.3 m³`, `23 s`).
 2. Keep the depot section self-sustaining with power, fuel, and a powered, fueled **`Mass Displacement Shield`** (`type_id: 99034`, `displacement-shield` skill) in cool shade (`external < 200 K`), away from starter Crèche `Scavenger Drones`.
-3. Locate owned assemblies via `list_my_structures()` and shared `MemoryDB` entries. Transfer between assemblies via `dock(ball_id)` + `activate_trade_protocol` / `put_in_storage` / `stack_all` (or temporary `merge_section` / `move_to_container` / `detach_section` if owned and unshielded).
+3. Locate owned assemblies via `list_my_structures()` and shared `MemoryDB` entries. Transfer cargo using `put_in_storage`/`take_from_storage` for storage structures, `list_dock_hold`/`take_from_dock` at docks (`docking` skill), or via `dock(ball_id)` + temporary `merge_section` / `move_to_container` / `detach_section` if owned and unshielded.
 
 ### C. Ship-Side Bay Management (`list_cargo().containers`)
 

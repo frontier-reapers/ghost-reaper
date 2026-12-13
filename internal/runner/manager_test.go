@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -1284,5 +1285,170 @@ func TestManagerPiLogSkipsMessageUpdateDeltas(t *testing.T) {
 	}
 	if !strings.Contains(logStr, `"type":"session"`) || !strings.Contains(logStr, `"type":"message_end"`) {
 		t.Fatalf("expected session and message_end retained in disk log:\n%s", logStr)
+	}
+}
+
+func TestLoopHealthAndRalphRestartClassification(t *testing.T) {
+	cases := []struct {
+		status   string
+		exitCode int
+		text     string
+		want     string
+	}{
+		{"failed", 1, "boom", "failed (exit 1)"},
+		{"completed", 0, "Please advise whether to manually pilot out.", "operator question"},
+		{"completed", 0, "Moving at 59.6 m/s away from scrambler. Waiting 110s to clear.", "prose-only wait (no tool call)"},
+		{"completed", 0, "Done with objective.", "completed (exit 0)"},
+	}
+	for _, tc := range cases {
+		if got := classifyRalphRestartReason(tc.status, tc.exitCode, tc.text); got != tc.want {
+			t.Fatalf("classifyRalphRestartReason(%q, %d, %q) = %q, want %q", tc.status, tc.exitCode, tc.text, got, tc.want)
+		}
+	}
+
+	mgr := NewManager(t.TempDir(), "", nil)
+	rs := &runState{summary: RunSummary{ID: "run-lh-1"}}
+	mgr.recordEventEffects(rs, StreamEvent{Kind: "text", Text: "Waiting 300 s to confirm arrival."})
+	mgr.recordEventEffects(rs, StreamEvent{Kind: "tool_end", ToolName: "schedule", DurationSec: 300.5})
+	mgr.recordEventEffects(rs, StreamEvent{Kind: "tool_end", ToolName: "call_mcp_tool", DurationSec: 1.1, IsError: true})
+	mgr.recordEventEffects(rs, StreamEvent{Kind: "tool_end", ToolName: "call_mcp_tool", DurationSec: 0.9})
+
+	if rs.summary.ToolCalls != 3 || rs.summary.ToolErrors != 1 {
+		t.Fatalf("expected 3 tool calls and 1 error, got calls=%d err=%d", rs.summary.ToolCalls, rs.summary.ToolErrors)
+	}
+	if rs.summary.WaitSeconds < 300.4 || rs.summary.WaitSeconds > 300.6 {
+		t.Fatalf("expected WaitSeconds ~300.5, got %v", rs.summary.WaitSeconds)
+	}
+	if got := classifyRalphRestartReason("completed", 0, rs.lastTurnText); got != "prose-only wait (no tool call)" {
+		t.Fatalf("unexpected classification for buffered turn text: %q", got)
+	}
+}
+
+func TestSteerCharacterInterruptsRunsReflexAndResumesPreservingRalph(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	logDir := filepath.Join(t.TempDir(), "run-logs")
+	mgr := NewManager(t.TempDir(), logDir, nil)
+	mgr.ralphRestartDelay = 0
+	mgr.resolveFn = func(spec RunnerSpec) (string, string, bool) {
+		if spec.ID == "agy" {
+			return exe, "test-1.0", true
+		}
+		return "", "", false
+	}
+	var turn atomic.Int32
+	var seenPrompts []string
+	var pmu sync.Mutex
+	mgr.cmdFn = func(spec RunnerSpec, binPath, prompt string, opts RunOptions, cwd string) *exec.Cmd {
+		n := turn.Add(1)
+		pmu.Lock()
+		seenPrompts = append(seenPrompts, prompt)
+		pmu.Unlock()
+		mode := "sleep"
+		if n >= 2 {
+			mode = "decision_turn2"
+		}
+		cmd := exec.Command(exe, "-test.run=TestHelperProcess", "--", prompt)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GHOST_REAPER_TEST_HELPER="+mode)
+		configureCmd(cmd)
+		return cmd
+	}
+
+	run, err := mgr.StartRun(StartRequest{
+		RunnerID:        "agy",
+		Prompt:          "Mine Bitumen with {{character}}",
+		CharacterName:   "Pilot01",
+		SkipPermissions: true,
+		RalphLoop:       true,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	// Wait until turn 1 process has emitted init and is sleeping.
+	history, ch, done, _, err := mgr.Subscribe(run.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	if done || ch == nil {
+		t.Fatalf("expected active subscription on sleeping run")
+	}
+	defer mgr.Unsubscribe(run.ID, ch)
+
+	time.Sleep(150 * time.Millisecond)
+
+	var reflexRan atomic.Bool
+	steeredSum, err := mgr.SteerCharacter(SteerRequest{
+		CharacterName: "Pilot01",
+		HighestTier:   "red",
+		Summary:       "RED: combat(red)",
+		Prompt:        "Handle combat via combat skill.",
+		RunReflex: func(ctx context.Context) (string, error) {
+			reflexRan.Store(true)
+			return "defend.py destroyed 1 Mycena", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("SteerCharacter: %v", err)
+	}
+	if !reflexRan.Load() {
+		t.Fatal("expected RunReflex to execute during steer pause")
+	}
+	if !steeredSum.RalphLoopActive {
+		t.Fatal("expected RalphLoopActive to remain true across steer interrupt")
+	}
+
+	// Wait for resumed turn 2 (and stop ralph loop after turn 2 completes so test terminates cleanly).
+	var events []StreamEvent
+	events = append(events, history...)
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				goto doneWait
+			}
+			events = append(events, ev)
+			if ev.Kind == "result" {
+				// Stop run after resumed turn finishes its work so Ralph Loop exits cleanly.
+				go func() { _, _ = mgr.StopRun(run.ID) }()
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for steered run stream")
+		}
+	}
+doneWait:
+	sawAlertSteer := false
+	sawReflex := false
+	for _, ev := range events {
+		if ev.Kind == "alert_steer" {
+			sawAlertSteer = true
+			if strings.Contains(ev.Text, "defend.py destroyed 1 Mycena") {
+				sawReflex = true
+			}
+		}
+	}
+	if !sawAlertSteer || !sawReflex {
+		t.Fatalf("expected alert_steer + reflex events in stream, got %+v", events)
+	}
+
+	finalRun, ok := mgr.GetRun(run.ID)
+	if !ok {
+		t.Fatal("GetRun failed")
+	}
+	if finalRun.TurnCount < 2 {
+		t.Fatalf("expected TurnCount >= 2, got %d", finalRun.TurnCount)
+	}
+	if finalRun.RalphRestarts != 0 {
+		t.Fatalf("expected steer interrupt NOT to increment RalphRestarts, got %d", finalRun.RalphRestarts)
+	}
+
+	pmu.Lock()
+	defer pmu.Unlock()
+	if len(seenPrompts) < 2 || !strings.Contains(seenPrompts[1], "defend.py destroyed 1 Mycena") {
+		t.Fatalf("expected resumed turn 2 prompt to carry reflex output, got %+v", seenPrompts)
 	}
 }

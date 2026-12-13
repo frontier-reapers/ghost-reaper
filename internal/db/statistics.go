@@ -439,6 +439,30 @@ func roundTo(v float64, decimals int) float64 {
 	return math.Round(v*pow) / pow
 }
 
+// calcCacheHitRate returns cached input percentage of total prompt tokens (0..100).
+func calcCacheHitRate(tokensIn, tokensCached int64) float64 {
+	if tokensCached <= 0 {
+		return 0.0
+	}
+	denom := tokensIn + tokensCached
+	if denom <= 0 {
+		return 0.0
+	}
+	pct := (float64(tokensCached) / float64(denom)) * 100.0
+	if pct > 100.0 {
+		pct = 100.0
+	}
+	return roundTo(pct, 2)
+}
+
+// calcRatePerHour returns an hourly rate (count / (seconds / 3600)), rounded to 2 decimals.
+func calcRatePerHour(count int, secondsPlayed float64) float64 {
+	if count <= 0 || secondsPlayed <= 0 {
+		return 0.0
+	}
+	return roundTo(float64(count)/(secondsPlayed/3600.0), 2)
+}
+
 func nonEmptyPtr(s *string) *string {
 	if s == nil {
 		return nil
@@ -1559,6 +1583,7 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 			"seconds_played":            secondsPlayed,
 			"hours_played":              roundTo(secondsPlayed/3600.0, 2),
 			"ships_lost_count":          shipsLost,
+			"ships_lost_per_hour":       calcRatePerHour(shipsLost, secondsPlayed),
 			"total_death_damage":        totalDeathDamage,
 			"npcs_engaged_count":        npcsEngaged,
 			"npcs_destroyed_count":      npcsDestroyed,
@@ -1581,6 +1606,7 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 			"tokens_in":                 tokensIn,
 			"tokens_out":                tokensOut,
 			"tokens_cached":             tokensCached,
+			"cache_hit_rate":            calcCacheHitRate(tokensIn, tokensCached),
 			"updated_at":                updatedAt,
 		})
 	}
@@ -1668,6 +1694,7 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 		"characters_tracked":    len(summaries),
 		"hours_played":          roundTo(totalSeconds/3600.0, 2),
 		"ships_lost":            totalShipsLost,
+		"ships_lost_per_hour":   calcRatePerHour(totalShipsLost, totalSeconds),
 		"total_death_damage":    roundTo(totalDeathDmg, 1),
 		"npcs_engaged":          totalNPCsEngaged,
 		"npcs_destroyed":        totalNPCsDestroyed,
@@ -1687,6 +1714,7 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 		"tokens_out":            fleetTokOut,
 		"tokens_cached":         fleetTokCached,
 		"tokens_thinking":       fleetTokThink,
+		"cache_hit_rate":        calcCacheHitRate(fleetTokIn, fleetTokCached),
 	}
 
 	return map[string]any{
@@ -1953,6 +1981,7 @@ func (m *MemoryDB) listTokenUsageByRunner() ([]map[string]any, error) {
 			"tokens_out":      tOut,
 			"tokens_cached":   tCached,
 			"tokens_thinking": tThink,
+			"cache_hit_rate":  calcCacheHitRate(tIn, tCached),
 		})
 	}
 	return out, rows.Err()
@@ -1989,6 +2018,7 @@ func (m *MemoryDB) listTokenUsageByModel() ([]map[string]any, error) {
 			"tokens_out":      tOut,
 			"tokens_cached":   tCached,
 			"tokens_thinking": tThink,
+			"cache_hit_rate":  calcCacheHitRate(tIn, tCached),
 		})
 	}
 	return out, rows.Err()
@@ -2024,6 +2054,7 @@ func (m *MemoryDB) listTokenUsageByThinking() ([]map[string]any, error) {
 			"tokens_out":      tOut,
 			"tokens_cached":   tCached,
 			"tokens_thinking": tThink,
+			"cache_hit_rate":  calcCacheHitRate(tIn, tCached),
 		})
 	}
 	return out, rows.Err()
@@ -2075,6 +2106,7 @@ func (m *MemoryDB) listStatTokenUsage(charID string, limit int) ([]map[string]an
 			"tokens_out":      tOut,
 			"tokens_cached":   tCached,
 			"tokens_thinking": tThink,
+			"cache_hit_rate":  calcCacheHitRate(tIn, tCached),
 			"turns":           turns,
 			"updated_at":      updatedAt,
 		})

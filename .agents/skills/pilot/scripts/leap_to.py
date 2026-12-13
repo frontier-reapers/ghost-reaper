@@ -36,16 +36,55 @@ ZERO_INPUT: dict[str, float] = {
 }
 
 
+PREFLIGHT_ABORT_PREFIXES: tuple[str, ...] = (
+    "no_leap_module:",
+    "leap_offline:",
+    "missing_leap_boosters:",
+    "leap_boosters_offline:",
+)
+
+
 def _c(cmd: str, args: dict[str, Any] | None = None, *, character: str | None, program: str | None) -> dict[str, Any]:
     return call(cmd, args or {}, character=character, program=program, timeout=20.0)
 
 
-def _find_leap_id(*, character: str | None, program: str | None) -> int | str | None:
+def _check_leap_readiness(*, character: str | None, program: str | None) -> tuple[int | str | None, str | None]:
+    """Verify an online Leap drive and at least one online Leap Booster are fitted."""
     mods = _c("list_modules", character=character, program=program).get("modules", [])
-    for m in mods:
-        if str(m.get("type_name") or "").strip().lower() == "leap" and m.get("online"):
-            return m["module_id"]
-    return None
+    leaps = [m for m in mods if str(m.get("type_name") or "").strip().lower() == "leap"]
+    if not leaps:
+        return None, "no_leap_module: no Leap module fitted on ship"
+    online_leaps = [m for m in leaps if m.get("online")]
+    if not online_leaps:
+        return None, "leap_offline: Leap module is fitted but offline (call set_module_online)"
+
+    boosters = [m for m in mods if str(m.get("type_name") or "").strip().lower() == "leap booster"]
+    if not boosters:
+        return (
+            None,
+            "missing_leap_boosters: Leap is online but 0 Leap Boosters are fitted "
+            "(Solo/Alone Spawn hulls omit Leap Boosters — fit Leap Boosters on facing='y-', "
+            "respawn at Crèche Public Spawn, or use Cast/Slingshot)",
+        )
+    online_boosters = [m for m in boosters if m.get("online")]
+    if not online_boosters:
+        non_aft = [
+            str((m.get("placement") or {}).get("facing"))
+            for m in boosters
+            if (m.get("placement") or {}).get("facing") not in (None, "y-")
+        ]
+        hint = f" (found facing={','.join(non_aft)} instead of 'y-')" if non_aft else ""
+        return (
+            None,
+            f"leap_boosters_offline: Leap Booster(s) fitted but offline{hint} "
+            "(mount on facing='y-' and online via set_module_online)",
+        )
+    return online_leaps[0]["module_id"], None
+
+
+def _find_leap_id(*, character: str | None, program: str | None) -> int | str | None:
+    leap_id, _ = _check_leap_readiness(character=character, program=program)
+    return leap_id
 
 
 def _target_metrics(
@@ -117,6 +156,19 @@ def _clear_cast_plot_if_suppressed(
     return False
 
 
+def _shell_heat_danger(*, character: str | None, program: str | None) -> str | None:
+    shell = _c("get_shell_status", character=character, program=program)
+    for eff in shell.get("effects") or []:
+        if str(eff.get("name") or "").strip().lower() == "heat":
+            if eff.get("immune"):
+                return None
+            triggered = bool(eff.get("triggered"))
+            grace = float(eff.get("grace") or 0.0)
+            if triggered or grace >= 0.70:
+                return f"shell_heat triggered={triggered} grace={grace:.2f}"
+    return None
+
+
 def _disengage_leap(leap_id: int | str | None, *, character: str | None, program: str | None) -> None:
     if leap_id is not None:
         try:
@@ -146,6 +198,8 @@ def leap_to(
     cap_resume_gj: float,
     fuel_floor: float = 50.0,
     allow_overheated: bool = False,
+    leap_verify_seconds: float = 6.0,
+    overheated_max_seconds: float = 60.0,
 ) -> dict[str, Any]:
     view = _c("get_view", character=character, program=program)
     if view.get("view") != "inflight":
@@ -159,22 +213,29 @@ def leap_to(
             except GameError:
                 pass
 
-    leap_id = _find_leap_id(character=character, program=program)
+    leap_id: int | str | None = None
     leap_engaged = False
+    leap_engaged_at: float | None = None
+    leap_confirmed_boost = False
+    last_act_flags: tuple[bool, bool] = (False, False)
+    overheated_sunlight_since: float | None = None
     leaps_used = 0
     low_fuel_warned = False
     last_fuel: float | None = None
     last_fuel_pct: float | None = None
     abort_reason: str | None = None
+    moved = False
     deadline = time.time() + max_seconds
 
     def _start_fly_to(dist_gap: float, go_around: bool = True) -> None:
+        nonlocal moved
         args: dict[str, Any]
         if ball_id:
             args = {"ball_id": ball_id, "distance": dist_gap, "go_around": go_around}
         else:
             assert xyz is not None
             args = {"ball_id": 0, "x": xyz[0], "y": xyz[1], "z": xyz[2], "distance": dist_gap, "go_around": go_around}
+        moved = True
         try:
             _c("fly_to", args, character=character, program=program)
         except GameError as exc:
@@ -185,10 +246,15 @@ def leap_to(
 
     try:
         dist, angle = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
+        leap_id, readiness_err = _check_leap_readiness(character=character, program=program)
         print(f"[leap_to] Initial dist={dist:.0f} m angle={angle:.1f} deg leap_id={leap_id}", flush=True)
 
+        if dist > stop_distance and readiness_err is not None:
+            print(f"[leap_to] Pre-flight check failed: {readiness_err}", flush=True)
+            abort_reason = readiness_err
+
         # Leap leg(s) while far from target
-        if leap_id is not None and dist > stop_distance:
+        if not abort_reason and leap_id is not None and dist > stop_distance:
             _start_fly_to(final_distance, go_around=True)
             align_wait_since = time.time()
             while time.time() < deadline:
@@ -201,13 +267,36 @@ def leap_to(
                 overheat_at = float(temp.get("overheat_at") or 500.0)
                 ext_k = float(temp.get("external") or 0.0)
                 int_k = float(temp.get("internal") or 0.0)
-                if (not allow_overheated and int_k >= overheat_at + 10.0 and ext_k >= overheat_at) or temp.get("state") == "critical":
-                    abort_reason = f"thermal_danger: ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K state={temp.get('state')}"
+                if temp.get("state") == "critical":
+                    abort_reason = f"thermal_danger: ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K state=critical"
                     break
+                if int_k >= overheat_at and ext_k >= overheat_at:
+                    if not allow_overheated:
+                        heat_danger = _shell_heat_danger(character=character, program=program)
+                        if int_k >= overheat_at + 10.0 or heat_danger:
+                            detail = heat_danger or f"int={int_k:.1f}K >= {overheat_at + 10.0:.0f}K"
+                            abort_reason = f"thermal_danger: {detail} ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K"
+                            break
+                    else:
+                        if overheated_sunlight_since is None:
+                            overheated_sunlight_since = time.time()
+                        heat_danger = _shell_heat_danger(character=character, program=program)
+                        if heat_danger:
+                            abort_reason = f"thermal_danger: {heat_danger} (ext={ext_k:.1f}K int={int_k:.1f}K)"
+                            break
+                        if int_k >= overheat_at + 25.0 or (time.time() - overheated_sunlight_since) >= overheated_max_seconds:
+                            abort_reason = (
+                                f"thermal_danger: --allow-overheated dash cap ({overheated_max_seconds:.0f}s / +25K) "
+                                f"exceeded in sunlight (ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K)"
+                            )
+                            break
+                else:
+                    overheated_sunlight_since = None
 
                 dist, angle = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
                 ship = _c("get_ship_state", character=character, program=program)
                 speed = float(ship.get("speed") or 0.0)
+                max_speed = max(45.0, float(ship.get("max_speed") or 78.0))
                 vitals = _c("get_vitals", character=character, program=program)
                 cap = float(vitals.get("capacitor") or 0.0)
                 fuel = float(vitals.get("fuel") or 0.0)
@@ -234,6 +323,26 @@ def leap_to(
                     break
 
                 if leap_engaged:
+                    if speed > max_speed + 40.0:
+                        leap_confirmed_boost = True
+                    elif (
+                        not leap_confirmed_boost
+                        and leap_engaged_at is not None
+                        and (time.time() - leap_engaged_at) >= leap_verify_seconds
+                    ):
+                        print(
+                            f"[leap_to] Leap ineffective (speed={speed:.1f} <= max_speed={max_speed:.1f}+40); aborting!",
+                            flush=True,
+                        )
+                        _disengage_leap(leap_id, character=character, program=program)
+                        leap_engaged = False
+                        abort_reason = (
+                            f"leap_ineffective: speed={speed:.1f} m/s did not exceed sublight "
+                            f"max_speed={max_speed:.1f} m/s within {leap_verify_seconds:.0f}s "
+                            f"(held={last_act_flags[0]}, active={last_act_flags[1]})"
+                        )
+                        break
+
                     clear, blocker = _ahead_clear(min_clear_m=max(1500.0, speed * 1.5), character=character, program=program)
                     if not clear:
                         print(f"[leap_to] Obstacle ahead ({blocker}); disengaging Leap!", flush=True)
@@ -255,6 +364,10 @@ def leap_to(
                                 act = _c("activate_module", {"module_id": leap_id}, character=character, program=program)
                                 if act.get("held") or act.get("active"):
                                     leap_engaged = True
+                                    moved = True
+                                    leap_engaged_at = time.time()
+                                    leap_confirmed_boost = False
+                                    last_act_flags = (bool(act.get("held")), bool(act.get("active")))
                                     leaps_used += 1
                                     print(f"[leap_to] Leap #{leaps_used} ENGAGED at dist={dist:.0f} m angle={angle:.1f} deg cap={cap:.1f} GJ", flush=True)
                             except GameError as exc:
@@ -294,14 +407,15 @@ def leap_to(
     finally:
         if leap_engaged:
             _disengage_leap(leap_id, character=character, program=program)
-        try:
-            _c("set_flight_input", ZERO_INPUT, character=character, program=program)
-        except GameError:
-            pass
-        try:
-            _c("stop", character=character, program=program)
-        except GameError:
-            pass
+        if moved:
+            try:
+                _c("set_flight_input", ZERO_INPUT, character=character, program=program)
+            except GameError:
+                pass
+            try:
+                _c("stop", character=character, program=program)
+            except GameError:
+                pass
 
     final_dist, _ = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
     try:
@@ -336,7 +450,13 @@ def main() -> int:
     parser.add_argument("--cap-floor-gj", type=float, default=75.0)
     parser.add_argument("--cap-resume-gj", type=float, default=105.0)
     parser.add_argument("--fuel-floor", type=float, default=50.0, help="Abort transit if fuel drops to or below this kg")
-    parser.add_argument("--allow-overheated", action="store_true", help="Only abort at critical (>=1500K) for thermal evacuation")
+    parser.add_argument(
+        "--allow-overheated",
+        action="store_true",
+        help="Allow short thermal dashes (<= --overheated-max-seconds; aborts on Shell heat grace>=0.70 / triggered / +25K)",
+    )
+    parser.add_argument("--leap-verify-seconds", type=float, default=6.0, help="Abort if Leap fails to boost above sublight max_speed within N s")
+    parser.add_argument("--overheated-max-seconds", type=float, default=60.0, help="Max sunlit dash duration when --allow-overheated is set (s)")
     args = parser.parse_args()
 
     xyz = None
@@ -358,8 +478,13 @@ def main() -> int:
             cap_resume_gj=args.cap_resume_gj,
             fuel_floor=args.fuel_floor,
             allow_overheated=args.allow_overheated,
+            leap_verify_seconds=max(1.0, args.leap_verify_seconds),
+            overheated_max_seconds=max(5.0, args.overheated_max_seconds),
         )
         print(json.dumps(res, indent=2))
+        abort_reason = str(res.get("abort_reason") or "")
+        if abort_reason.startswith(PREFLIGHT_ABORT_PREFIXES):
+            return 2
         return 0
     except GameError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

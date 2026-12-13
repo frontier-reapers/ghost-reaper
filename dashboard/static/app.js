@@ -32,6 +32,9 @@ const state = {
   activityDialogTriggerEl: null,
   toastTimer: null,
   dismissedUpdateVersion: null,
+  alertAudioMuted: localStorage.getItem("ghostReaperAlertMuted") === "1",
+  seenAlertKeys: new Set(),
+  hasLoadedAlertsOnce: false,
   intel: {
     activeSubTab: "systems",
     summary: null,
@@ -221,6 +224,74 @@ function tokCell(val) {
   };
 }
 
+function calcCacheHitRate(tokensIn, tokensCached) {
+  const inTok = Number(tokensIn || 0);
+  const cached = Number(tokensCached || 0);
+  const denom = inTok + cached;
+  if (!Number.isFinite(denom) || denom <= 0) return null;
+  return Math.min(100, Math.max(0, (cached / denom) * 100));
+}
+
+function fmtCacheHitRate(tokensIn, tokensCached, precomputed = null, decimals = 1) {
+  const denom = Number(tokensIn || 0) + Number(tokensCached || 0);
+  let rate = null;
+  if (precomputed !== null && precomputed !== undefined && Number.isFinite(Number(precomputed)) && denom > 0) {
+    rate = Math.min(100, Math.max(0, Number(precomputed)));
+  } else {
+    rate = calcCacheHitRate(tokensIn, tokensCached);
+  }
+  if (rate === null) return "--";
+  return `${rate.toFixed(decimals)}%`;
+}
+
+function cacheHitCell(row) {
+  const inTok = Number((row && row.tokens_in) || 0);
+  const cached = Number((row && row.tokens_cached) || 0);
+  const denom = inTok + cached;
+  const text = fmtCacheHitRate(inTok, cached, row ? row.cache_hit_rate : null, 1);
+  const exactPct = fmtCacheHitRate(inTok, cached, row ? row.cache_hit_rate : null, 2);
+  return {
+    text,
+    title: denom > 0 ? `${exactPct} (${cached.toLocaleString()} / ${denom.toLocaleString()} prompt tokens)` : "No prompt tokens recorded",
+    className: "num tech",
+  };
+}
+
+function fmtDurShort(seconds) {
+  const s = Number(seconds || 0);
+  if (!Number.isFinite(s) || s <= 0) return "0s";
+  if (s >= 3600) return `${(s / 3600).toFixed(1)}h`;
+  if (s >= 60) return `${Math.round(s / 60)}m`;
+  return `${Math.round(s)}s`;
+}
+
+function calcWaitPct(run) {
+  const waitSec = Number((run && run.wait_seconds) || 0);
+  if (!Number.isFinite(waitSec) || waitSec <= 0 || !run || !run.started_at) return null;
+  const startMs = Date.parse(run.started_at);
+  const endMs = run.finished_at ? Date.parse(run.finished_at) : Date.now();
+  const wallSec = (endMs - startMs) / 1000;
+  if (!Number.isFinite(wallSec) || wallSec <= 0) return null;
+  return Math.min(100, Math.max(0, (waitSec / wallSec) * 100));
+}
+
+function fmtRunLoopHealth(run) {
+  if (!run) return "";
+  const parts = [];
+  const tools = Number(run.tool_calls || 0);
+  const errs = Number(run.tool_errors || 0);
+  if (tools > 0) {
+    const errPct = ((errs / tools) * 100).toFixed(1);
+    parts.push(`${tools.toLocaleString()} tools (${errPct}% err)`);
+  }
+  const waitSec = Number(run.wait_seconds || 0);
+  if (waitSec > 0) {
+    const wp = calcWaitPct(run);
+    parts.push(wp !== null ? `wait ${wp.toFixed(0)}% (${fmtDurShort(waitSec)})` : `wait ${fmtDurShort(waitSec)}`);
+  }
+  return parts.join(" · ");
+}
+
 function numCell(val) {
   const n = Number(val || 0);
   return {
@@ -280,7 +351,13 @@ function renderStatistics() {
 
   const fleetCells = [
     makeStatCell("HOURS PLAYED", `${fmtNum(f.hours_played, 2)} h`),
-    makeStatCell("SHIPS LOST", String(f.ships_lost || 0), `${fmtNum(f.total_death_damage, 0)} death dmg`),
+    makeStatCell(
+      "SHIPS LOST",
+      String(f.ships_lost || 0),
+      (f.hours_played || 0) > 0
+        ? `${fmtNum(f.ships_lost_per_hour, 2)}/h · ${fmtNum(f.total_death_damage, 0)} death dmg`
+        : `${fmtNum(f.total_death_damage, 0)} death dmg`
+    ),
     makeStatCell("NPCS ENGAGED", String(f.npcs_engaged || 0), `${f.npcs_destroyed || 0} destroyed · ${fmtNum(f.npc_damage_dealt, 0)} dmg`),
     makeStatCell("ROCKS MINED", String(f.rocks_mined || 0), `${fmtNum(f.volume_mined_m3, 1)} m³`),
     makeStatCell("ITEMS MFG", fmtNum(f.items_manufactured, 0)),
@@ -292,10 +369,15 @@ function renderStatistics() {
     makeStatCell("TOKENS IN", fmtTokens(f.tokens_in), `${Number(f.tokens_in || 0).toLocaleString()} exact`),
     makeStatCell("TOKENS OUT", fmtTokens(f.tokens_out), `${Number(f.tokens_out || 0).toLocaleString()} exact`),
     makeStatCell("TOKENS CACHED", fmtTokens(f.tokens_cached), `${Number(f.tokens_cached || 0).toLocaleString()} exact`),
+    makeStatCell(
+      "CACHE HIT RATE",
+      fmtCacheHitRate(f.tokens_in, f.tokens_cached, f.cache_hit_rate),
+      `${fmtTokens(f.tokens_cached)} / ${fmtTokens((f.tokens_in || 0) + (f.tokens_cached || 0))} prompt`
+    ),
   ];
   for (const c of fleetCells) fleetEl.appendChild(c);
 
-  const fmtModel = (m) => (m && String(m).trim() ? String(m) : "(default)");
+  const fmtModel = (m) => (m && String(m).trim() ? String(m).trim() : "(default)");
   const fmtThink = (t) => (t && String(t).trim() ? String(t).toUpperCase() : "(default)");
   if (tokensEl && (byRunner.length || byModel.length || byThinking.length || recentRuns.length)) {
     tokensEl.classList.remove("hidden");
@@ -304,7 +386,7 @@ function renderStatistics() {
         el("h3", { text: "AI TOKEN USAGE" }),
         el("span", {
           class: "muted small tech",
-          text: `In ${fmtTokens(f.tokens_in)} · Out ${fmtTokens(f.tokens_out)} · Cached ${fmtTokens(f.tokens_cached)} · Thinking ${fmtTokens(f.tokens_thinking)}`,
+          text: `In ${fmtTokens(f.tokens_in)} · Out ${fmtTokens(f.tokens_out)} · Cached ${fmtTokens(f.tokens_cached)} · Cache Hit ${fmtCacheHitRate(f.tokens_in, f.tokens_cached, f.cache_hit_rate)} · Thinking ${fmtTokens(f.tokens_thinking)}`,
         }),
       ])
     );
@@ -319,6 +401,7 @@ function renderStatistics() {
             { text: "In", className: "num" },
             { text: "Out", className: "num" },
             { text: "Cached", className: "num" },
+            { text: "Hit %", className: "num" },
             { text: "Think", className: "num" },
           ],
           byModel.map((r) => [
@@ -328,6 +411,7 @@ function renderStatistics() {
             tokCell(r.tokens_in),
             tokCell(r.tokens_out),
             tokCell(r.tokens_cached),
+            cacheHitCell(r),
             tokCell(r.tokens_thinking),
           ])
         ),
@@ -339,6 +423,7 @@ function renderStatistics() {
             { text: "In", className: "num" },
             { text: "Out", className: "num" },
             { text: "Cached", className: "num" },
+            { text: "Hit %", className: "num" },
             { text: "Think", className: "num" },
           ],
           byThinking.map((r) => [
@@ -347,6 +432,7 @@ function renderStatistics() {
             tokCell(r.tokens_in),
             tokCell(r.tokens_out),
             tokCell(r.tokens_cached),
+            cacheHitCell(r),
             tokCell(r.tokens_thinking),
           ])
         ),
@@ -358,6 +444,7 @@ function renderStatistics() {
             { text: "In", className: "num" },
             { text: "Out", className: "num" },
             { text: "Cached", className: "num" },
+            { text: "Hit %", className: "num" },
             { text: "Think", className: "num" },
           ],
           byRunner.map((r) => [
@@ -366,6 +453,7 @@ function renderStatistics() {
             tokCell(r.tokens_in),
             tokCell(r.tokens_out),
             tokCell(r.tokens_cached),
+            cacheHitCell(r),
             tokCell(r.tokens_thinking),
           ])
         ),
@@ -381,6 +469,7 @@ function renderStatistics() {
             { text: "In", className: "num" },
             { text: "Out", className: "num" },
             { text: "Cached", className: "num" },
+            { text: "Hit %", className: "num" },
           ],
           recentRuns.slice(0, 15).map((r) => [
             fmtUtc(r.updated_at),
@@ -392,6 +481,7 @@ function renderStatistics() {
             tokCell(r.tokens_in),
             tokCell(r.tokens_out),
             tokCell(r.tokens_cached),
+            cacheHitCell(r),
           ])
         ),
       ])
@@ -425,7 +515,13 @@ function renderStatistics() {
 
     const grid = el("div", { class: "stats-char-grid" }, [
       makeStatCell("Hours Played", `${fmtNum(ch.hours_played, 2)} h`),
-      makeStatCell("Ships Lost", String(ch.ships_lost_count || 0), `Death dmg: ${fmtNum(ch.total_death_damage, 0)}`),
+      makeStatCell(
+        "Ships Lost",
+        String(ch.ships_lost_count || 0),
+        (ch.hours_played || 0) > 0
+          ? `${fmtNum(ch.ships_lost_per_hour, 2)}/h · Death dmg: ${fmtNum(ch.total_death_damage, 0)}`
+          : `Death dmg: ${fmtNum(ch.total_death_damage, 0)}`
+      ),
       makeStatCell("NPCs Engaged", String(ch.npcs_engaged_count || 0), `${ch.npcs_destroyed_count || 0} kills · ${fmtNum(ch.npc_damage_dealt, 0)} dmg`),
       makeStatCell("Rocks Mined", String(ch.rocks_mined_count || 0), `${fmtNum(ch.volume_mined_m3, 1)} m³`),
       makeStatCell("Items Manufactured", fmtNum(ch.items_manufactured_count, 0), `${ch.manufacturing_runs_count || 0} runs`),
@@ -439,7 +535,7 @@ function renderStatistics() {
       makeStatCell(
         "AI Tokens",
         `${fmtTokens(ch.tokens_in)} / ${fmtTokens(ch.tokens_out)}`,
-        `in / out · ${fmtTokens(ch.tokens_cached)} cached`
+        `in / out · ${fmtTokens(ch.tokens_cached)} cached (${fmtCacheHitRate(ch.tokens_in, ch.tokens_cached, ch.cache_hit_rate)} hit)`
       ),
     ]);
 
@@ -515,7 +611,7 @@ function renderStatistics() {
         ),
         makeDetailTable(
           "Token Usage",
-          ["Updated (UTC)", "CLI", "Model", "Thinking", "Turns", "In", "Out", "Cached"],
+          ["Updated (UTC)", "CLI", "Model", "Thinking", "Turns", "In", "Out", "Cached", { text: "Hit %", className: "num" }],
           (ch.token_usage_logs || []).map((r) => [
             fmtUtc(r.updated_at),
             String(r.runner_id || "--").toUpperCase(),
@@ -525,6 +621,7 @@ function renderStatistics() {
             Number(r.tokens_in || 0).toLocaleString(),
             Number(r.tokens_out || 0).toLocaleString(),
             Number(r.tokens_cached || 0).toLocaleString(),
+            cacheHitCell(r),
           ])
         ),
       ]);
@@ -700,10 +797,208 @@ function renderOverview() {
   }
 
   renderUpdateStatus(ov.update);
+  renderFleetAlerts(ov.alerts || {}, ov.alerts_summary || {});
   renderCharacters(ov.characters || [], ov.pairings || []);
   renderEvents(ov.events || []);
   syncAgentCharacterOptions(ov.characters || []);
   syncObjectiveCharacterDatalist(ov.characters || []);
+}
+
+const ALERT_SVG_PATHS = {
+  heat: "M8 1.2C8 1.2 11.8 4.4 11.8 7.8C11.8 10.6 9.9 12.8 8 12.8C6.1 12.8 4.2 10.6 4.2 7.8C4.2 6.2 5.1 4.6 5.9 3.7C5.9 5 6.8 5.6 7.4 5.6C6.9 4 8 1.2 8 1.2ZM8 7.5C7 8.4 6.6 9.3 6.8 10.4C7 11.2 7.5 11.6 8 11.6C8.6 11.6 9.2 11 9.2 10C9.2 9 8.6 8.1 8 7.5Z",
+  strain: "M8 2A6 6 0 1 1 2.7 5.1L4.1 5.9A4.4 4.4 0 1 0 8 3.6V5.5L5.2 3L8 0.5V2ZM8 6.4A1.6 1.6 0 1 1 6.4 8A1.6 1.6 0 0 1 8 6.4Z",
+  corruption: "M8 2.2A2.4 2.4 0 0 1 10.2 5.4L8.8 6.2A0.9 0.9 0 0 0 7.2 6.2L5.8 5.4A2.4 2.4 0 0 1 8 2.2ZM3.1 10.8A2.4 2.4 0 0 1 5.1 7.2L6.5 8A0.9 0.9 0 0 0 7.3 9.4V11A2.4 2.4 0 0 1 3.1 10.8ZM12.9 10.8A2.4 2.4 0 0 1 8.7 11V9.4A0.9 0.9 0 0 0 9.5 8L10.9 7.2A2.4 2.4 0 0 1 12.9 10.8Z",
+  combat: "M7.2 1.2H8.8V3.4A4.6 4.6 0 0 1 12.6 7.2H14.8V8.8H12.6A4.6 4.6 0 0 1 8.8 12.6V14.8H7.2V12.6A4.6 4.6 0 0 1 3.4 8.8H1.2V7.2H3.4A4.6 4.6 0 0 1 7.2 3.4V1.2ZM8 5A3 3 0 1 0 11 8A3 3 0 0 0 8 5ZM8 6.8A1.2 1.2 0 1 1 6.8 8A1.2 1.2 0 0 1 8 6.8Z",
+  fuel: "M8 1.5C8 1.5 12.5 6.4 12.5 9.8A4.5 4.5 0 0 1 3.5 9.8C3.5 6.4 8 1.5 8 1.5ZM6.4 9.8A1.6 1.6 0 0 0 8 11.4V10.1A0.8 0.8 0 0 1 7.2 9.3H6.4V9.8Z",
+  overload: "M8 1.8L14.4 13.2H1.6L8 1.8ZM7.2 6V9.6H8.8V6H7.2ZM7.2 10.8V12.2H8.8V10.8H7.2Z",
+  respawn: "M8 1.8A4.8 4.8 0 0 1 12.8 6.6C12.8 8.4 11.9 9.7 11 10.4V12.6H5V10.4C4.1 9.7 3.2 8.4 3.2 6.6A4.8 4.8 0 0 1 8 1.8ZM6.2 6.8A1 1 0 1 0 7.2 7.8A1 1 0 0 0 6.2 6.8ZM9.8 6.8A1 1 0 1 0 10.8 7.8A1 1 0 0 0 9.8 6.8ZM6 13.4H10V14.6H6V13.4Z",
+  client_hung: "M8 1.6A6.4 6.4 0 1 1 1.6 8A6.4 6.4 0 0 1 8 1.6ZM7.2 4.2V8.4L10.4 10.2L11.2 8.9L8.8 7.5V4.2H7.2Z",
+};
+
+function makeAlertIconSvg(hazard) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("fill", "currentColor");
+  path.setAttribute("d", ALERT_SVG_PATHS[hazard] || ALERT_SVG_PATHS.overload);
+  svg.appendChild(path);
+  return svg;
+}
+
+function playAlertChime(tier) {
+  if (state.alertAudioMuted) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const freqs = tier === "black" ? [880, 660, 990] : [740, 580];
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(f, now + idx * 0.13);
+      gain.gain.setValueAtTime(0.08, now + idx * 0.13);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.13 + 0.11);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.13);
+      osc.stop(now + idx * 0.13 + 0.12);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 700);
+  } catch {
+    // Ignore autoplay / audio context restrictions.
+  }
+}
+
+function maybeNotifyNewAlerts(alertsMap) {
+  const currentKeys = new Set();
+  let highestNewTier = "";
+  const rank = (t) => (t === "black" ? 3 : t === "red" ? 2 : t === "yellow" ? 1 : 0);
+  const newSummaries = [];
+
+  for (const [cid, st] of Object.entries(alertsMap || {})) {
+    for (const al of (st && st.alerts) || []) {
+      if (al.acked) continue;
+      const key = `${cid}:${al.hazard}:${al.tier}`;
+      currentKeys.add(key);
+      if (state.hasLoadedAlertsOnce && !state.seenAlertKeys.has(key) && rank(al.tier) >= 2) {
+        if (rank(al.tier) > rank(highestNewTier)) highestNewTier = al.tier;
+        newSummaries.push(`${st.character_name || cid}: ${al.title}`);
+      }
+    }
+  }
+  state.seenAlertKeys = currentKeys;
+  state.hasLoadedAlertsOnce = true;
+
+  if (highestNewTier) {
+    playAlertChime(highestNewTier);
+    if (!state.alertAudioMuted && typeof Notification === "function" && Notification.permission === "granted") {
+      try {
+        new Notification(`Ghost Reaper ${highestNewTier.toUpperCase()} ALERT`, {
+          body: newSummaries.slice(0, 3).join(" | "),
+        });
+      } catch {
+        // Ignore notification errors.
+      }
+    }
+  }
+}
+
+function updateAlertMuteButton() {
+  const btn = document.getElementById("alertMuteBtn");
+  if (!btn) return;
+  btn.textContent = state.alertAudioMuted ? "ALERT AUDIO: MUTED" : "ALERT AUDIO: ON";
+  btn.classList.toggle("badge-warn", state.alertAudioMuted);
+}
+
+async function ackOrReleaseAlert(charId, hazard, currentlyAcked) {
+  try {
+    const endpoint = currentlyAcked ? "release" : "ack";
+    const body = currentlyAcked
+      ? { hazard }
+      : { hazard, ttl_seconds: 180, by: "operator", note: "Acknowledged in dashboard" };
+    await fetchJSON(`/api/characters/${encodeURIComponent(charId)}/alerts/${endpoint}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    showToast(`${currentlyAcked ? "RELEASED" : "ACKED"} ${hazard.toUpperCase()} ALERT`);
+    await loadOverview();
+  } catch (err) {
+    showToast(`ALERT ACTION FAILED: ${err.message}`);
+  }
+}
+
+async function toggleCharacterAutoSteer(charId, nextEnabled) {
+  try {
+    await fetchJSON(`/api/characters/${encodeURIComponent(charId)}/alerts/settings`, {
+      method: "PUT",
+      body: JSON.stringify({ auto_steer: nextEnabled }),
+    });
+    showToast(`AUTO-STEER ${nextEnabled ? "ENABLED" : "PAUSED"}`);
+    await loadOverview();
+  } catch (err) {
+    showToast(`AUTO-STEER UPDATE FAILED: ${err.message}`);
+  }
+}
+
+function renderFleetAlerts(alertsMap, summary) {
+  maybeNotifyNewAlerts(alertsMap);
+  updateAlertMuteButton();
+
+  const pill = document.getElementById("fleetAlertPill");
+  const banner = document.getElementById("fleetAlertBanner");
+  const total = Number(summary.total_alerts || 0);
+  const highest = String(summary.highest_tier || "");
+
+  if (pill) {
+    if (total > 0 && highest) {
+      pill.className = `alert-pill alert-${highest}`;
+      pill.textContent = "";
+      pill.appendChild(makeAlertIconSvg(highest === "black" ? "respawn" : highest === "red" ? "combat" : "heat"));
+      const unacked = Number(summary.unacked_alerts || 0);
+      pill.appendChild(
+        document.createTextNode(
+          `${highest.toUpperCase()} ALERT · ${total}${unacked < total ? ` (${unacked} UNACKED)` : ""}`
+        )
+      );
+      pill.onclick = () => switchTab("characters");
+    } else {
+      pill.className = "alert-pill hidden";
+      pill.textContent = "";
+    }
+  }
+
+  if (banner) {
+    const urgent = [];
+    for (const [cid, st] of Object.entries(alertsMap || {})) {
+      for (const al of (st && st.alerts) || []) {
+        if (al.tier === "red" || al.tier === "black") {
+          urgent.push({ cid, cname: st.character_name || cid, al });
+        }
+      }
+    }
+    urgent.sort((a, b) => (a.al.tier === b.al.tier ? 0 : a.al.tier === "black" ? -1 : 1));
+
+    if (urgent.length > 0) {
+      const topTier = urgent[0].al.tier;
+      banner.className = `banner banner-alert alert-${topTier}`;
+      banner.textContent = "";
+      const itemsWrap = el("div", { class: "banner-alert-items" }, [
+        el("strong", { text: `${topTier.toUpperCase()} FLEET ALERT:` }),
+        ...urgent.slice(0, 5).map(({ cid, cname, al }) =>
+          el(
+            "button",
+            {
+              class: `alert-chip alert-${al.tier}${al.acked ? " alert-acked" : ""}`,
+              type: "button",
+              title: `${cname} — ${al.title}: ${al.detail}${al.skill ? ` (Skill: ${al.skill})` : ""}`,
+              onclick: () => {
+                switchTab("characters");
+                const card = document.querySelector(`[data-alert-char="${CSS.escape(String(cid))}"]`);
+                if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+              },
+            },
+            [
+              makeAlertIconSvg(al.hazard),
+              el("span", { text: `${cname}: ${al.hazard.toUpperCase()}` }),
+              al.acked ? el("span", { class: "alert-chip-ack", text: "ACK" }) : null,
+            ]
+          )
+        ),
+      ]);
+      banner.appendChild(itemsWrap);
+      if (urgent.length > 5) {
+        banner.appendChild(el("span", { class: "tech small", text: `+${urgent.length - 5} more` }));
+      }
+    } else {
+      banner.className = "banner banner-alert hidden";
+      banner.textContent = "";
+    }
+  }
 }
 
 const DEFAULT_REQUIRED_PAIR_SCOPES = [
@@ -1433,6 +1728,11 @@ function renderCharacters(characters, pairings = []) {
     const shipsNearby = (live.ships && live.ships.ships) || [];
     const objectives = (live.objectives && live.objectives.objectives) || [];
     const errors = live.errors || {};
+    const alertsMap = (state.overview && state.overview.alerts) || {};
+    const charAlertState = alertsMap[String(ch.character_id)] || null;
+    const activeCharAlerts = (charAlertState && charAlertState.alerts) || [];
+    const highestCharTier = (charAlertState && charAlertState.highest_tier) || "";
+    const autoSteerEnabled = charAlertState ? charAlertState.auto_steer !== false : true;
     const pairing = pairingMap.get(String(ch.character_id)) || null;
     const isNotPaired = Object.values(errors).some((m) => String(m).includes("not_paired"));
     const isDisconnected = pairing && pairing.status === "disconnected";
@@ -1692,6 +1992,15 @@ function renderCharacters(characters, pairings = []) {
         })
       );
     }
+    footerActions.push(
+      el("button", {
+        class: `btn btn-xs ${autoSteerEnabled ? "btn-ghost" : "badge-warn"}`,
+        type: "button",
+        title: "Toggle imperative alert steering interrupts for this pilot",
+        text: autoSteerEnabled ? "AUTO-STEER: ON" : "AUTO-STEER: OFF",
+        onclick: () => toggleCharacterAutoSteer(ch.character_id, !autoSteerEnabled),
+      })
+    );
     footerActions.push(toggleBtn);
 
     const activity = resolveCharacterActivity(ch, {
@@ -1734,6 +2043,46 @@ function renderCharacters(characters, pairings = []) {
       activity.detail ? el("div", { class: "char-activity-detail small", text: activity.detail }) : null,
     ]);
 
+    const alertRail = activeCharAlerts.length
+      ? el(
+          "div",
+          { class: "alert-icon-rail", role: "group", "aria-label": "Active hazard alerts" },
+          activeCharAlerts.map((al) => {
+            const skillNote = al.skill ? ` | Skill: ${al.skill}` : "";
+            const ackNote = al.acked ? ` | ACKED (${al.ack_by || "agent"}) until ${fmtUtc(al.ack_until)}` : "";
+            const reflexNote =
+              charAlertState && charAlertState.last_reflex && charAlertState.last_reflex.summary
+                ? ` | Last Reflex: ${charAlertState.last_reflex.summary}`
+                : "";
+            return el(
+              "button",
+              {
+                class: `alert-chip alert-${al.tier}${al.acked ? " alert-acked" : ""}`,
+                type: "button",
+                title: `[${al.tier.toUpperCase()}] ${al.title}: ${al.detail}${skillNote}${ackNote}${reflexNote}. Click to ${al.acked ? "release" : "acknowledge (180s)"}.`,
+                onclick: () => ackOrReleaseAlert(ch.character_id, al.hazard, !!al.acked),
+              },
+              [
+                makeAlertIconSvg(al.hazard),
+                el("span", { class: "alert-chip-tier", text: al.tier.toUpperCase() }),
+                el("span", { text: al.hazard.toUpperCase() }),
+                al.acked ? el("span", { class: "alert-chip-ack", text: "ACK" }) : null,
+              ]
+            );
+          })
+        )
+      : null;
+
+    const lastReflex = charAlertState && charAlertState.last_reflex && charAlertState.last_reflex.ran
+      ? charAlertState.last_reflex
+      : null;
+    const reflexBox = lastReflex
+      ? el("div", { class: "char-reflex-note" }, [
+          el("strong", { text: `LAST REFLEX (${fmtUtc(lastReflex.at)}): ` }),
+          el("span", { text: lastReflex.summary || lastReflex.outcome || "executed" }),
+        ])
+      : null;
+
     const cardChildren = [
       el("div", { class: "char-header" }, [
         el("div", {}, [
@@ -1745,6 +2094,8 @@ function renderCharacters(characters, pairings = []) {
         ]),
         el("span", { class: "tech muted small", text: `#${ch.character_id}` }),
       ]),
+      alertRail,
+      reflexBox,
       activityBox,
       el("div", { class: "badge-row" }, badges),
       el("div", { class: "metrics-grid" }, [
@@ -2000,13 +2351,16 @@ function renderCharacters(characters, pairings = []) {
         flightMode,
         castLabel
       );
-    const cardClass = !ch.connected
+    let cardClass = !ch.connected
       ? "char-card offline"
       : isActive
         ? "char-card active"
         : "char-card inactive";
-    const cardAttrs = { class: cardClass };
-    if (ch.connected && isActive) {
+    if (highestCharTier) {
+      cardClass += ` alert-tier-${highestCharTier}`;
+    }
+    const cardAttrs = { class: cardClass, "data-alert-char": String(ch.character_id) };
+    if (ch.connected && isActive && highestCharTier !== "black") {
       cardAttrs.style = `animation-delay: -${((Date.now() % 1800) / 1000).toFixed(3)}s`;
     }
     grid.appendChild(el("article", cardAttrs, cardChildren));
@@ -3906,9 +4260,13 @@ function renderRuns() {
       Boolean(r.ralph_loop),
       Boolean(r.ralph_loop_active),
       r.ralph_restarts || 0,
+      r.ralph_last_reason || "",
       r.tokens_in || 0,
       r.tokens_out || 0,
       r.tokens_cached || 0,
+      r.tool_calls || 0,
+      r.tool_errors || 0,
+      Math.round(r.wait_seconds || 0),
       r.pending_decision ? r.pending_decision.question || "1" : "",
     ]),
   });
@@ -3946,6 +4304,16 @@ function renderRuns() {
         }
 
         const hasTok = (r.tokens_in || 0) > 0 || (r.tokens_out || 0) > 0 || (r.tokens_cached || 0) > 0;
+        const loopHealth = fmtRunLoopHealth(r);
+        const ralphReasons = Array.isArray(r.ralph_restart_reasons) && r.ralph_restart_reasons.length
+          ? r.ralph_restart_reasons.join(" | ")
+          : r.ralph_last_reason || "";
+        const ralphTitle = [
+          r.ralph_stop_reason || "Auto-restarts with same prompt on stop (halts after 3 stops in 5m)",
+          ralphReasons ? `Restart reasons: ${ralphReasons}` : "",
+        ]
+          .filter(Boolean)
+          .join(" — ");
         const item = el(
           "div",
           {
@@ -3972,7 +4340,7 @@ function renderRuns() {
                 r.ralph_loop
                   ? el("span", {
                       class: `badge ${r.ralph_loop_active ? "badge-info" : "badge-muted"}`,
-                      title: r.ralph_stop_reason || "Auto-restarts with same prompt on stop (halts after 3 stops in 5m)",
+                      title: ralphTitle,
                       text: r.ralph_loop_active
                         ? (r.ralph_restarts > 0 ? `RALPH #${r.ralph_restarts}` : "RALPH LOOP")
                         : (r.ralph_restarts > 0 ? `RALPH ENDED (${r.ralph_restarts})` : "RALPH ENDED"),
@@ -3981,9 +4349,12 @@ function renderRuns() {
                 hasTok
                   ? el("span", {
                       class: "muted small tech",
-                      text: `${fmtTokens(r.tokens_in)} in / ${fmtTokens(r.tokens_out)} out / ${fmtTokens(r.tokens_cached)} cached`,
+                      text: `${fmtTokens(r.tokens_in)} in / ${fmtTokens(r.tokens_out)} out / ${fmtTokens(r.tokens_cached)} cached${
+                        (r.tokens_cached || 0) > 0 ? ` (${fmtCacheHitRate(r.tokens_in, r.tokens_cached)} hit)` : ""
+                      }`,
                     })
                   : null,
+                loopHealth ? el("span", { class: "muted small tech", text: loopHealth }) : null,
                 el("span", { class: "muted small tech", text: fmtUtc(r.started_at) }),
               ]),
               el("div", { class: "run-item-prompt", text: r.prompt_name ? `[${r.prompt_name}] ${r.prompt}` : r.prompt }),
@@ -4024,19 +4395,23 @@ function updateStreamToolbar() {
     const thinkPart = run.thinking_level ? ` · thinking: ${run.thinking_level}` : "";
     const ralphPart = run.ralph_loop
       ? run.ralph_loop_active
-        ? ` · ralph: ACTIVE (${run.ralph_restarts || 0} restarts)`
+        ? ` · ralph: ACTIVE (${run.ralph_restarts || 0} restarts${run.ralph_last_reason ? `; last: ${run.ralph_last_reason}` : ""})`
         : ` · ralph: ENDED${run.ralph_stop_reason ? ` (${run.ralph_stop_reason})` : ""}`
       : "";
     const tokPart =
       (run.tokens_in || 0) > 0 || (run.tokens_out || 0) > 0 || (run.tokens_cached || 0) > 0
-        ? ` · tokens: ${fmtTokens(run.tokens_in)} in / ${fmtTokens(run.tokens_out)} out / ${fmtTokens(run.tokens_cached)} cached`
+        ? ` · tokens: ${fmtTokens(run.tokens_in)} in / ${fmtTokens(run.tokens_out)} out / ${fmtTokens(run.tokens_cached)} cached${
+            (run.tokens_cached || 0) > 0 ? ` (${fmtCacheHitRate(run.tokens_in, run.tokens_cached)} hit)` : ""
+          }`
         : "";
+    const loopHealth = fmtRunLoopHealth(run);
+    const healthPart = loopHealth ? ` · ${loopHealth}` : "";
     const mcpPart =
       Array.isArray(run.mcp_servers) && run.mcp_servers.length
         ? ` · mcps: ${run.mcp_servers.join(", ")}`
         : "";
     const logPart = run.log_path ? ` · log: ${run.log_path}` : "";
-    metaEl.textContent = `${run.command_preview}${modelPart}${thinkPart}${ralphPart}${mcpPart} · cwd: ${run.working_dir}${exitPart}${tokPart}${logPart}`;
+    metaEl.textContent = `${run.command_preview}${modelPart}${thinkPart}${ralphPart}${mcpPart} · cwd: ${run.working_dir}${exitPart}${tokPart}${healthPart}${logPart}`;
   }
   if (logLink) {
     if (run.log_path) {
@@ -4312,6 +4687,16 @@ function renderRunStream() {
         out.appendChild(el("div", { class: `stream-tool ${ev.is_error ? "error" : ""}`.trim() }, kids));
       } else if (ev.kind === "user_reply") {
         out.appendChild(el("div", { class: "stream-user-reply", text: `OPERATOR REPLY: ${ev.text || ""}` }));
+      } else if (ev.kind === "alert_steer") {
+        out.appendChild(
+          el("div", { class: "stream-alert-steer" }, [
+            el("div", {
+              class: "stream-alert-steer-head",
+              text: `IMPERATIVE ALERT STEER${ev.summary ? ` · ${ev.summary}` : ""}`,
+            }),
+            el("div", { text: ev.text || "" }),
+          ])
+        );
       } else if (ev.kind === "stderr" || ev.kind === "error") {
         out.appendChild(el("div", { class: "stream-error", text: ev.text || "Error" }));
       } else if (ev.kind === "result") {
@@ -5523,6 +5908,21 @@ function connectSSE() {
         }
         return;
       }
+      if (msg.type === "alerts_update") {
+        if (state.overview) {
+          if (!state.overview.alerts) state.overview.alerts = {};
+          if (msg.character_id && msg.state) {
+            state.overview.alerts[String(msg.character_id)] = msg.state;
+          }
+          if (msg.summary) {
+            state.overview.alerts_summary = msg.summary;
+          }
+          renderFleetAlerts(state.overview.alerts || {}, state.overview.alerts_summary || {});
+          renderCharacters(state.overview.characters || [], state.overview.pairings || []);
+        }
+        scheduleSSERefresh("overview", loadOverview, 400);
+        return;
+      }
       if (msg.type === "telemetry_update") {
         scheduleSSERefresh("overview", loadOverview, 250);
         if (state.activeTab === "statistics") {
@@ -5645,6 +6045,18 @@ setupTabs();
 setupDeleteDialog();
 setupRiderActivityDialog();
 setupFormsAndControls();
+const alertMuteBtn = document.getElementById("alertMuteBtn");
+if (alertMuteBtn) {
+  updateAlertMuteButton();
+  alertMuteBtn.addEventListener("click", () => {
+    state.alertAudioMuted = !state.alertAudioMuted;
+    localStorage.setItem("ghostReaperAlertMuted", state.alertAudioMuted ? "1" : "0");
+    updateAlertMuteButton();
+    if (!state.alertAudioMuted && typeof Notification === "function" && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+  });
+}
 loadOverview();
 loadMemories();
 loadStatistics();

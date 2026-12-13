@@ -1,0 +1,69 @@
+---
+name: transit
+description: Choose the optimal travel mode (Cast, Slingshot, Leap, or Sublight) via ETA cost-benefit analysis and run Loop 1 guarded transit scripts so long approaches never end the agent turn prematurely or waste hours slow-boating. Use before any intra-grid travel, when Leap is unavailable or ineffective, when planning a sublight approach, or when waiting on arrival.
+---
+
+# EVE Frontier Transit & Loop Continuity
+
+## 1. Transit Mode Cost-Benefit Matrix (Choose Mode BEFORE Moving)
+
+Never start a sublight approach blindly. First measure target distance (`get_direction(ball_id)` or Euclidean distance from `get_ship_state().position`) and `max_speed` (`get_ship_state().max_speed`), then compute:
+
+```text
+ETA (seconds) = max(0, distance_m - stop_distance_m) / max(1.0, max_speed_mps)
+```
+
+Pick the fastest safe mode in priority order:
+
+| Priority | Mode | When to Use | Guardrails & Failure Rule |
+|---|---|---|---|
+| **1** | **Cast / Slingshot** | Target `>= 15 km` (or any cross-grid/system move) and you have an online `Cast Vector Controller` + linked `Lantern` (`Cast Torch`) or a `Slingshot` | Filter out `- S1` / `- S2` / `Sun` targets. Require `get_cast_quote().arrival >= 1.0`, `fuel_short == false`, and `temperature_k < heat_limit_k`. |
+| **2** | **Leap (`leap_to.py`)** | Target `3 km – 250 km` intra-grid, `Leap` + `Leap Booster`(s) online, `warp_scrambled == false` | `leap_to.py` runs a pre-flight check for online `Leap` and `Leap Booster`s (exiting with code `2` and `missing_leap_boosters` / `leap_boosters_offline` / `no_leap_module` / `leap_offline` on Solo/Alone Spawn or unboosted hulls). If `Leap` aborts pre-flight, returns `held=true, active=false`, or fails to accelerate above sublight speed on Hop #1, **abort `Leap` immediately** and re-evaluate — do not loop `leap_to.py` or fall back to a slowboat. **NEVER** pass `--allow-overheated` when `internal >= 480 K` for multi-minute sunlit transits (only for `< 60 s` dashes *into verified shade*). Cool `< 200 K` in shade first. |
+| **3** | **Sublight (`sublight_transit.py`)** | `ETA <= 300 s` (soft cap) or `<= 600 s` (hard cap on high-value hull) | See strict ETA bands below. Always run via `scripts/sublight_transit.py` so stall, overheat, and hostile checks run at ~0.5 Hz. |
+| **4** | **Re-target or Cost-Benefit Reset** | Sublight `ETA > 600 s` (`> 10 min`) and Cast/Slingshot/Leap unavailable | **Do NOT slow-boat.** Pick a closer target (`< 25 km`), recover/fit `Leap`, reach a `Slingshot`, or execute a `self-destruct` cost-benefit reset if on a starter/low-value hull. |
+
+### Sublight ETA Decision Bands
+
+- **`<= 90 s`** (e.g., `<= 4–7 km`): Execute directly via `scripts/sublight_transit.py`.
+- **`90 s – 300 s` (`1.5–5 min`, soft cap)**: Acceptable when Cast/Leap is unavailable (exiting a Crèche scrambler bubble, approaching a nearby rock/dock, or breaking hostile contact) AND thermal state is safe (`external < 450 K`, or in shade / `heat_watchdog.py` active).
+- **`300 s – 600 s` (`5–10 min`, caution band)**: Justified **only** for high-value objectives on an invested hull (fitted Cast/Shield/valuable cargo) when no closer target exists. Must use `sublight_transit.py`.
+- **`> 600 s` (`> 10 min`, HARD STOP)**: **Do NOT slow-boat.** Example: `207 km @ 45 m/s` takes **77 minutes**. `sublight_transit.py` refuses `ETA > 600 s` by default (exit code `2`, `status="eta_exceeded"`). Switch to Cast/Slingshot/Leap, pick a closer object, or self-destruct if on a fresh/low-value hull (`self-destruct` skill).
+
+## 2. Loop Continuity Rules (Never Drop the Loop During Transit)
+
+In long autonomous runs, emitting prose such as *"Waiting 300 s for arrival..."* after calling `fly_to` **without calling `schedule` or a blocking Loop 1 script in the same turn immediately terminates the agent turn** (forcing a Ralph Loop restart and context reset).
+
+1. **Default to blocking Loop 1 scripts (`leap_to.py` / `sublight_transit.py`):** Run them inside `run_command`. They hold the turn open until arrival, stall, overheat, hostile lock, or timeout, returning structured JSON so the next step executes immediately without extra turns.
+2. **If you ever use `schedule` instead of a Loop 1 script:**
+   - **NEVER** finish a turn with *"Waiting Xs..."* / *"En route..."* text unless `schedule(DurationSeconds=...)` (or a blocking `run_command`) was called in that exact turn.
+   - **Never** schedule waits `> 180 s` in direct sunlight (`external >= 200 K`) without `heat_watchdog.py` running (`heat` skill).
+3. **Never bypass a `leap_to.py` abort with raw `fly_to` + long `schedule(...)` waits:** Whenever `leap_to.py` aborts (`missing_leap_boosters`, `leap_ineffective`, etc.), run `sublight_transit.py --eta-check-only` (respecting the `> 600 s` HARD STOP). Fit `Leap Booster`s on `facing: "y-"`, re-target a closer local rock/dock (`Supply Station` / `Access Dock` from `MemoryDB`), or execute a `self-destruct` reset to a Crèche Public Spawn.
+4. **Never stack redundant long `fly_to` waits:** If `sublight_transit.py` reports `status="stalled"` (e.g., wedged inside `Creche 01` geometry for `25 s`), try at most 1–2 short lateral/upward backoffs (`<= 60 s`). If still wedged, immediately execute a `self-destruct` reset.
+
+## 3. Loop 1 Script (`scripts/sublight_transit.py`)
+
+```bash
+# Check ETA before committing (no movement; exits 0 if <= 600s, exits 2 if > 600s)
+python .agents/skills/transit/scripts/sublight_transit.py --character "<CHARACTER>" --ball-id "<BALL_ID>" --stop-distance 500 --eta-check-only
+
+# Guarded sublight transit to a ball_id (auto-aborts on stall, overheat, hostile lock, or ETA > 600s)
+python .agents/skills/transit/scripts/sublight_transit.py --character "<CHARACTER>" --ball-id "<BALL_ID>" --stop-distance 500 --max-seconds 300
+
+# Tight marker / Slingshot field entry (stop_distance=10, disable go_around inside Creche)
+python .agents/skills/transit/scripts/sublight_transit.py --character "<CHARACTER>" --ball-id "<BALL_ID>" --stop-distance 10 --no-go-around --max-seconds 180
+
+# Guarded sublight transit to world coordinates
+python .agents/skills/transit/scripts/sublight_transit.py --character "<CHARACTER>" --x <X> --y <Y> --z <Z> --stop-distance 250 --max-seconds 300
+```
+
+### Handling JSON `status` Results
+
+| `status` | Exit Code | Meaning & Next Action |
+|---|---|---|
+| `arrived` | `0` | Within `stop_distance + 50 m`. Proceed immediately (dock, mine, scan, cast, etc.). |
+| `eta_exceeded` | `2` | `ETA > 600 s` (`10 min`). Do not slow-boat — use Cast/Slingshot/Leap, pick a closer target, or `self_destruct` if starter hull. (Override only in rare emergencies with `--force-long`.) |
+| `stalled` | `1` | Distance failed to shrink by `>= 20 m` over `--stall-seconds` (default `25 s`). Back off `~500 m` with `--no-go-around`; if wedged in Crèche mesh after 2 attempts, `self_destruct`. |
+| `overheated` | `1` | `internal >= 470 K` or Shell `heat` triggered. Abort transit, immediately fly/Leap to nearest umbra (`Shocked Ingot` / `Access Dock`) or pop a `Thermal Salve`. |
+| `hostile_abort` | `1` | An NPC/ship is `targeting_me` or `attacking_me`. Assess threat (`combat` skill), burn away, or `Leap` clear. |
+| `timeout` | `1` | Reached `--max-seconds` without arriving. Re-evaluate remaining ETA vs. Leap/Cast/reset before re-running. |
+| `no_ship` | `1` | Ship destroyed during transit; enter `respawn` loop immediately. |

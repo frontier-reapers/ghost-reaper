@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"ghost-reaper/dashboard"
+	"ghost-reaper/internal/alerts"
 	"ghost-reaper/internal/collector"
 	"ghost-reaper/internal/db"
 	"ghost-reaper/internal/runner"
@@ -103,6 +104,7 @@ type Server struct {
 	Collector   *collector.Collector
 	Broker      *Broker
 	Runners     *runner.Manager
+	Alerts      *alerts.Engine
 	mux         *http.ServeMux
 	allowedPort int
 	metaMu      sync.RWMutex
@@ -123,6 +125,20 @@ func New(store *db.MemoryDB, col *collector.Collector, broker *Broker, runners *
 	}
 	s.routes()
 	return s
+}
+
+// SetAlerts attaches the imperative alert engine to the HTTP server.
+func (s *Server) SetAlerts(a *alerts.Engine) {
+	s.metaMu.Lock()
+	s.Alerts = a
+	s.metaMu.Unlock()
+}
+
+func (s *Server) currentAlerts() *alerts.Engine {
+	s.metaMu.RLock()
+	a := s.Alerts
+	s.metaMu.RUnlock()
+	return a
 }
 
 // SetVersion configures the running Ghost Reaper build version exposed by /api/overview and /api/update.
@@ -328,6 +344,7 @@ func (s *Server) routes() {
 	})
 
 	s.mux.HandleFunc("/api/overview", s.handleOverview)
+	s.mux.HandleFunc("/api/alerts", s.handleAlerts)
 	s.mux.HandleFunc("/api/characters/", s.handleCharacterByID)
 	s.mux.HandleFunc("/api/intel/summary", s.handleIntelSummary)
 	s.mux.HandleFunc("/api/intel/", s.handleIntel)
@@ -422,19 +439,170 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	ov["memory_categories"] = sortedKeys(db.ValidCategories)
 	ov["memory_confidences"] = sortedKeys(db.ValidConfidence)
 	ov["required_pair_scopes"] = collector.RequiredPairScopes()
+	if eng := s.currentAlerts(); eng != nil {
+		ov["alerts"] = eng.ListStates()
+		ov["alerts_summary"] = eng.Summary()
+	} else {
+		ov["alerts"] = map[string]any{}
+		ov["alerts_summary"] = alerts.FleetAlertSummary{}
+	}
 	writeJSON(w, http.StatusOK, ov)
+}
+
+func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	eng := s.currentAlerts()
+	if eng == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"alerts":  map[string]any{},
+			"summary": alerts.FleetAlertSummary{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"alerts":  eng.ListStates(),
+		"summary": eng.Summary(),
+	})
+}
+
+func (s *Server) handleCharacterAlerts(w http.ResponseWriter, r *http.Request, identifier string, sub []string) {
+	eng := s.currentAlerts()
+	if eng == nil {
+		writeErr(w, http.StatusServiceUnavailable, "alert engine unavailable")
+		return
+	}
+	if _, ok := eng.GetState(identifier); !ok {
+		// Seed from DB characters list if known in SQLite.
+		if ov, err := s.DB.GetOverview(); err == nil {
+			if chars, ok := ov["characters"].([]map[string]any); ok {
+				low := strings.ToLower(strings.TrimSpace(identifier))
+				for _, ch := range chars {
+					cid := fmt.Sprintf("%v", ch["character_id"])
+					cname, _ := ch["character_name"].(string)
+					if strings.ToLower(cid) == low || strings.ToLower(strings.TrimSpace(cname)) == low {
+						eng.EnsureCharacter(cid, cname)
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if len(sub) == 0 {
+		if r.Method != http.MethodGet {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		st, ok := eng.GetState(identifier)
+		if !ok {
+			writeErr(w, http.StatusNotFound, "character not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+		return
+	}
+
+	if len(sub) != 1 {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+
+	switch sub[0] {
+	case "ack":
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		body, err := readJSONBody(r)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		hazard := bodyStr(body, "hazard")
+		ttlSec := bodyInt(body, "ttl_seconds", 180)
+		by := bodyStr(body, "by")
+		if by == "" {
+			by = "agent"
+		}
+		note := bodyStr(body, "note")
+		st, err := eng.Ack(identifier, hazard, ttlSec, by, note)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+
+	case "release":
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		body, err := readJSONBody(r)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		hazard := bodyStr(body, "hazard")
+		st, err := eng.Release(identifier, hazard)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+
+	case "settings":
+		if r.Method != http.MethodPut && r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		body, err := readJSONBody(r)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		rawVal, ok := body["auto_steer"]
+		if !ok {
+			writeErr(w, http.StatusBadRequest, "auto_steer boolean is required")
+			return
+		}
+		enabled, ok := rawVal.(bool)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, "auto_steer must be a boolean")
+			return
+		}
+		st, err := eng.SetAutoSteer(identifier, enabled)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+
+	default:
+		writeErr(w, http.StatusNotFound, "not found")
+	}
 }
 
 func (s *Server) handleCharacterByID(w http.ResponseWriter, r *http.Request) {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/characters/"), "/")
 	parts := strings.Split(rest, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] != "activity" {
+	if len(parts) < 2 || parts[0] == "" {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
 	identifier, err := url.PathUnescape(parts[0])
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid character identifier")
+		return
+	}
+	if parts[1] == "alerts" {
+		s.handleCharacterAlerts(w, r, identifier, parts[2:])
+		return
+	}
+	if len(parts) != 2 || parts[1] != "activity" {
+		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
 

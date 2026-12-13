@@ -1,0 +1,176 @@
+"""Unit tests for Leap and Leap Booster pre-flight checks in leap_to.py."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PILOT_SCRIPTS = REPO_ROOT / ".agents" / "skills" / "pilot" / "scripts"
+sys.path.insert(0, str(PILOT_SCRIPTS))
+
+import leap_to  # noqa: E402
+
+
+def _solo_spawn_modules() -> list[dict[str, Any]]:
+    return [
+        {"module_id": 1001, "type_name": "Propulsion Engine R10", "online": True},
+        {"module_id": 1002, "type_name": "Leap", "online": True},
+    ]
+
+
+def test_check_leap_readiness_missing_boosters_solo_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(leap_to, "_c", lambda cmd, args=None, **kw: {"modules": _solo_spawn_modules()})
+    leap_id, err = leap_to._check_leap_readiness(character="Tester", program="ghost-reaper")
+    assert leap_id is None
+    assert err is not None and err.startswith("missing_leap_boosters:")
+
+
+def test_check_leap_readiness_offline_boosters(monkeypatch: pytest.MonkeyPatch) -> None:
+    mods = _solo_spawn_modules() + [
+        {"module_id": 2001, "type_name": "Leap Booster", "online": False, "placement": {"facing": "x-"}},
+        {"module_id": 2002, "type_name": "Leap Booster", "online": False, "placement": {"facing": "y-"}},
+    ]
+    monkeypatch.setattr(leap_to, "_c", lambda cmd, args=None, **kw: {"modules": mods})
+    leap_id, err = leap_to._check_leap_readiness(character="Tester", program="ghost-reaper")
+    assert leap_id is None
+    assert err is not None and err.startswith("leap_boosters_offline:")
+    assert "facing=x-" in err
+
+
+def test_check_leap_readiness_missing_or_offline_leap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(leap_to, "_c", lambda cmd, args=None, **kw: {"modules": []})
+    leap_id, err = leap_to._check_leap_readiness(character="Tester", program="ghost-reaper")
+    assert leap_id is None
+    assert err is not None and err.startswith("no_leap_module:")
+
+    monkeypatch.setattr(
+        leap_to,
+        "_c",
+        lambda cmd, args=None, **kw: {"modules": [{"module_id": 1002, "type_name": "Leap", "online": False}]},
+    )
+    leap_id, err = leap_to._check_leap_readiness(character="Tester", program="ghost-reaper")
+    assert leap_id is None
+    assert err is not None and err.startswith("leap_offline:")
+
+
+def test_check_leap_readiness_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    mods = _solo_spawn_modules() + [
+        {"module_id": 2001, "type_name": "Leap Booster", "online": True, "placement": {"facing": "y-"}},
+        {"module_id": 2002, "type_name": "Leap Booster", "online": True, "placement": {"facing": "y-"}},
+    ]
+    monkeypatch.setattr(leap_to, "_c", lambda cmd, args=None, **kw: {"modules": mods})
+    leap_id, err = leap_to._check_leap_readiness(character="Tester", program="ghost-reaper")
+    assert leap_id == 1002
+    assert err is None
+
+
+def test_leap_to_aborts_preflight_without_moving_when_boosters_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def fake_c(cmd: str, args: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        calls.append(cmd)
+        if cmd == "get_view":
+            return {"view": "inflight"}
+        if cmd == "get_direction":
+            return {"distance": 48000.0, "angle_off_nose": 5.0}
+        if cmd == "list_modules":
+            return {"modules": _solo_spawn_modules()}
+        if cmd == "get_vitals":
+            return {"fuel": 1950.0, "fuel_capacity": 1997.8}
+        return {}
+
+    monkeypatch.setattr(leap_to, "_c", fake_c)
+
+    res = leap_to.leap_to(
+        character="Tester",
+        program="ghost-reaper",
+        ball_id="9223372036830685671",
+        xyz=None,
+        stop_distance=5000.0,
+        final_distance=250.0,
+        max_seconds=180,
+        cap_floor_gj=65.0,
+        cap_resume_gj=150.0,
+    )
+
+    assert res["leaps_used"] == 0
+    assert str(res["abort_reason"]).startswith("missing_leap_boosters:")
+    assert "fly_to" not in calls
+    assert "activate_module" not in calls
+    assert "stop" not in calls
+
+
+def test_leap_to_short_distance_allows_final_fly_to_without_boosters(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    dist = 2000.0
+
+    def fake_c(cmd: str, args: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        nonlocal dist
+        calls.append(cmd)
+        if cmd == "get_view":
+            return {"view": "inflight"}
+        if cmd == "get_direction":
+            return {"distance": dist, "angle_off_nose": 0.0}
+        if cmd == "list_modules":
+            return {"modules": _solo_spawn_modules()}
+        if cmd == "get_ship_state":
+            return {"speed": 0.0}
+        if cmd == "fly_to":
+            dist = 500.0
+            return {"issued": True}
+        if cmd == "get_flight_input":
+            return {"guided": {"flight": None, "last_end": "arrived"}}
+        if cmd == "get_vitals":
+            return {"fuel": 1950.0, "fuel_capacity": 1997.8}
+        return {}
+
+    monkeypatch.setattr(leap_to, "_c", fake_c)
+
+    res = leap_to.leap_to(
+        character="Tester",
+        program="ghost-reaper",
+        ball_id="9223372036841708217",
+        xyz=None,
+        stop_distance=5000.0,
+        final_distance=500.0,
+        max_seconds=60,
+        cap_floor_gj=65.0,
+        cap_resume_gj=150.0,
+    )
+
+    assert res["abort_reason"] is None
+    assert res["leaps_used"] == 0
+    assert res["final_distance_m"] == 500.0
+    assert "fly_to" in calls
+    assert "activate_module" not in calls
+
+
+def test_main_returns_exit_code_2_on_preflight_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        leap_to,
+        "leap_to",
+        lambda **kw: {
+            "target_ball_id": "9223372036830685671",
+            "target_xyz": None,
+            "leaps_used": 0,
+            "final_distance_m": 48000.0,
+            "fuel": 1950.0,
+            "fuel_pct": 97.6,
+            "abort_reason": "missing_leap_boosters: Leap is online but 0 Leap Boosters are fitted",
+        },
+    )
+    monkeypatch.setattr(sys, "argv", ["leap_to.py", "--ball-id", "9223372036830685671"])
+
+    rc = leap_to.main()
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+
+    assert rc == 2
+    assert payload["abort_reason"].startswith("missing_leap_boosters:")

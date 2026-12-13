@@ -3,9 +3,15 @@ package collector
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
+
+	"ghost-reaper/internal/alerts"
 )
 
 func TestResolveCLIEnvAndPrecedence(t *testing.T) {
@@ -213,5 +219,70 @@ func TestCollectorStopCancelsBaseContextAndCommands(t *testing.T) {
 	}
 	if _, err := c.callCommandWithArgs("Pilot", "ghost-reaper", "get_ship_state", nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected callCommandWithArgs to abort with context.Canceled, got %v", err)
+	}
+}
+
+func TestCollectorEventHelperProcess(t *testing.T) {
+	if os.Getenv("GHOST_REAPER_EVENT_HELPER") != "1" {
+		return
+	}
+	fmt.Println(`{"event":"attacked_by","time":"2026-12-13T12:00:00Z","payload":{"attacker_name":"Armilla"}}`)
+	fmt.Println(`{"event":"status_effect_triggered","time":"2026-12-13T12:00:01Z","payload":{"effect":"heat"}}`)
+	time.Sleep(5 * time.Second)
+	os.Exit(0)
+}
+
+func TestCollectorLiveEventStreamAndStop(t *testing.T) {
+	ev, ok := parseLiveEventLine(`{"event":"attacked_by","time":"2026-12-13T12:00:00Z","payload":{"attacker_name":"Mycena"}}`)
+	if !ok || ev.Event != "attacked_by" || ev.Payload["attacker_name"] != "Mycena" {
+		t.Fatalf("unexpected parseLiveEventLine output: ok=%v ev=%+v", ok, ev)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	c := New(nil, exe, "ghost-reaper", time.Second, nil)
+
+	var (
+		mu       sync.Mutex
+		received []alerts.LiveEvent
+	)
+	c.SetAlertHooks(nil, func(charID, charName string, ev alerts.LiveEvent) {
+		mu.Lock()
+		received = append(received, ev)
+		mu.Unlock()
+	})
+	c.eventCmdFn = func(ctx context.Context, charName, program string, events []string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, exe, "-test.run=TestCollectorEventHelperProcess")
+		cmd.Env = append(os.Environ(), "GHOST_REAPER_EVENT_HELPER=1")
+		return cmd
+	}
+
+	c.mu.Lock()
+	c.running = true
+	c.stopCh = make(chan struct{})
+	c.stopCtx, c.stopCancel = context.WithCancel(context.Background())
+	c.mu.Unlock()
+
+	c.ensureEventStream("101", "Pilot01", "ghost-reaper")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(received)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	c.Stop()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) < 2 || received[0].Event != "attacked_by" || received[1].Event != "status_effect_triggered" {
+		t.Fatalf("expected 2 live events from stream, got %+v", received)
 	}
 }

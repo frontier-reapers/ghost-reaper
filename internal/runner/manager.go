@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -54,6 +55,22 @@ type ReplyRequest struct {
 	SkipPermissions *bool  `json:"skip_permissions,omitempty"`
 }
 
+// SteerRequest interrupts an active run, optionally runs an imperative survival reflex while paused,
+// and resumes the agent session with a coalesced steering prompt.
+type SteerRequest struct {
+	CharacterName string
+	HighestTier   string
+	Summary       string
+	Prompt        string
+	RunReflex     func(ctx context.Context) (string, error)
+}
+
+type steerResumeMsg struct {
+	Summary string
+	Prompt  string
+	Cancel  bool
+}
+
 // TokenUsageRecord captures incremental token usage emitted by a run turn.
 type TokenUsageRecord struct {
 	RunID          string
@@ -99,10 +116,15 @@ type RunSummary struct {
 	TurnCount       int              `json:"turn_count"`
 	SessionID       string           `json:"session_id,omitempty"`
 	CanResume         bool             `json:"can_resume"`
-	MCPServers        []string         `json:"mcp_servers,omitempty"`
-	PendingDecision   *PendingDecision `json:"pending_decision,omitempty"`
-	CurrentActivity   string           `json:"current_activity,omitempty"`
-	CurrentActivityAt string           `json:"current_activity_at,omitempty"`
+	MCPServers          []string         `json:"mcp_servers,omitempty"`
+	PendingDecision     *PendingDecision `json:"pending_decision,omitempty"`
+	CurrentActivity     string           `json:"current_activity,omitempty"`
+	CurrentActivityAt   string           `json:"current_activity_at,omitempty"`
+	ToolCalls           int              `json:"tool_calls,omitempty"`
+	ToolErrors          int              `json:"tool_errors,omitempty"`
+	WaitSeconds         float64          `json:"wait_seconds,omitempty"`
+	RalphLastReason     string           `json:"ralph_last_reason,omitempty"`
+	RalphRestartReasons []string         `json:"ralph_restart_reasons,omitempty"`
 }
 
 type runState struct {
@@ -110,6 +132,7 @@ type runState struct {
 	summary           RunSummary
 	cliThinking       string
 	hasExplicitFocus  bool
+	lastTurnText      string
 	events            []StreamEvent
 	truncated         bool
 	nextSeq           int64
@@ -124,6 +147,12 @@ type runState struct {
 	ralphStopTimes    []time.Time
 	ralphBinPath      string
 	ralphOpts         RunOptions
+	steering          bool
+	steeredInterrupt  bool
+	steerPausedCh     chan struct{}
+	steerPausedClosed bool
+	steerResumeCh     chan steerResumeMsg
+	steerCancel       context.CancelFunc
 
 	turnStartIdx int
 	turnIn       int64
@@ -133,6 +162,38 @@ type runState struct {
 
 	logMu   sync.Mutex
 	logFile *os.File
+}
+
+func classifyRalphRestartReason(status string, exitCode int, lastText string) string {
+	if status == "failed" || exitCode != 0 {
+		return fmt.Sprintf("failed (exit %d)", exitCode)
+	}
+	low := strings.ToLower(lastText)
+	for _, q := range []string{"please advise", "should i", "would you like", "do you want", "let me know if"} {
+		if strings.Contains(low, q) {
+			return "operator question"
+		}
+	}
+	for _, w := range []string{"waiting ", "wait ", "in transit", "en route", "check in ", "checking in"} {
+		if strings.Contains(low, w) {
+			return "prose-only wait (no tool call)"
+		}
+	}
+	return "completed (exit 0)"
+}
+
+func cloneSummary(s RunSummary) RunSummary {
+	if len(s.MCPServers) > 0 {
+		cp := make([]string, len(s.MCPServers))
+		copy(cp, s.MCPServers)
+		s.MCPServers = cp
+	}
+	if len(s.RalphRestartReasons) > 0 {
+		cp := make([]string, len(s.RalphRestartReasons))
+		copy(cp, s.RalphRestartReasons)
+		s.RalphRestartReasons = cp
+	}
+	return s
 }
 
 func (rs *runState) cancelRalphLocked(reason string) {
@@ -948,9 +1009,19 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 		rs.mu.Lock()
 		turnCleanup := rs.mcpCleanup
 		rs.mcpCleanup = nil
+		pausedCh := rs.steerPausedCh
+		alreadyClosedPaused := rs.steerPausedClosed
 		rs.mu.Unlock()
 		if turnCleanup != nil {
 			turnCleanup()
+		}
+		if pausedCh != nil && !alreadyClosedPaused {
+			rs.mu.Lock()
+			if rs.steerPausedCh == pausedCh && !rs.steerPausedClosed {
+				rs.steerPausedClosed = true
+				close(pausedCh)
+			}
+			rs.mu.Unlock()
 		}
 
 		exitCode := 0
@@ -970,44 +1041,216 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 		wasStopped := rs.stopManually || closing
 		status := "completed"
 		errMsg := ""
-		if wasStopped {
-			status = "stopped"
-			if closing && rs.summary.RalphLoopActive {
-				rs.cancelRalphLocked("Stopped on shutdown")
-			}
-		} else if turnInterrupted && (waitErr != nil || exitCode != 0) {
-			status = "stopped"
-			if rs.summary.RalphLoopActive {
-				rs.cancelRalphLocked("Interrupted")
-			}
-		} else if turnPermDenied != "" {
-			status = "failed"
-			errMsg = turnPermDenied
-			if rs.summary.RalphLoopActive {
-				rs.cancelRalphLocked("Headless permission denied")
-			}
-		} else if waitErr != nil || exitCode != 0 {
-			status = "failed"
-			if waitErr != nil {
-				errMsg = waitErr.Error()
-			}
-		}
-
 		var (
 			shouldRestart      bool
 			terminatedByRalph  bool
 			ralphStopsInWindow int
 			nextRestartNum     int
 			ralphTermReason    string
+			restartReason      string
 			origPrompt         string
 			cwd                string
 			binPath            string
 			opts               RunOptions
 			cancelCh           chan struct{}
 			runID              = rs.summary.ID
+			skipRalph          bool
 		)
+		steered := rs.steeredInterrupt && !wasStopped
+		if steered {
+			rs.steeredInterrupt = false
+			resumeCh := rs.steerResumeCh
+			cancelCh := rs.ralphCancelCh
+			origPrompt := rs.summary.Prompt
+			cwd := rs.summary.WorkingDir
+			binPath := rs.ralphBinPath
+			opts := rs.ralphOpts
+			sessionID := rs.summary.SessionID
+			prevTurnStart := rs.turnStartIdx
+			if prevTurnStart < 0 || prevTurnStart > len(rs.events) {
+				prevTurnStart = 0
+			}
+			prevTurnText := collectTurnText(rs.events[prevTurnStart:])
+			runID := rs.summary.ID
+			rs.mu.Unlock()
 
-		if !wasStopped && !turnInterrupted && turnPermDenied == "" && rs.summary.RalphLoopActive {
+			var resumeMsg steerResumeMsg
+			steerCancelled := false
+			if resumeCh == nil {
+				steerCancelled = true
+			} else {
+				select {
+				case resumeMsg = <-resumeCh:
+					if resumeMsg.Cancel {
+						steerCancelled = true
+					}
+				case <-cancelCh:
+					steerCancelled = true
+				}
+			}
+
+			if !steerCancelled {
+				spec, ok := LookupSpec(runnerID)
+				if !ok {
+					rs.mu.Lock()
+					rs.cancelRalphLocked("Runner spec missing on steer resume")
+					status = "failed"
+					errMsg = fmt.Sprintf("unknown runner %q", runnerID)
+				} else {
+					prepMCP, prepErr := m.prepareMCP(runnerID)
+					if prepErr != nil {
+						rs.mu.Lock()
+						rs.cancelRalphLocked(fmt.Sprintf("Steer resume MCP config failed: %v", prepErr))
+						status = "failed"
+						errMsg = fmt.Sprintf("steer mcp config failed: %v", prepErr)
+					} else {
+						restartOpts := opts
+						restartOpts.MCPArgs = prepMCP.ExtraArgs
+						restartOpts.MCPEnv = prepMCP.ExtraEnv
+						restartOpts.ExtraEnv = m.extraEnvCopy()
+
+						promptArg := resumeMsg.Prompt
+						usedNativeResume := sessionID != "" && spec.BuildResumeArgs != nil
+						if !usedNativeResume {
+							if len(prevTurnText) > 2000 {
+								prevTurnText = prevTurnText[len(prevTurnText)-2000:]
+							}
+							promptArg = fmt.Sprintf(
+								"Continue from the interrupted run.\nOriginal goal: %s\nLast agent output:\n%s\n\n%s",
+								origPrompt, prevTurnText, resumeMsg.Prompt,
+							)
+						}
+
+						m.mu.Lock()
+						var nextCmd *exec.Cmd
+						if m.resumeCmdFn != nil {
+							nextCmd = m.resumeCmdFn(spec, binPath, sessionID, promptArg, restartOpts, cwd)
+						} else if m.cmdFn != nil {
+							nextCmd = m.cmdFn(spec, binPath, promptArg, restartOpts, cwd)
+						} else if usedNativeResume {
+							nextCmd = defaultBuildResumeCmd(spec, binPath, sessionID, promptArg, restartOpts, cwd)
+						} else {
+							nextCmd = defaultBuildCmd(spec, binPath, promptArg, restartOpts, cwd)
+						}
+						m.mu.Unlock()
+
+						nextOut, outErr := nextCmd.StdoutPipe()
+						var nextErr io.ReadCloser
+						var errPipeErr error
+						if outErr == nil {
+							nextErr, errPipeErr = nextCmd.StderrPipe()
+						}
+						var startErr error
+						if outErr != nil {
+							startErr = fmt.Errorf("stdout pipe: %w", outErr)
+						} else if errPipeErr != nil {
+							startErr = fmt.Errorf("stderr pipe: %w", errPipeErr)
+						} else {
+							startErr = nextCmd.Start()
+						}
+
+						if startErr != nil {
+							prepMCP.Cleanup()
+							rs.mu.Lock()
+							rs.cancelRalphLocked(fmt.Sprintf("Steer resume failed: %v", startErr))
+							status = "failed"
+							errMsg = fmt.Sprintf("steer resume failed: %v", startErr)
+						} else {
+							rs.mu.Lock()
+							if rs.stopManually || m.isClosing() {
+								rs.mu.Unlock()
+								killProcessTree(nextCmd)
+								_ = nextCmd.Wait()
+								prepMCP.Cleanup()
+								rs.mu.Lock()
+								status = "stopped"
+								errMsg = ""
+							} else {
+								ts := nowUTC()
+								previewOpts := redactedRunOptions(restartOpts, prepMCP)
+								cmdPreview := buildCommandPreview(spec, previewOpts)
+								if usedNativeResume {
+									cmdPreview = buildResumePreview(spec, sessionID, previewOpts)
+								}
+								rs.cmd = nextCmd
+								rs.mcpCleanup = prepMCP.Cleanup
+								rs.summary.Status = "running"
+								rs.summary.ExitCode = nil
+								rs.summary.Error = ""
+								rs.summary.PendingDecision = nil
+								rs.summary.CurrentActivity = "ALERT STEER: " + resumeMsg.Summary
+								rs.summary.CurrentActivityAt = ts
+								rs.hasExplicitFocus = false
+								rs.summary.MCPServers = prepMCP.ServerNames
+								rs.summary.CommandPreview = cmdPreview
+								rs.summary.TurnCount++
+								rs.turnStartIdx = len(rs.events)
+								rs.turnIn = 0
+								rs.turnOut = 0
+								rs.turnCached = 0
+								rs.turnThinking = 0
+								turnNum := rs.summary.TurnCount
+								rs.mu.Unlock()
+
+								rs.writeLogJSON(map[string]any{
+									"_ghost_reaper_meta": true,
+									"event":              "alert_steer",
+									"turn":               turnNum,
+									"session_id":         sessionID,
+									"native_resume":      usedNativeResume,
+									"summary":            resumeMsg.Summary,
+									"prompt":             resumeMsg.Prompt,
+									"at":                 ts,
+								})
+								rs.appendEvent(StreamEvent{
+									At:      ts,
+									Kind:    "alert_steer",
+									Summary: resumeMsg.Summary,
+									Text:    resumeMsg.Prompt,
+								})
+								m.notifyRunUpdate(runID, "running")
+
+								cmd = nextCmd
+								stdoutPipe = nextOut
+								stderrPipe = nextErr
+								continue
+							}
+						}
+					}
+				}
+			} else {
+				rs.mu.Lock()
+				status = "stopped"
+				errMsg = ""
+			}
+			// If steer resume failed or was cancelled, fall through to finalization with rs.mu held.
+			skipRalph = true
+		}
+
+		if !skipRalph && wasStopped {
+			status = "stopped"
+			if closing && rs.summary.RalphLoopActive {
+				rs.cancelRalphLocked("Stopped on shutdown")
+			}
+		} else if !skipRalph && turnInterrupted && (waitErr != nil || exitCode != 0) {
+			status = "stopped"
+			if rs.summary.RalphLoopActive {
+				rs.cancelRalphLocked("Interrupted")
+			}
+		} else if !skipRalph && turnPermDenied != "" {
+			status = "failed"
+			errMsg = turnPermDenied
+			if rs.summary.RalphLoopActive {
+				rs.cancelRalphLocked("Headless permission denied")
+			}
+		} else if !skipRalph && (waitErr != nil || exitCode != 0) {
+			status = "failed"
+			if waitErr != nil {
+				errMsg = waitErr.Error()
+			}
+		}
+
+		if !skipRalph && !wasStopped && !turnInterrupted && turnPermDenied == "" && rs.summary.RalphLoopActive {
 			now := m.now()
 			pruned := rs.ralphStopTimes[:0]
 			for _, t := range rs.ralphStopTimes {
@@ -1030,6 +1273,14 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 			} else {
 				shouldRestart = true
 				nextRestartNum = rs.summary.RalphRestarts + 1
+				restartReason = classifyRalphRestartReason(status, exitCode, rs.lastTurnText)
+				rs.summary.RalphLastReason = restartReason
+				reasons := append(rs.summary.RalphRestartReasons, restartReason)
+				if len(reasons) > 10 {
+					reasons = reasons[len(reasons)-10:]
+				}
+				rs.summary.RalphRestartReasons = reasons
+				rs.lastTurnText = ""
 				origPrompt = rs.summary.Prompt
 				cwd = rs.summary.WorkingDir
 				binPath = rs.ralphBinPath
@@ -1043,8 +1294,8 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 
 			schedAt := nowUTC()
 			schedMsg := fmt.Sprintf(
-				"Agent exited (%s, code %d). Ralph Loop restarting (#%d, %d/%d stops in %s)...",
-				status, exitCode, nextRestartNum, ralphStopsInWindow, maxStops, formatDurationShort(window),
+				"Agent exited (%s, code %d, reason: %s). Ralph Loop restarting (#%d, %d/%d stops in %s)...",
+				status, exitCode, restartReason, nextRestartNum, ralphStopsInWindow, maxStops, formatDurationShort(window),
 			)
 			rs.appendEvent(StreamEvent{
 				At:   schedAt,
@@ -1058,6 +1309,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 				"stops_in_window":    ralphStopsInWindow,
 				"exit_code":          exitCode,
 				"previous_status":    status,
+				"reason":             restartReason,
 				"at":                 schedAt,
 			})
 
@@ -1334,6 +1586,21 @@ func (m *Manager) recordEventEffects(rs *runState, ev StreamEvent) {
 		rs.summary.Model = ev.Model
 		if rs.summary.ThinkingLevel == "" {
 			rs.summary.ThinkingLevel = InferEncodedThinking(ev.Model)
+		}
+	}
+	if ev.Kind == "text" && ev.Text != "" {
+		rs.lastTurnText += ev.Text
+		if len(rs.lastTurnText) > 500 {
+			rs.lastTurnText = rs.lastTurnText[len(rs.lastTurnText)-500:]
+		}
+	}
+	if ev.Kind == "tool_end" {
+		rs.summary.ToolCalls++
+		if ev.IsError {
+			rs.summary.ToolErrors++
+		}
+		if strings.EqualFold(ev.ToolName, "schedule") && ev.DurationSec > 0 {
+			rs.summary.WaitSeconds += ev.DurationSec
 		}
 	}
 	if ev.Kind == "tool_start" {
@@ -1631,6 +1898,151 @@ func (m *Manager) notifyRunUpdate(runID, status string) {
 	}
 }
 
+// ActiveRunForCharacter reports whether the given character currently has an active running agent session.
+func (m *Manager) ActiveRunForCharacter(charName string) bool {
+	key := normalizeCharKey(charName)
+	if key == "" {
+		return false
+	}
+	m.mu.Lock()
+	runID := m.activeChars[key]
+	rs := m.runs[runID]
+	m.mu.Unlock()
+	if runID == "" || rs == nil {
+		return false
+	}
+	rs.mu.Lock()
+	active := !rs.done && rs.busy && rs.summary.Status == "running"
+	rs.mu.Unlock()
+	return active
+}
+
+// SteerCharacter interrupts an active agent run for CharacterName, optionally executes RunReflex
+// while the old process tree is stopped (guaranteeing single-writer control), and resumes the
+// session with the steering prompt without triggering Ralph Loop crash penalties.
+func (m *Manager) SteerCharacter(req SteerRequest) (*RunSummary, error) {
+	key := normalizeCharKey(req.CharacterName)
+	if key == "" {
+		return nil, fmt.Errorf("%w: character_name is required", ErrInvalidRequest)
+	}
+	if strings.TrimSpace(req.Prompt) == "" {
+		return nil, fmt.Errorf("%w: steering prompt is required", ErrInvalidRequest)
+	}
+
+	m.mu.Lock()
+	runID := m.activeChars[key]
+	rs := m.runs[runID]
+	m.mu.Unlock()
+	if runID == "" || rs == nil {
+		return nil, ErrRunNotFound
+	}
+
+	pausedCh := make(chan struct{})
+	resumeCh := make(chan steerResumeMsg, 1)
+	reflexCtx, reflexCancel := context.WithCancel(context.Background())
+
+	rs.mu.Lock()
+	if rs.done || !rs.busy || rs.summary.Status != "running" {
+		rs.mu.Unlock()
+		reflexCancel()
+		return nil, ErrRunNotFound
+	}
+	if rs.steering {
+		rs.mu.Unlock()
+		reflexCancel()
+		return nil, fmt.Errorf("steer already in progress for %s", req.CharacterName)
+	}
+	rs.steering = true
+	rs.steeredInterrupt = true
+	rs.steerPausedCh = pausedCh
+	rs.steerPausedClosed = false
+	rs.steerResumeCh = resumeCh
+	rs.steerCancel = reflexCancel
+	cmd := rs.cmd
+	rs.summary.CurrentActivity = "ALERT STEER: " + req.Summary
+	rs.summary.CurrentActivityAt = nowUTC()
+	rs.mu.Unlock()
+
+	defer func() {
+		reflexCancel()
+		rs.mu.Lock()
+		rs.steering = false
+		rs.steerCancel = nil
+		rs.mu.Unlock()
+	}()
+
+	rs.appendEvent(StreamEvent{
+		At:      nowUTC(),
+		Kind:    "alert_steer",
+		Summary: req.Summary,
+		Text:    fmt.Sprintf("Interrupting active turn for %s ALERT (%s)", strings.ToUpper(req.HighestTier), req.Summary),
+	})
+	m.notifyRunUpdate(runID, "running")
+
+	killProcessTree(cmd)
+
+	// Wait until waitAndStream confirms the previous process tree & MCP cleanup exited.
+	select {
+	case <-pausedCh:
+	case <-time.After(15 * time.Second):
+	}
+
+	rs.mu.Lock()
+	aborted := rs.stopManually || rs.done || m.isClosing()
+	rs.mu.Unlock()
+	if aborted {
+		select {
+		case resumeCh <- steerResumeMsg{Cancel: true}:
+		default:
+		}
+		rs.mu.Lock()
+		cp := cloneSummary(rs.summary)
+		rs.mu.Unlock()
+		return &cp, ErrRunNotFound
+	}
+
+	finalPrompt := req.Prompt
+	if req.RunReflex != nil {
+		reflexOut, reflexErr := req.RunReflex(reflexCtx)
+		if reflexErr != nil && strings.TrimSpace(reflexOut) == "" {
+			reflexOut = fmt.Sprintf("Reflex error: %v", reflexErr)
+		}
+		if strings.TrimSpace(reflexOut) != "" {
+			rs.appendEvent(StreamEvent{
+				At:      nowUTC(),
+				Kind:    "alert_steer",
+				Summary: "IMPERATIVE REFLEX",
+				Text:    reflexOut,
+			})
+			finalPrompt += "\n### Imperative Reflex Output\n" + reflexOut + "\n"
+		}
+	}
+
+	rs.mu.Lock()
+	aborted = rs.stopManually || rs.done || m.isClosing()
+	rs.mu.Unlock()
+	if aborted {
+		select {
+		case resumeCh <- steerResumeMsg{Cancel: true}:
+		default:
+		}
+		rs.mu.Lock()
+		cp := cloneSummary(rs.summary)
+		rs.mu.Unlock()
+		return &cp, ErrRunNotFound
+	}
+
+	resumeCh <- steerResumeMsg{
+		Summary: req.Summary,
+		Prompt:  finalPrompt,
+	}
+
+	rs.mu.Lock()
+	cp := cloneSummary(rs.summary)
+	rs.mu.Unlock()
+	return &cp, nil
+}
+
 // StopRun terminates a running agent process tree.
 func (m *Manager) StopRun(id string) (*RunSummary, error) {
 	m.mu.Lock()
@@ -1644,6 +2056,15 @@ func (m *Manager) StopRun(id string) (*RunSummary, error) {
 	if !rs.done {
 		rs.stopManually = true
 		rs.cancelRalphLocked("Stopped by operator")
+		if rs.steerCancel != nil {
+			rs.steerCancel()
+		}
+		if rs.steerResumeCh != nil {
+			select {
+			case rs.steerResumeCh <- steerResumeMsg{Cancel: true}:
+			default:
+			}
+		}
 		cmd := rs.cmd
 		rs.mu.Unlock()
 		killProcessTree(cmd)
@@ -1652,7 +2073,7 @@ func (m *Manager) StopRun(id string) (*RunSummary, error) {
 	}
 
 	rs.mu.Lock()
-	cp := rs.summary
+	cp := cloneSummary(rs.summary)
 	rs.mu.Unlock()
 	return &cp, nil
 }
@@ -1672,6 +2093,15 @@ func (m *Manager) StopAll() {
 		if !r.done {
 			r.stopManually = true
 			r.cancelRalphLocked("Stopped on shutdown")
+			if r.steerCancel != nil {
+				r.steerCancel()
+			}
+			if r.steerResumeCh != nil {
+				select {
+				case r.steerResumeCh <- steerResumeMsg{Cancel: true}:
+				default:
+				}
+			}
 			cmd := r.cmd
 			r.mu.Unlock()
 			killProcessTree(cmd)
@@ -1696,7 +2126,7 @@ func (m *Manager) ListRuns() []RunSummary {
 	for i := len(order) - 1; i >= 0; i-- {
 		if rs, ok := runsMap[order[i]]; ok {
 			rs.mu.Lock()
-			out = append(out, rs.summary)
+			out = append(out, cloneSummary(rs.summary))
 			rs.mu.Unlock()
 		}
 	}
@@ -1712,7 +2142,7 @@ func (m *Manager) GetRun(id string) (*RunSummary, bool) {
 		return nil, false
 	}
 	rs.mu.Lock()
-	cp := rs.summary
+	cp := cloneSummary(rs.summary)
 	rs.mu.Unlock()
 	return &cp, true
 }
@@ -1736,11 +2166,11 @@ func (m *Manager) Subscribe(id string, afterSeq int64) ([]StreamEvent, chan Stre
 		}
 	}
 	if rs.done {
-		return history, nil, true, rs.summary, nil
+		return history, nil, true, cloneSummary(rs.summary), nil
 	}
 	ch := make(chan StreamEvent, subBufferSize)
 	rs.subs[ch] = struct{}{}
-	return history, ch, false, rs.summary, nil
+	return history, ch, false, cloneSummary(rs.summary), nil
 }
 
 // Unsubscribe removes a live subscriber channel from a run.

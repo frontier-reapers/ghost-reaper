@@ -22,10 +22,11 @@ Execute open database objectives first (updating `status`/`notes` as you progres
 - `scripts/aoo.py`: Thin Python client for Ghost Protocol / ARMY OF ONE (`call()`, `stream_events()`, `resolve_cli()`, and `iter_core_modules()`). Respects `--cli`/`--server`/`--resolve-cli`, `GHOSTPROTOCOL_CLI`/`ARMYOFONE_CLI`, `GHOSTPROTOCOL_PROGRAM`/`ARMYOFONE_PROGRAM` (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted), `EVE_FRONTIER_SERVER` (default `stillness`, falling back to `liminality`), running dashboard `/api/overview` (with `--resolve-cli`), and `PATH`; auto-resolves native Windows (`C:\CCP\EVE Frontier\<server>\bin64\ghostprotocol.exe` / `armyofone.exe` / `swarm.exe`), macOS, WSL, and Wine paths.
 - `scripts/power_up.py`: Powers on the ship (retrying through post-spawn network sync), brings the generator and core modules online in dependency order, loads any lens in cargo into the `Cutting Laser`, and prints ship readiness.
 - `scripts/scout_system.py`: Runs a fast tactical recon snapshot of the current solar system, ship vitals/cargo, nearby objects, structures, gates, and sites.
-- `scripts/leap_to.py`: Loop 1 multi-hop `Leap` transit controller with `inflight` view setup, alignment, `look_around` obstacle avoidance, capacitor reserve floor (`--cap-floor-gj` / `--cap-resume-gj`), fuel safety floor (`--fuel-floor`, warning below 15% per the `fuel` skill), hostile abort guard, and `--allow-overheated` thermal evacuation override.
+- `scripts/leap_to.py`: Loop 1 multi-hop `Leap` transit controller with pre-flight `Leap` + `Leap Booster` readiness validation (exiting code `2` on Solo/Alone Spawn or unboosted hulls so you never accidentally slowboat), `inflight` view setup, alignment, `look_around` obstacle avoidance, capacitor reserve floor (`--cap-floor-gj` / `--cap-resume-gj`), fuel safety floor (`--fuel-floor`, warning below 15% per the `fuel` skill), hostile abort guard, and `--allow-overheated` thermal evacuation override.
 - `scripts/sync_galactic_intel.py`: Persists current-system telemetry, orbitals/locations, orbital-attributed resources, NPC sightings, structures, any sighted Rifts, and all visible star-map systems (`list_known_systems`, `get_map_info`, `get_system_map`) into `data/memory.db`.
 - `scripts/intel.py`: Query and record structured Galactic Intel (`summary`, paginated/filterable/sortable `list` across `systems|orbitals|resources|npcs|rifts|structures|safety`, `record-orbital`, `record-resource`, `record-npc`, `record-rift`, and `set-safety`).
 - `scripts/activity.py`: Set, mark idle, inspect, or clear prominent per-rider activity text on the Ghost Reaper dashboard (`set`, `idle`, `clear`, `show`).
+- `scripts/alerts.py`: Inspect, acknowledge, release, and configure Ghost Reaper imperative alerts (`status`, `ack`, `release`, `config --auto-steer on|off`).
 - `scripts/memory.py`: Read, search, create/upsert, update, and delete shared MemoryDB entries (`list`, `get`, `add`/`upsert`, `update`, `delete`) with automatic UTC timestamps and schema validation.
 - `scripts/fleet_explore.py`: Runs parallel control verification, optional flight-pulse test, and system recon across all connected characters, persisting discovered system intel into `data/memory.db`.
 
@@ -61,6 +62,10 @@ python .agents/skills/pilot/scripts/fleet_explore.py --program ghost-reaper --no
 python .agents/skills/pilot/scripts/activity.py set --character "<CHARACTER>" --text "Mining for Bitumen to build a Doblidoo"
 python .agents/skills/pilot/scripts/activity.py idle --character "<CHARACTER>"
 
+# Manage imperative alert leases when handling an alert steering command
+python .agents/skills/pilot/scripts/alerts.py ack --character "<CHARACTER>" --hazard combat --ttl 180 --note "Engaging hostiles"
+python .agents/skills/pilot/scripts/alerts.py release --character "<CHARACTER>" --hazard all
+
 # Read and record shared MemoryDB entries
 python .agents/skills/pilot/scripts/memory.py list --limit 10
 python .agents/skills/pilot/scripts/memory.py get --key "status:<CHARACTER>:summary"
@@ -70,6 +75,7 @@ python .agents/skills/pilot/scripts/memory.py add --category note --key "status:
 ## Cycle 8 Scanning, Casting & Client Diagnostics
 
 - **`leap_to.py` edge cases:**
+  - `leap_to.py` checks pre-flight (`list_modules`) that both `Leap` and at least one `Leap Booster` are fitted and online whenever `distance > --stop-distance`, exiting with code `2` (`missing_leap_boosters` / `leap_boosters_offline` / `no_leap_module` / `leap_offline`) without moving on Solo/Alone Spawn or unboosted hulls. Never bypass this abort with raw `fly_to` + long `schedule` slowboats — check `sublight_transit.py --eta-check-only`, fit `Leap Booster`s on `facing: "y-"`, use local rocks/docks (`Supply Station` / `Access Dock`), or respawn at a Crèche Public Spawn.
   - If resting at `distance == 0 m` against an asteroid or structure that blocks sightline to the target, `fly_to` `~1.5 km` laterally clear (`go_around=false`) before invoking `leap_to.py`.
   - `leap_to.py` aborts immediately whenever any ship has `targeting_me: true` (including out-of-range pursuers). For emergency combat escape under lock, check `get_cast_status()` and call `cast_abort()` first if `set_throttle`/`set_flight_input` fails with `commands_suppressed`/`suppressed`, then align directly away (`go_around=false`) and engage `Leap` manually (`set_throttle(fraction=1.0)` + `activate_module`).
   - For Slingshot static casts or tight markers, pass `fly_to(..., distance=10)` (`distance=0` defaults to `500 m`).
@@ -77,3 +83,22 @@ python .agents/skills/pilot/scripts/memory.py add --category note --key "status:
 - **`Cast Vector Controller` (`99222`) & Emitters (`Cast Torch`/`Lantern`, `99221`):** `install_exterior_module` is asynchronous (`pending: true`) — poll `list_modules()` before `link_module` / `set_module_online`. Check `list_module_links()` to verify linked Emitters before `cast_plot`; preview range, charge, and landing spread without fitted Emitters via `get_cast_quote(target_id, lanterns=N)`. **Always filter out `- S1`/`- S2` stars** (even though `list_cast_targets` labels them `"kind": "site"`) and **verify `get_cast_quote().arrival >= 1.0` plus thermal safety (`temperature_k` / `heat_k < heat_limit_k`)** before committing (`arrival == 0.0` burns fuel and leaves the ship in place).
 - **Safe module deactivation & PowerShell 5.1:** `deactivate_module` returns `game_error: not_active` if already stopped — check `active` in `list_modules()` or catch `not_active`. On Windows PowerShell 5.1, run inline Python via `@' ... '@ | python -` (never `python -c "..."` containing `|` or nested quotes).
 - **Client hang detection:** Run `armyofone.exe list` to compare `game_tick_at` and `heartbeat`. If `heartbeat` advances while `game_tick_at` remains frozen (`exefile.exe` `Responding: False`, pipe commands returning `pipe_error: timeout`), the game client is deadlocked and must be restarted by the operator.
+
+## Common MCP Argument Cheat-Sheet
+
+Avoid schema/argument retries by checking these exact parameter names:
+
+| Tool | Required / Exact Arguments | Common Mistake to Avoid |
+|---|---|---|
+| `list_recipes` | `module_id` (optional `recipe_id`) | Omitting `module_id` or passing output `type_id` |
+| `preview_recipe` | `module_id`, `recipe_id` | Omitting `module_id` |
+| `start_job` | `module_id`, `recipe_id`, `runs`, optional `item_ids` | Passing `input_items` instead of `item_ids` |
+| `directional_scan` | `module_id`, `scan_id` OR `x, y, z`, `angle` (`2.5..45`) | Passing `direction` |
+| `describe_command` | `name` | Passing `command` |
+| `set_throttle` | `fraction` (`0.0..1.0`) | Passing `throttle` |
+| `list_nearby` | `distance`, optional `group_ids` / `category_ids` | Passing `max_distance` |
+| `list_dock_hold` / `get_dock_services` | *(zero arguments while docked)* | Passing `ball_id` |
+| `load_charge` | `module_id`, `type_id` | Passing `item_id` instead of `type_id` |
+| `list_fit_spots` / `list_exterior_spots` | `item_id` | Passing `type_id` instead of cargo `item_id` |
+| `set_flight_input` | `pitch, yaw, roll, horizontal_strafe, vertical_strafe, brake` | Passing `forward` / `strafe` / `vertical` |
+| `look_around` | `directions: "six"` or `"all"` | Passing `"ahead"` |

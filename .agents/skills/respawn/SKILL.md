@@ -18,6 +18,15 @@ Poll `get_respawn_state()` to track `phase`:
 
 ## Choosing a Spawn Location
 
+> [!IMPORTANT]
+> **Pre-Respawn Hazard Check (MANDATORY before calling `respawn_at`):**
+> Query `MemoryDB` and `Intel DB` first so you never spawn straight into lethal solar heat or hostile camps:
+> ```bash
+> python .agents/skills/pilot/scripts/memory.py list --category intel --q "hazard"
+> python .agents/skills/pilot/scripts/intel.py list orbitals --safety dangerous
+> ```
+> Exclude systems/Solo Spawns flagged with lethal solar heat (e.g., `G.J7B.S31` Solo Spawn at `670.8 K`).
+
 Each entry in `locations` provides `solar_system_id`, `solar_system_name` (`"Unknown"` for unvisited systems), `title` (e.g., Crèche tier or `Wrecked Vessel`), `method` (e.g., `Public Spawn` / **Crèche**, `Solo Spawn` / **Wilderness**), `spawn_index`, `method_index`, `available`, and `ship_type_id`:
 
 - Filter to `available: true` entries.
@@ -26,8 +35,12 @@ Each entry in `locations` provides `solar_system_id`, `solar_system_name` (`"Unk
 
 ### Crèche, Wilderness & Circle Keys
 
-- **Crèche vs. Wilderness:** The **Crèche** starts you alongside other new Riders with the full tutorial (`pilot_your_ship` → `merge_with_creation` → `install_leap_drive` → `leave_creche`). The **Wilderness** spawns you away from starter crowds with minimal hand-holding (still a shared universe, not single-player).
-- **Circle Keys (replaces fleet starts):** Entering a **Circle Key** during character creation within its **1-hour** window starts the new Rider nearby and already inside that Circle.
+- **Crèche Public Spawn (`method_index: 0`, recommended for bootstrap):** Starts inside `Creche 01` with the full tutorial (`pilot_your_ship` → `merge_with_creation` → `install_leap_drive` → `leave_creche`). Merging with the companion `Assembly` grants `349.8 m³` cargo, `Propulsion Engine R10`, **`Leap`**, and **`2× Leap Booster`s** (mounted on `facing: "y-"` for full Leap speed).
+- **Solo / "Alone" Spawn (`method: "Solo Spawn"`, `method_index: 1`):** Spawns outside the Crèche in a pre-merged hull (`Propulsion Engine R10`, `4× Fuel Bay`, `349.8 m³` cargo, and **`Leap` online**), **but with `0` `Leap Booster`s fitted**. Without `Leap Booster`s, `Leap` returns `held=true, active=false` and cannot exceed sublight speed (`~77.7 m/s`). When operating from a Solo Spawn:
+  1. Query `MemoryDB` / `intel.py` immediately (`memory.py list --category intel --q "<SYSTEM>"`) for nearby `Supply Station`, `Access Dock`, or `Shocked Ingot` POIs and move to local shade (`< 200 K`).
+  2. Mine and manufacture locally (`Emergency Processor` / `Emergency Printer`) or dock at an unguarded `Access Dock` / `Supply Station` rather than slowboating across grid (`> 10 min` ETA is prohibited by the `transit` skill).
+  3. If local materials/docks cannot yield `Cast` or `Leap Booster`s without a `> 10 min` sublight haul, execute a `self_destruct` reset and choose a **Crèche Public Spawn** (`method_index: 0`).
+- **Wilderness & Circle Keys:** Wilderness spawns away from starter crowds without hand-holding (still a shared universe). Entering a **Circle Key** during character creation within its **1-hour** window starts the new Rider nearby and already inside that Circle.
 
 ## Shell Stable / Nest (Emergency Shells)
 
@@ -42,7 +55,7 @@ Respawning places you in a fresh ship and fresh Shell (`vitality: 100`, `shell_p
 1. **Wait for hull spawn & thermal check** — After `respawn_at` returns `phase == "none"`, `get_ship_state()` may briefly return `no_ship` until the new hull spawns; poll `get_ship_state()` for up to 60 s. You may spawn powered off in direct sunlight with `internal` temperature climbing rapidly toward `external` — immediately check `get_temperature()`.
 2. **Power up** — Call `set_ship_power(on=true)` (or run `.agents/skills/pilot/scripts/power_up.py` from the `pilot` skill), bring the generator and propulsion/core modules online via `set_module_online`, and load any lens from `list_cargo` into the `Cutting Laser` via `load_charge`.
 3. **Restore flight view & zero inputs** — Call `open_view(view="inflight")` (spawning often leaves `get_view()` in `free_cursor`) and zero all 6 `set_flight_input` axes (`pitch`, `yaw`, `roll`, `vertical_strafe`, `horizontal_strafe`, `brake`) before issuing guided flight.
-4. **Move to cover & restock spares** — If `external >= overheat_at`, move into shade or away from the star before `heat` arms (see the `heat` skill). Once safe, restock spare modules, fuel, and consumables from your logged spares cache (see the `storage` skill) instead of rebuilding everything from scratch.
+4. **Move to cover, check owned wrecks first, & restock spares** — If `external >= overheat_at`, move into shade or away from the star before `heat` arms (see the `heat` skill). Once safe, query `python .agents/skills/pilot/scripts/memory.py list --category intel --q "wreck:"` — if a recent owned `Survivor Wreck` sits in cool shade (`2.7–77 K`) near a reachable landmark with crafted parts (`Structural Plate`, `Control Frame`, `Wiring`, `M-Lens`) or fitted modules, recover it first (`looting` skill) and restock from your logged spares cache (`storage` skill) before mining everything from scratch.
 
 ## Corruption Death (Intact-Ship Recovery)
 
@@ -50,4 +63,4 @@ When `get_respawn_state` reports `Shell Expired` with `cause: "Corruption"` (`fe
 
 ## Intentional Recovery (Self-Destruct)
 
-Do not wait passively for rescue when stranded — no rescue is coming unless a swarm mate is actively confirmed nearby for mutual aid. Run the 4-point recoverability check, log wreck coordinates in `MemoryDB`, and execute `self_destruct(confirm=true)` autonomously per the `self-destruct` skill (do not pause or set rider status to `idle`). Wait for `get_respawn_state().phase == "death_screen"` (~10–20 s), then run `sever_connection()` → `respawn_at(...)`.
+Do not wait passively on the operator or for rescue when stranded — clients are headless and no rescue is coming unless a peer swarm mate is actively confirmed nearby for mutual aid. Run the cost-benefit & recoverability check, log wreck coordinates in `MemoryDB`, and execute `self_destruct(confirm=true)` autonomously per the `self-destruct` skill (do not pause, ask the operator for manual piloting, or set rider status to `idle`). Wait for `get_respawn_state().phase == "death_screen"` (~10–20 s), then run `sever_connection()` → `respawn_at(...)`.

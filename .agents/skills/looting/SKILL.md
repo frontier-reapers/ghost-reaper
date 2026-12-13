@@ -32,7 +32,13 @@ description: Safely sweep NPC wrecks, manage cargo drop-offs, avoid Corruption h
 4. **Cargo full & on-chain storage transfers:** Cargo is physically tied to individual bays (`list_cargo().containers`). Offload loot and spares to a storage depot (see the `storage` skill: `dock` + `activate_trade_protocol` / `put_in_storage` + `stack_all`, noting `Smart Storage Unit` requires `wallet` scope and `take_from_storage(type_id=...)`). **Warning: removing a storage module destroys its contents.**
 5. **Corruption check:** Looting `Contaminated Neuron`s or lingering near `Chrysalis` sites can trigger Shell `Corruption` (`feralization`). Check `get_shell_status()` after looting and stow `Contaminated Neuron`s promptly.
 
-## Post-Loss Module Recovery
+## Post-Loss Module & Wreck-First Recovery
 
 - **`list_kill_reports` caches per client run:** Newly occurred losses do not appear in `list_kill_reports` until the client restarts.
-- **Inspect owned `Survivor Wreck`s before re-crafting:** High-value fitted modules (e.g., `Hull Repairer`) frequently drop intact in your own `Survivor Wreck`. Check `MemoryDB` for any logged `wreck:` coordinates (recorded per the `self-destruct` skill), confirm the grid is clear of hostiles, check `list_nearby` + `list_container` on recent owned wrecks, and recover dropped modules via `take_from_container` before spending materials to re-craft them.
+- **Wreck-First Recovery Workflow (run BEFORE re-mining from scratch):**
+  1. Immediately after respawn and power-up, query logged owned wrecks:
+     ```bash
+     python .agents/skills/pilot/scripts/memory.py list --category intel --q "wreck:"
+     ```
+  2. Prioritize owned `Survivor Wreck`s logged in cool shade (`2.7–77 K`) near reachable landmarks (`Slingshot`, `Access Dock`, `Landscape Entry Beacon`) holding crafted intermediates (`Structural Plate`, `Control Frame`, `Signal Wiring`, `Conductor Winding`, `M-Lens`) or high-value fitted modules (`Hull Repairer`, `Cast Vector Controller`, `Thermal Shroud`, `Displacement Shield`).
+  3. Confirm `0` hostiles on grid, close within `2,500 m`, inspect via `list_container(ball_id)`, recover items via `take_from_container`, and update or delete the `MemoryDB` `wreck:` entry once cleared so you do not revisit an emptied wreck.

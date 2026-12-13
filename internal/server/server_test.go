@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"ghost-reaper/internal/alerts"
 	"ghost-reaper/internal/collector"
 	"ghost-reaper/internal/db"
 	"ghost-reaper/internal/runner"
@@ -1211,5 +1212,114 @@ func TestParseRunStreamAfterSeqUsesMaxOfQueryAndLastEventID(t *testing.T) {
 				t.Fatalf("parseRunStreamAfterSeq(%q, Last-Event-ID=%q) = %d, want %d", tc.url, tc.lastEventID, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAlertsEndpointsAndOverview(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "alerts-api.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	eng := alerts.NewEngine(alerts.EngineConfig{DB: store})
+	eng.HandleSnapshot("101", "Pilot01", map[string]any{
+		"character_id":   "101",
+		"character_name": "Pilot01",
+		"ship":           map[string]any{"in_space": true},
+		"vitals":         map[string]any{"hull_hp": 2100.0, "hull_damage": 0.0, "fuel": 400.0, "fuel_capacity": 500.0},
+		"temperature":    map[string]any{"external": 540.0, "internal": 510.0, "overheat_at": 500.0},
+		"shell":          map[string]any{"condition": "Nominal", "vitality": 100, "effects": []any{}},
+		"modules": map[string]any{
+			"ship_powered": true,
+			"modules":      []any{map[string]any{"module_id": "2", "type_name": "Needle", "online": true, "charge_quantity": 1.0}},
+		},
+		"ships": map[string]any{
+			"ships": []any{map[string]any{"ball_id": "9", "type_name": "Mycena", "npc": true, "targeting_me": true, "distance": 9000.0}},
+		},
+	})
+
+	srv := New(store, nil, NewBroker(), runner.NewManager(t.TempDir(), t.TempDir(), nil))
+	srv.SetAllowedPort(8787)
+	srv.SetAlerts(eng)
+
+	// Overview includes alerts & alerts_summary
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/api/overview", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/overview expected 200, got %d", rec.Code)
+	}
+	var ov map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &ov); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if sum, ok := ov["alerts_summary"].(map[string]any); !ok || sum["total_alerts"] != float64(2) || sum["highest_tier"] != "red" {
+		t.Fatalf("unexpected overview alerts_summary: %+v", ov["alerts_summary"])
+	}
+
+	// GET /api/alerts
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/api/alerts", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/alerts expected 200, got %d", rec.Code)
+	}
+
+	// GET /api/characters/Pilot01/alerts
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/api/characters/Pilot01/alerts", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/characters/Pilot01/alerts expected 200, got %d", rec.Code)
+	}
+
+	// POST /api/characters/Pilot01/alerts/ack
+	ackBody := bytes.NewBufferString(`{"hazard":"heat","ttl_seconds":120,"by":"agent","note":"cooling"}`)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodPost, "/api/characters/Pilot01/alerts/ack", ackBody))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST ack expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var ackResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &ackResp)
+	if acks, ok := ackResp["acks"].([]any); !ok || len(acks) != 1 {
+		t.Fatalf("expected 1 ack in response, got %+v", ackResp["acks"])
+	}
+
+	// POST /api/characters/Pilot01/alerts/release
+	relBody := bytes.NewBufferString(`{"hazard":"heat"}`)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodPost, "/api/characters/Pilot01/alerts/release", relBody))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST release expected 200, got %d", rec.Code)
+	}
+
+	// PUT /api/characters/Pilot01/alerts/settings
+	setBody := bytes.NewBufferString(`{"auto_steer":false}`)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodPut, "/api/characters/Pilot01/alerts/settings", setBody))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT settings expected 200, got %d", rec.Code)
+	}
+	var setResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &setResp)
+	if setResp["auto_steer"] != false {
+		t.Fatalf("expected auto_steer=false, got %+v", setResp["auto_steer"])
+	}
+
+	// Embedded dashboard static assets expose alert UX components
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/static/app.js", nil))
+	appJS := rec.Body.String()
+	for _, marker := range []string{"makeAlertIconSvg", "renderFleetAlerts", "stream-alert-steer", "alerts_update", "char-reflex-note"} {
+		if !strings.Contains(appJS, marker) {
+			t.Fatalf("expected %q in embedded /static/app.js", marker)
+		}
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/static/styles.css", nil))
+	css := rec.Body.String()
+	for _, marker := range []string{".alert-yellow", ".alert-red", ".alert-black", ".stream-alert-steer", ".char-reflex-note"} {
+		if !strings.Contains(css, marker) {
+			t.Fatalf("expected %q in embedded /static/styles.css", marker)
+		}
 	}
 }

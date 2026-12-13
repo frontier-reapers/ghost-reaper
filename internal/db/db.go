@@ -164,6 +164,12 @@ CREATE TABLE IF NOT EXISTS pairings (
     last_error TEXT,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS alert_settings (
+    character_id TEXT PRIMARY KEY,
+    auto_steer INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+);
 `
 
 func UTCNow() string {
@@ -1687,4 +1693,44 @@ func (m *MemoryDB) ListPairings() ([]map[string]any, error) {
 		})
 	}
 	return out, rows.Err()
+}
+
+// ListAlertAutoSteer returns persisted per-character auto_steer preferences.
+func (m *MemoryDB) ListAlertAutoSteer() (map[string]bool, error) {
+	rows, err := m.sql.Query(`SELECT character_id, auto_steer FROM alert_settings`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var cid string
+		var val int
+		if err := rows.Scan(&cid, &val); err != nil {
+			return nil, err
+		}
+		out[cid] = val != 0
+	}
+	return out, rows.Err()
+}
+
+// SetAlertAutoSteer persists a character's auto_steer preference.
+func (m *MemoryDB) SetAlertAutoSteer(characterID string, enabled bool) error {
+	cid := strings.TrimSpace(characterID)
+	if cid == "" {
+		return errors.New("character_id is required")
+	}
+	val := 0
+	if enabled {
+		val = 1
+	}
+	now := UTCNow()
+	_, err := m.sql.Exec(`
+		INSERT INTO alert_settings (character_id, auto_steer, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(character_id) DO UPDATE SET
+			auto_steer = excluded.auto_steer,
+			updated_at = excluded.updated_at
+	`, cid, val, now)
+	return err
 }

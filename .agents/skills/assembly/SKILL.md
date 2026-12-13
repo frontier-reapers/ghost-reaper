@@ -17,7 +17,7 @@ Always check `list_sections()`, `list_modules()`, `list_cargo()`, and `get_vital
 ## 2. Planning, Building & Merging Sections
 
 1. **Build a new section:** Use the internal **Assembler** (`plan_section` → `get_build_plan` → `construct_planned_section` → `deliver_section` via `list_deliver_ports`, or `remove_planned_section` to cancel).
-2. **Merge two assemblies:** Approach within `<= 50 m`, call `dock(ball_id)` (`cancel_docking()` if stalled), confirm `get_dock_status().docked == true`, inspect `get_merge_preview()`, and call `merge_section()`.
+2. **Merge two assemblies:** Use the `docking` skill (`python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<BALL_ID>" --lane connect --merge`), or manually approach within `<= 50 m`, call `dock(ball_id)` (`cancel_docking()` if stalled), confirm `get_dock_status().docked == true`, inspect `get_merge_preview()`, and call `merge_section()`.
 3. **Cast field fit:** Verify all sections fit inside the `Cast Vector Controller` + `Cast Torch` (`Lantern`) field and check `get_cast_quote(target_id).arrival >= 1.0` before casting.
 
 ## 3. Pre-Detach Safety Checklist (`detach_section`)

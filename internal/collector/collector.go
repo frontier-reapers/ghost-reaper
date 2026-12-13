@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"ghost-reaper/internal/alerts"
 	"ghost-reaper/internal/db"
 )
 
@@ -262,14 +263,18 @@ type Collector struct {
 	stopCtx       context.Context
 	stopCancel    context.CancelFunc
 	wg            sync.WaitGroup
-	lastPollAt    string
-	lastError     string
+	lastPollAt          string
+	lastError           string
 	prevConnected       map[string]bool
 	prevSystems         map[string]string
 	prevAlerts          map[string]map[string]bool
 	pairingInFlight     map[string]bool
 	statsSurveyedSystem map[string]string
 	lastIntelScan       map[string]time.Time
+	eventStreams        map[string]eventStreamEntry
+	onAlertSnapshot     func(charID, charName string, snapshot map[string]any)
+	onAlertEvent        func(charID, charName string, ev alerts.LiveEvent)
+	eventCmdFn          func(ctx context.Context, charName, program string, events []string) *exec.Cmd
 }
 
 func New(
@@ -300,7 +305,19 @@ func New(
 		pairingInFlight:     map[string]bool{},
 		statsSurveyedSystem: map[string]string{},
 		lastIntelScan:       map[string]time.Time{},
+		eventStreams:        map[string]eventStreamEntry{},
 	}
+}
+
+// SetAlertHooks registers callbacks invoked on every collected snapshot and real-time game event.
+func (c *Collector) SetAlertHooks(
+	onSnapshot func(charID, charName string, snapshot map[string]any),
+	onLiveEvent func(charID, charName string, ev alerts.LiveEvent),
+) {
+	c.mu.Lock()
+	c.onAlertSnapshot = onSnapshot
+	c.onAlertEvent = onLiveEvent
+	c.mu.Unlock()
 }
 
 // SetServer records the active EVE Frontier server name reported in Collector.Status().
@@ -520,6 +537,7 @@ func (c *Collector) PollOnce() map[string]any {
 	c.mu.Unlock()
 
 	activeIDs := map[string]bool{}
+	activeStreams := map[string]bool{}
 	for _, client := range clients {
 		if err := c.baseContext().Err(); err != nil {
 			return map[string]any{"ok": false, "error": err.Error(), "cancelled": true}
@@ -537,6 +555,19 @@ func (c *Collector) PollOnce() map[string]any {
 
 		snapshot := c.collectCharacter(client, charID, charName)
 		_ = c.db.UpsertCharacterState(snapshot)
+
+		c.mu.Lock()
+		snapHook := c.onAlertSnapshot
+		c.mu.Unlock()
+		if snapHook != nil {
+			snapHook(charID, charName, snapshot)
+		}
+		if disconn, _ := snapshot["pairing_disconnected"].(bool); !disconn {
+			if prog, ok := c.effectiveProgramFor(charID); ok {
+				activeStreams[charID] = true
+				c.ensureEventStream(charID, charName, prog)
+			}
+		}
 
 		if sysMap, ok := snapshot["system"].(map[string]any); ok && sysMap["solar_system_id"] != nil {
 			_ = c.db.UpsertSystem(sysMap, charName)
@@ -614,6 +645,7 @@ func (c *Collector) PollOnce() map[string]any {
 			_ = c.db.RecordEvent("client_disconnected", "warn", fmt.Sprintf("%s disconnected from local client list", name), "", name, nil)
 		}
 	}
+	c.pruneInactiveEventStreams(activeStreams)
 
 	c.mu.Lock()
 	c.prevConnected = activeIDs
@@ -1306,6 +1338,7 @@ func (c *Collector) StartPairing(characterID, characterName, programName, scopes
 
 // DisconnectPairing pauses local Ghost Reaper telemetry for a character until paired again.
 func (c *Collector) DisconnectPairing(characterID, characterName string) (map[string]any, error) {
+	c.stopEventStream(strings.TrimSpace(characterID))
 	charID := strings.TrimSpace(characterID)
 	charName := strings.TrimSpace(characterName)
 	if charID == "" {
@@ -1463,11 +1496,16 @@ func (c *Collector) emitTransitionEvents(charID, charName string, snapshot map[s
 
 	for alert := range activeAlerts {
 		if !prevAlerts[alert] {
-			sev := "warn"
-			if alert == "hull_damaged" || alert == "heat_warning" || alert == "hostiles_on_grid" || alert == "client_hung" {
-				sev = "critical"
+			c.mu.Lock()
+			delegatedToAlerts := c.onAlertSnapshot != nil
+			c.mu.Unlock()
+			if !delegatedToAlerts {
+				sev := "warn"
+				if alert == "hull_damaged" || alert == "heat_warning" || alert == "hostiles_on_grid" || alert == "client_hung" {
+					sev = "critical"
+				}
+				_ = c.db.RecordEvent(alert, sev, labels[alert], charID, charName, nil)
 			}
-			_ = c.db.RecordEvent(alert, sev, labels[alert], charID, charName, nil)
 		}
 	}
 
