@@ -247,6 +247,10 @@ def leap_to(
     try:
         dist, angle = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
         leap_id, readiness_err = _check_leap_readiness(character=character, program=program)
+        sublight_max_speed = max(
+            45.0,
+            float(_c("get_ship_state", character=character, program=program).get("max_speed") or 78.0),
+        )
         print(f"[leap_to] Initial dist={dist:.0f} m angle={angle:.1f} deg leap_id={leap_id}", flush=True)
 
         if dist > stop_distance and readiness_err is not None:
@@ -297,6 +301,8 @@ def leap_to(
                 ship = _c("get_ship_state", character=character, program=program)
                 speed = float(ship.get("speed") or 0.0)
                 max_speed = max(45.0, float(ship.get("max_speed") or 78.0))
+                if not leap_engaged:
+                    sublight_max_speed = max_speed
                 vitals = _c("get_vitals", character=character, program=program)
                 cap = float(vitals.get("capacitor") or 0.0)
                 fuel = float(vitals.get("fuel") or 0.0)
@@ -323,7 +329,7 @@ def leap_to(
                     break
 
                 if leap_engaged:
-                    if speed > max_speed + 40.0:
+                    if speed > sublight_max_speed + 40.0:
                         leap_confirmed_boost = True
                     elif (
                         not leap_confirmed_boost
@@ -331,14 +337,14 @@ def leap_to(
                         and (time.time() - leap_engaged_at) >= leap_verify_seconds
                     ):
                         print(
-                            f"[leap_to] Leap ineffective (speed={speed:.1f} <= max_speed={max_speed:.1f}+40); aborting!",
+                            f"[leap_to] Leap ineffective (speed={speed:.1f} <= sublight={sublight_max_speed:.1f}+40); aborting!",
                             flush=True,
                         )
                         _disengage_leap(leap_id, character=character, program=program)
                         leap_engaged = False
                         abort_reason = (
                             f"leap_ineffective: speed={speed:.1f} m/s did not exceed sublight "
-                            f"max_speed={max_speed:.1f} m/s within {leap_verify_seconds:.0f}s "
+                            f"max_speed={sublight_max_speed:.1f} m/s within {leap_verify_seconds:.0f}s "
                             f"(held={last_act_flags[0]}, active={last_act_flags[1]})"
                         )
                         break
