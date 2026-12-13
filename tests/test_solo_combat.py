@@ -133,3 +133,97 @@ def test_solo_combat_broadside_aligns_fires_zero_lead_and_clears(monkeypatch: py
     # Zero-lead aiming sends exact get_direction vector without angular overshoot
     assert fire_vectors == [(0.6, 0.8, 0.0)]
     assert all(v == (0.6, 0.8, 0.0) for v in aim_vectors)
+
+
+def test_solo_combat_chains_kills_on_mcp_gone_or_destroyed_error(monkeypatch):
+    """MCP's human-readable 'No object ... (gone, or destroyed)' must advance to the next target cleanly."""
+    import solo_combat
+
+    class DummySession:
+        def __init__(self, **_kwargs):
+            self.transport = "mcp_reuse"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+    monkeypatch.setattr(solo_combat, "GhostSession", DummySession)
+    monkeypatch.setattr(solo_combat.time, "sleep", lambda _s: None)
+
+    alive = {"901", "902"}
+    aim_calls = {"901": 0, "902": 0}
+    cur_target = {"id": "901"}
+
+    def fake_c(command, args=None, **_kwargs):
+        if command == "get_view":
+            return {"view": "inflight"}
+        if command == "list_modules":
+            return {
+                "ship_powered": True,
+                "modules": [
+                    {
+                        "module_id": 1001,
+                        "type_name": "Cutting Laser",
+                        "online": True,
+                        "charge": {"quantity": 1},
+                        "placement": {"facing": "x+", "section_id": 1},
+                    }
+                ],
+            }
+        if command == "get_vitals":
+            return {"capacitor": 250.0, "capacitor_capacity": 260.0, "hull_damage": 0.0, "hull_hp": 2100.0}
+        if command == "get_temperature":
+            return {"external": 490.0, "internal": 300.0, "overheat_at": 500.0, "state": "nominal"}
+        if command == "list_cargo":
+            return {"items": []}
+        if command == "get_ship_state":
+            return {"position": [0.0, 0.0, 0.0], "speed": 0.0}
+        if command == "list_ships":
+            return {
+                "ships": [
+                    {
+                        "ball_id": bid,
+                        "npc": True,
+                        "type_name": "Quarrier",
+                        "distance": 1200.0,
+                        "targeting_me": True,
+                        "attacking_me": True,
+                    }
+                    for bid in sorted(alive)
+                ]
+            }
+        if command == "get_direction":
+            bid = str((args or {}).get("ball_id"))
+            cur_target["id"] = bid
+            if bid not in alive:
+                raise solo_combat.GameError(
+                    f"No object {bid} near your ship (gone, or destroyed): use a ball_id from list_nearby"
+                )
+            return {"distance": 1200.0, "direction": [0.0, 1.0, 0.0], "ahead": 0.0, "right": 1.0, "up": 0.0}
+        if command == "fire_weapon":
+            return {"firing": True}
+        if command == "aim_weapon":
+            tid = cur_target["id"]
+            aim_calls[tid] += 1
+            if aim_calls[tid] >= 2:
+                alive.discard(tid)
+            return {"ok": True}
+        if command == "get_beam_state":
+            return {"firing": True, "hitting": True, "hit_ball_id": cur_target["id"], "heat": 0.1}
+        if command in ("open_view", "cast_abort", "stop_mining", "set_flight_input", "stop", "stop_weapon"):
+            return {"ok": True}
+        raise AssertionError(f"Unexpected command: {command}")
+
+    monkeypatch.setattr(solo_combat, "_c", fake_c)
+
+    code, res = solo_combat.solo_combat(
+        character="Tester",
+        allow_cutting_laser=True,
+        max_seconds=30.0,
+    )
+    assert code == 0
+    assert res["status"] == "cleared"
+    assert res["kills_count"] == 2
+    assert [k["ball_id"] for k in res["kills"]] == ["901", "902"]

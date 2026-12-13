@@ -31,6 +31,8 @@ from aoo import (  # noqa: E402
     GhostSession,
     ZERO_FLIGHT_INPUT,
     call,
+    is_missing_object_error,
+    is_not_firing_error,
     turret_alignment_dot,
     turret_alignment_input,
 )
@@ -316,7 +318,7 @@ def _run_fight(
             try:
                 dir_res = _c("get_direction", {"ball_id": target_id}, character=character, program=program, cli=cli, session=session)
             except GameError as exc:
-                if "unknown_object" in str(exc).lower():
+                if is_missing_object_error(exc):
                     kills += 1
                     notes.append(f"destroyed target {target_id}")
                     target_id = None
@@ -374,9 +376,9 @@ def _run_fight(
                     try:
                         _c("aim_weapon", {"module_id": weapon_id, "x": dx, "y": dy, "z": dz}, character=character, program=program, cli=cli, session=session)
                     except GameError as exc:
-                        if "not_firing" in str(exc).lower():
+                        if is_not_firing_error(exc):
                             firing = False
-                        elif "unknown_object" in str(exc).lower():
+                        elif is_missing_object_error(exc):
                             kills += 1
                             target_id = None
                             firing = False

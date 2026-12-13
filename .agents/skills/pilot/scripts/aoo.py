@@ -121,6 +121,33 @@ class GameError(RuntimeError):
         self.code = code
 
 
+def is_missing_object_error(exc: Exception) -> bool:
+    """Return True when a GameError indicates a vanished or destroyed target object."""
+    low = str(exc).lower()
+    data = getattr(exc, "data", None)
+    code = str(data.get("error") or "").lower() if isinstance(data, dict) else ""
+    combined = f"{low} {code}"
+    return any(
+        needle in combined
+        for needle in (
+            "unknown_object",
+            "no object",
+            "gone, or destroyed",
+            "target is gone",
+            "object not found",
+        )
+    )
+
+
+def is_not_firing_error(exc: Exception) -> bool:
+    """Return True when a GameError indicates an aim update arrived after firing stopped."""
+    low = str(exc).lower()
+    data = getattr(exc, "data", None)
+    code = str(data.get("error") or "").lower() if isinstance(data, dict) else ""
+    combined = f"{low} {code}"
+    return any(needle in combined for needle in ("not_firing", "not firing", "not active"))
+
+
 def _which_cli() -> Path | None:
     if os.name == "nt":
         names = ("ghostprotocol.exe", "ghostprotocol", "armyofone.exe", "armyofone", "swarm.exe", "swarm")

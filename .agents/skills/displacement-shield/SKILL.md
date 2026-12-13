@@ -1,6 +1,7 @@
 ---
 name: displacement-shield
-description: Build, loot, fit, activate, and maintain a Cycle 8 Mass Displacement Shield (`Displacement Shield`, `type_id: 99034`) in EVE Frontier. Use when acquiring a Displacement Shield from the Solo Spawn Supply Dock, crafting one (`recipe_id: 342`), sourcing `Brine` / `Crude Matter` and intermediates, completing the `Shelter` (`system_shelter`) objective, or preparing a ship for safe offline/logged-out invulnerability.
+description: >-
+  Build, loot, fit, activate, and maintain a Cycle 8 Mass Displacement Shield (`Displacement Shield`, `type_id: 99034`) in EVE Frontier. Use when acquiring a Displacement Shield from the Solo Spawn Supply Dock, crafting one (`recipe_id: 342`), sourcing `Brine` / `Crude Matter` and intermediates, completing the `Shelter` (`system_shelter`) objective, or preparing a ship for safe offline/logged-out invulnerability.
 ---
 
 # Mass Displacement Shield (Offline Protection)
@@ -25,12 +26,14 @@ Verified via `show_info(type_id=99034)`:
 - **Fitting slot:** Internal module (`list_fit_spots(item_id)` → `install_module(...)`).
 - **In-game objective:** Completes **`Shelter`** (`system_shelter`: *Print Displacement Shield* + *Install the Displacement Shield*).
 
-## Fastest Acquisition — Solo Spawn Supply Dock
+## Fastest Acquisition — Solo Spawn `Supply Dock`
 
-If you spawned via **Solo ("Alone") Spawn** (`method_index: 1`), the local **Supply Dock** (`Supply Dock` / `Supply Station`) already contains a ready-made **`Displacement Shield`** (`type_id: 99034`, `128 m³`) alongside an **`Anchor`**:
+If you spawned via **Solo ("Alone") Spawn** (`method_index: 1`), **`Supply Station`** (`type_id: 99611`, `~75.4 km`) hosts a separate **`Supply Dock`** (`type_id: 97523`, `kind: "quay"`) positioned **`~842 m` offset on the `180°` opposite face** of `Supply Station`, which contains a ready-made **`Displacement Shield`** (`type_id: 99034`, `128 m³`) alongside an **`Anchor`** (`type_id: 99419`, `96 m³`):
 
-- Dock using the `docking` skill (`dock_assembly.py --ball-id "<DOCK_BALL_ID>" --refuel --take-all`, or `dock` → `list_dock_hold()` → `take_from_dock(item_id=0)`).
-- Your pre-merged Solo Spawn hull (`349.8 m³` cargo) can carry it directly — bypassing the `Brine` / `Crude Matter` crafting bottleneck for immediate offline invulnerability (see the `solo-spawn` skill).
+- **Locate & approach via clear corridor:** `Supply Station`'s `1.1–2.6+ km` collidable structure masks `Supply Dock` from `list_nearby` on the spawn/sunward side. Calling `dock(Supply Station)` within `250 m` returns `not_a_port` naming `port_ball_id` (`Supply Dock`), or fly around to the `180°` opposite face and approach radially along `pos_station + 2800 * norm(pos_dock - pos_station)`.
+- **Loot before forward `y+` assembly merges:** Visit `Supply Dock` **before** merging an extra `Assembly` onto forward `y+` connector `1` — a nose-merged section collides with `Supply Dock`'s quay platform (`gap ≈ 10.7 m`) before `Docking Clamp` (`y+`) can lock.
+- **Dock & transfer:** Dock using the `docking` skill (`dock_assembly.py --ball-id "<SUPPLY_DOCK_ID>" --lane dock --refuel --take-all`, then run `--undock` as a separate command; while docked, `external` temp drops to `2.7 K`).
+- Your starter Solo Spawn hull (`349.8 m³` cargo) can carry it directly — bypassing the `Brine` / `Crude Matter` crafting bottleneck for immediate offline invulnerability (see the `solo-spawn` skill).
 - Note: installing a looted `Displacement Shield` satisfies offline protection and the install check, though completing the `Shelter` objective's *Print Displacement Shield* task still requires running `recipe_id: 342`.
 
 ## How to Build One (`Emergency Printer`, `recipe_id: 342`)

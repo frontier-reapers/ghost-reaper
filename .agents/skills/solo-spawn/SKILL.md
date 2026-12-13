@@ -1,25 +1,31 @@
 ---
 name: solo-spawn
-description: Operate, bootstrap Leap Boosters, deep-bore asteroids, fight NPC groups at 10 Hz, loot the Supply Dock (Displacement Shield and Anchor), attach extra assemblies, and reset cleanly in a Cycle 8 Solo ("Alone") Spawn in EVE Frontier. Use when spawning via Solo Spawn (method_index: 1), crafting starter Leap Boosters, mining deep asteroid strata, looting the Solo Spawn Supply Dock, merging extra assemblies, or clearing Solo Spawn NPCs.
+description: >-
+  Operate, bootstrap Leap Boosters, deep-bore asteroids, dock at both Supply Station (Supply Dock: Displacement Shield and Anchor) and Abandoned Wreck (Access Dock: Thermal Salve and Directional Scanner), fight NPC groups via Loop 1 combat, attach extra assemblies, and reset cleanly in a Cycle 8 Solo ("Alone") Spawn in EVE Frontier. Use when spawning via Solo Spawn (method_index: 1), crafting starter Leap Boosters, mining deep asteroid strata, looting Supply Dock or Access Dock, merging extra assemblies, or clearing Solo Spawn NPCs.
 ---
 
 # EVE Frontier Solo ("Alone") Spawn Playbook
 
 ## 1. What Is Achievable in a Solo Spawn
 
-Choosing **Solo Spawn** (`method: "Solo Spawn"`, `method_index: 1`) places you outside the Crèche in a pre-merged 3-section hull (`Exclave General Root 02` + `Exclave Utility Section 01v11` propulsion section + `Exclave Utility Section 01v07` utility section, `Propulsion Engine R10`, `4× Fuel Bay`, `349.8 m³` cargo, **`Leap` online**, and **`0` `Leap Booster`s** fitted).
+Choosing **Solo Spawn** (`method: "Solo Spawn"`, `method_index: 1`) places you outside the Crèche in a pre-merged 2-section hull (`Exclave General Root 02` + `Exclave Utility Section 01v11` propulsion section, `Propulsion Engine R10`, `4× Fuel Bay`, `349.8 m³` cargo, **`Leap` online**, **`0` `Leap Booster`s** fitted, expandable to 3 sections via nearby abandoned `Assembly` hulls such as `Exclave Utility Section 01v07`).
 
-While `list_objectives()` shows `0 / 0` (no tutorial guidance) and unboosted flight is capped at sublight (`~77.7 m/s`), Solo Spawn grids are self-contained bootstrap arenas with four core assets:
+While `list_objectives()` shows `0 / 0` (no tutorial guidance) and unboosted flight is capped at sublight (`~77.7 m/s`), Solo Spawn grids are self-contained bootstrap arenas with distinct landmarks and two separate docks:
 
-1. **Pre-Seeded `Leap Booster` Materials + Local Asteroid Strata:**
-   - Your starter hold is pre-seeded with `80 × Structural Plate` (`98214`), `592.0 kg Silicon carbide` (`96715`), and `2 × Thermal Salve` (`95340`).
-   - Mining a local asteroid (`Shocked Mire` / `Shocked Ingot`) yields `Bloom` (plus deeper strata ores when drilling one spot straight down) — refining just **`1 × Bloom`** gives enough `Nickel-iron` to print `Conductor Winding` (`66`) and **`2 × Leap Booster`** (`343`).
-2. **Local NPC Group, Salvage & Extra `Assembly`:**
-   - Guarded sites/signatures near Solo Spawns host small NPC groups (e.g., Conservator Drones such as `Quarrier`, `Caird`, `Luthier`), salvageable wrecks/debris, `Mummified Corpses`, and loose/abandoned **`Assembly`** hulls you can dock with and attach (`merge_section`).
-3. **Supply Dock (`Displacement Shield` + `Anchor`):**
-   - The Solo Spawn **Supply Dock** (`Supply Dock` / `Supply Station` / `Access Dock`) holds a ready-made **`Displacement Shield`** (`type_id: 99034`, `128 m³`, `~10.43 t`) and **`Anchor`**, plus refueling/dock services — bypassing the `Brine` / `Crude Matter` crafting chain (`displacement-shield` skill).
-4. **Solar Shade (`2.7–77 K`):**
-   - Large local asteroids (`Shocked Ingot` / `Shocked Mire`) and docks cast deep umbra for safe crafting and cooling (`heat` skill).
+### Solo Spawn Grid Landmarks
+
+| Landmark (`type_id`) | Typical Offset | Hostiles / Thermal Notes | Assets & Services |
+| --- | --- | --- | --- |
+| **Asteroid** (`Shocked Ingot` / `Shocked Mire`) | `~2.5 km` | Unguarded; `2.7–77.0 K` solar umbra behind rock opposite nearest `Sun` | Deep single-spot borehole yields `Bloom` (plus deeper strata ores) to refine & print `Conductor Winding` + `2 × Leap Booster`. |
+| **`Supply Station`** (`99611`) → **`Supply Dock`** (`97523`, `kind: "quay"`) | `~75.4 km` | Unguarded; asymmetric `1.1–2.6+ km` collision mesh; `Supply Dock` sits **`~842 m` offset on the `180°` opposite face** (occluded from spawn/sunward side); `2.7 K` docked shade | **`1 × Displacement Shield`** (`99034`, `128.0 m³`, `~10.43 t`), **`1 × Anchor`** (`99419`, `96.0 m³`), and `D-Fuel` refueling (`24.9 m` capture when `y+` nose is unblocked). |
+| **`Abandoned Wreck`** (`98664`) → **`Access Dock`** (`99591`, `kind: "dock"`) | `~48–49 km` | Guarded by **`3 × Quarrier`** Conservator Drones (and a second `Abandoned` / loose **`Assembly`**); `Access Dock` / wreck shadow offers `2.7 K` shade once clear | **`Access Dock`**: `2 × Thermal Salve`, `1 × Directional Scanner`, `D-Fuel` refueling. **Salvage**: `Mummified Corpse`s (`take`), `Cuttable Container Debris` (`Salvageable Section`/`Scrap`/`Debris`), plus loose **`Assembly`** (`--lane dock` merge). |
+| **`Slingshot`** | `~98.8 km` | Static keeper Assembly | Outer grid anchor & transit landmark. |
+
+### Recommended Run Order
+
+1. **Triage & bore-mine in asteroid umbra (`~2.5 km`):** Cool `< 150 K`, bore `Bloom`, run `bootstrap_boosters.py` (`2 × Leap Booster` on propulsion `y-`).
+2. **Visit unguarded `Supply Station` → `Supply Dock` first:** Dock cleanly with your unobstructed 2-section hull (`y+` `Docking Clamp` clear) to loot **`Displacement Shield`** (`99034`) + **`Anchor`** (`99419`) and top off `D-Fuel` **before** merging any extra `Assembly` forward onto `y+`.
+3. **Clear `Abandoned Wreck` (`~49 km`), loot `Access Dock` & salvage, then merge extra `Assembly`:** Use pre-cooled umbra combat sorties (`< 120–150 K`), enforce `0` hostiles, loot `Access Dock` (`2 × Thermal Salve`, `1 × Directional Scanner`), scoop salvage, and merge the extra `Assembly` (`--lane dock`, preferring `x+`/`x-` side connectors if keeping `y+` clear for `quay` docks).
 
 ---
 
@@ -72,45 +78,54 @@ You only need **`14 × Conductor Winding`** (`98211`, `7` per booster) to finish
 > **Always mount both `Leap Booster`s on `facing: "y-"` of the propulsion section (`Exclave Utility Section 01v11`)!**
 > Live testing proved that mounting a `Leap Booster` on `facing: "y-"` of the secondary utility section (`Exclave Utility Section 01v07`) can leave it stuck **`online: false`** even after `set_module_online(..., online=true)` returns `issued: true, changed: true`. Uninstalling and reinstalling onto the propulsion section's `facing: "y-"` immediately lets both boosters come **`online: true`**.
 
-Run the automated Loop 1 bootstrap script:
+Run the automated Loop 1 bootstrap script (if `get_vitals()` shows `0.00 MW` headroom, e.g., `0.78 / 0.78 MW`, offline optional `Headlight`s and `Headlight Controller` via `set_module_online(..., online=false)` for `0.01 MW` headroom first):
 
 ```bash
 python .agents/skills/solo-spawn/scripts/bootstrap_boosters.py --character "<CHARACTER>"
 ```
 
-Once verified (`Leap` + `2 × Leap Booster` all `online: true`), use `.agents/skills/pilot/scripts/leap_to.py` for ~2.5 km/s grid transit.
+Once verified (`Leap` + `2 × Leap Booster` all `online: true`), use `.agents/skills/pilot/scripts/leap_to.py` for ~2.5 km/s grid transit. Note: if manually releasing `Leap` via `deactivate_module` / `stop()`, poll `list_modules()` until `Leap` reports `active: false` (`~0.5–1.5 s`) before calling `fly_to` (calling `fly_to` immediately fails with `The Leap is engaged`).
 
 ---
 
-## 5. Step 3 — 10 Hz Combat, Salvage & Attaching Extra Assemblies (`scripts/solo_combat.py`)
+## 5. Step 3 — `Abandoned Wreck`: Combat, `Access Dock`, Salvage & Extra `Assembly` (`scripts/solo_combat.py`)
 
-1. **Transit to the NPC site:** Use `leap_to.py` stopping at safe engagement standoff (`~20–25 km`, or `~5–8 km` if engaging with `Cutting Laser`), verify thermal safety (`external < 250 K` preferred), and check `list_ships()`.
-2. **Clear all hostiles at 10 Hz:** Solo Spawn starter hulls only carry a `Cutting Laser` (`skill_shot` beam) unless you have printed/looted a `Needle` or turret. `scripts/solo_combat.py` runs `get_direction` + finite-difference angular lead + `aim_weapon` at **`10 Hz`** (throttling `get_vitals`/`list_ships`/`get_beam_state` to `1 Hz`), respects capacitor floors (`70 GJ` / `110 GJ`), and bails out with `Leap` if hull damage exceeds threshold:
+1. **Standoff Leap to the `Abandoned Wreck` (`98664`) cluster (`~49 km`):** Launch from cooled asteroid umbra (`internal < 150 K`) using `leap_to.py --stop-distance 7500 --final-distance 3500` targeting the cluster's `Assembly` or landmark (`--stop-distance 7500` prevents `2.5 km/s` coast overshoot into melee), verify thermal safety, and check `list_ships()`.
+2. **Clear all hostiles via Loop 1 combat (`solo_combat.py`):** Starter Solo Spawn hulls carry an exterior `Cutting Laser` mounted **`facing: "x+"`** (starboard broadside) unless you have printed/looted another turret. `scripts/solo_combat.py` uses a persistent `GhostSession` (`mcp --reuse-connections`) for **zero-lead hitscan** `aim_weapon` tracking, steers the `x+` hemisphere via `turret_alignment_input` + `stop()`, handles MCP human-readable missing-object/not-firing responses (`is_missing_object_error` / `is_not_firing_error`, calling `_stop_fire()` to chain targets cleanly), enforces capacitor floors (`70 GJ` / `110 GJ`), and guards hull/heat ceilings:
    ```bash
-   python .agents/skills/solo-spawn/scripts/solo_combat.py --character "<CHARACTER>" --allow-cutting-laser --max-seconds 120
+   python .agents/skills/solo-spawn/scripts/solo_combat.py --character "<CHARACTER>" --allow-cutting-laser --engage-distance 2500 --use-thermal-salve --max-seconds 180 --max-search-range 30000 --bail-hull-damage 1450
    ```
-   - If hull damage climbs or capacitor/heat gets tight, let `solo_combat.py` bail out, cool/recharge (or pulse `Hull Repairer` in open cool space), and re-engage until `list_ships()` shows `0` hostiles.
-3. **Enforce the `0` hostiles gate & salvage (`looting` + `corruption` skills):**
-   - Only loot wrecks (`list_nearby`, `list_container`, `loot` / `take_from_container`) once `0` hostiles remain on grid.
-   - Avoid looting `Contaminated Neuron`s unless ready to manage Shell `Corruption` (`corruption` skill).
-4. **Inspect & attach any extra `Assembly` (`docking` + `assembly` skills):**
-   - Check `list_sections()` against the **15 exterior module cap** and connector `load_t / limit_t`, preview first, then merge:
+   - In sunlit `470–495 K` systems, continuous `Cutting Laser` fire warms `internal` heat toward `500 K` after ~`20–35 s`: if `solo_combat.py` aborts at the thermal or hull guardrail, Leap back to asteroid umbra (`< 120 K`) to cool between sorties until `list_ships()` confirms `0` hostiles.
+3. **Enforce the `0` hostiles gate, loot `Access Dock` (`99591`) & salvage (`looting` + `corruption` skills):**
+   - **Never loot while hostiles remain on grid.** Once `list_ships()` shows `0` NPCs:
+   - Dock at the cluster's **`Access Dock`** (`type_id: 99591`) via `dock_assembly.py --ball-id "<ACCESS_DOCK_ID>" --lane dock --refuel --take-all` to top off `D-Fuel` and retrieve **`2 × Thermal Salve`** + **`1 × Directional Scanner`**, then `--undock` (note: `Access Dock` / `Abandoned Wreck` also provides `2.7 K` local shade behind the wreck structure).
+   - Scoop loose `Mummified Corpse`s and salvage within `2.5 km` via `take(ball_id)`. To harvest `Cuttable Container Debris` (`Salvageable Section` / `Salvageable Scrap` / `Salvageable Debris`), cut with `start_mining(ball_id, ...)` and `take` ejected pieces; skip `Contaminated Neuron`s unless ready to handle Shell `Corruption` (`corruption` skill).
+4. **Inspect & attach the extra `Assembly` (`docking` + `assembly` skills):**
+   - Solo Spawn cluster `Assembly` hulls expose structural connectors on **`--lane dock`** (not `connect`). Check `list_sections()` against the **15 exterior module cap** and connector `load_t / limit_t`, preview first, then merge:
    ```bash
-   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<ASSEMBLY_BALL_ID>" --lane connect --merge-preview
-   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<ASSEMBLY_BALL_ID>" --lane connect --merge
+   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<ASSEMBLY_BALL_ID>" --lane dock --merge-preview
+   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<ASSEMBLY_BALL_ID>" --lane dock --merge
    ```
-   - Audit `list_modules()` and `list_cargo()` afterward for recovered weapons, `Cast` parts, extra bays, or lenses, and verify `power_load <= power_output`.
+   - **Nose-clearance warning:** Merging onto root connector `1` (`y+` forward) extends the hull ahead of `Docking Clamp` (`y+`) and blocks docking at `Supply Dock`'s quay. Either loot `Supply Dock` **before** merging forward `y+`, or pin `--ship-port` onto a lateral connector (`x+` / `x-`, e.g., `2` or `6`). Audit `list_modules()` and `list_cargo()` afterward and verify `power_load <= power_output`.
 
 ---
 
-## 6. Step 4 — Supply Dock: `Displacement Shield`, `Anchor` & Services
+## 6. Step 4 — `Supply Station` & `Supply Dock`: `Displacement Shield`, `Anchor` & Corridor Approach
 
-1. **Leap to the Supply Dock** (`leap_to.py --stop-distance 500 --final-distance 200`). Confirm `0` hostiles around the dock.
+> [!IMPORTANT]
+> **`Supply Station` (`type_id: 99611`) is not itself dockable — its **`Supply Dock`** (`type_id: 97523`, `kind: "quay"`) sits `~842 m` offset on the `180°` opposite face:**
+> 1. **Occluded from the spawn side:** Approaching `Supply Station` from spawn or side vectors often leaves `Supply Dock` absent from `list_nearby`, while its asymmetric `1.1–2.6+ km` collidable structure blocks straight-through `fly_to`. Calling `dock(ball_id=<SUPPLY_STATION_ID>)` from `< 250 m` fails with `not_a_port` whose `detail.port_ball_id` names `<SUPPLY_DOCK_ID>`.
+> 2. **Loot `Supply Dock` BEFORE forward `y+` merges:** Any section attached forward of `Docking Clamp` (`y+`) collides with `Supply Dock`'s quay platform at `gap ≈ 10.7 m` before the magnetic clamp seats. Detach an empty nose section via `detach_section(..., confirm=True)` if needed, or loot `Supply Dock` prior to Step 3 merges.
+
+1. **Reach the open-space `Supply Dock` corridor (cooled `< 150 K`, `0` hostiles):**
+   - If `<SUPPLY_DOCK_ID>` is not yet known, Leap to `Supply Station` with `--final-distance 2500` (clear of its `~1.1–2.6 km` mesh), circumnavigate `180°` opposite the spawn/arrival side to reveal `Supply Dock` (`group_id: 5135`), and call `get_direction` on both `Supply Station` and `Supply Dock` to compute `u_dock = norm(pos_dock - pos_station)`.
+   - Leap or fly to the unobstructed radial corridor point `pos_station + 2800 * u_dock` (`leap_to.py --x ... --y ... --z ... --stop-distance 6000 --final-distance 200`), staying outside the station wall until aligned straight on `Supply Dock`'s face.
 2. **Dock, refuel, inspect & take all (`docking` + `displacement-shield` skills):**
    ```bash
-   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<DOCK_BALL_ID>" --refuel --take-all
+   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<SUPPLY_DOCK_BALL_ID>" --lane dock --refuel --take-all
    ```
-3. **Inspect & fit loot:** Check `list_cargo()` and `show_info(type_id=...)` for `Displacement Shield` (`type_id: 99034`, `128 m³`, `~10.43 t`), `Anchor` (`type_id: 99419`), and any bonus items. Fit `Displacement Shield` internally via `list_fit_spots` → `install_module` (keep it **inactive** until parked in cool shade for offline protection), then undock cleanly (`dock_assembly.py --undock`).
+   *(On `Supply Dock`, `list_dock_ports()` reports `kind: "quay"`, which `dock_assembly.py` exposes under `--lane dock`. Expect `2.7 K` external shade while docked.)*
+3. **Inspect & fit loot:** Check `list_cargo()` and `show_info(type_id=...)` for **`Displacement Shield`** (`type_id: 99034`, `128.0 m³`, `~10.43 t`) and **`Anchor`** (`type_id: 99419`, `96.0 m³`). Fit `Displacement Shield` internally via `list_fit_spots` → `install_module` when ready (keep it **inactive** until parked in cool shade for offline protection), then undock cleanly (`dock_assembly.py --undock`).
 
 ---
 
@@ -132,7 +147,7 @@ Once the Solo Spawn area is cleared and cataloged (deep asteroid ores, NPCs, sal
   - `t=11.2–43.6 s` (outer crust, 4 drops): **`36 × Brimstone`** (`9/drop` → `Chromite-spinel` `Resonance` + `Iron sulfide`/`Pyroxene`/`Nickel-iron`/`Copper`).
   - `t=54.3–63.8 s` (deeper stratum, 2 drops): **`12 × Bloom`** (`6/drop` → `6,664 kg Nickel-iron`/unit).
 - **`Leap Booster` bootstrap (`bootstrap_boosters.py`):** Refined `1 × Bloom`, printed `20 × Conductor Winding` (`66`) and `2 × Leap Booster` (`343`), mounted both on propulsion section `facing: "y-"`, and verified `~2.5 km/s` Leap speed (`64 s` end-to-end).
-- **`Supply Station` vs. `Access Dock`:** In `F5K|221`, `Supply Station` (`9223372036821367893`, `~4 km` radius `Large Collidable Object`) returned `NotDockable` and served as a `2.7 K` shade landmark, while the dockable **`Access Dock` (`9223372036853181286`)** sat `27.5 km` away inside the `1C77B` cluster (`3 × Quarrier` + `Assembly #O6-ULQ5` + `Abandoned Wreck` + `Salvageable Section`).
+- **`Supply Station` vs. `Access Dock`:** In `F5K|221`, `Supply Station` (`9223372036821367893`, `Large Collidable Object`) returned `NotDockable` when probed only on its sunward face (serving as a `2.7 K` shade landmark; its opposite-face `Supply Dock` was discovered in Run #2), while the dockable **`Access Dock` (`9223372036853181286`)** sat `27.5 km` away inside the `1C77B` cluster (`3 × Quarrier` + `Assembly #O6-ULQ5` + `Abandoned Wreck` + `Salvageable Section`).
 - **Combat & script fixes learned:**
   - `leap_to.py` previously compared `speed` to live `get_ship_state().max_speed` while `Leap` was active (which rises to `2,527 m/s`), causing false `leap_ineffective` aborts; fixed to compare against pre-Leap `sublight_max_speed`.
   - `Cutting Laser` (`range: 11,708 m`, `Beam Ramp Peak: ×2.3` over `16 s`) is a **hitscan beam** — applying angular velocity lead (`lead_seconds = 0.25`) while flying at `77 m/s` caused `aim_weapon` to miss; zeroing lead (`lead_seconds = 0.0`) and stopping steady at `~2.5 km` fixes tracking and lets the beam ramp.
@@ -145,5 +160,16 @@ Once the Solo Spawn area is cleared and cataloged (deep asteroid ores, NPCs, sal
   - Starter `Cutting Laser` is mounted **`facing: "x+"`** (starboard broadside). Aligning the `x+` hemisphere via `turret_alignment_input` + `stop()` + zero-lead hitscan `aim_weapon` (`3.9 Hz` steady loop via persistent `mcp --reuse-connections` pipe) held continuous lock and ramped damage **`15 → 20 → 24 → 28 → 31 → 39` dmg/hit** (`~0.4 s`/tick), destroying `Quarrier` `9223372036845204943`.
   - **Operational limit observed:** Firing `Cutting Laser` continuously in `470.4 K` sunlight drove ship `internal` heat to `950.3 K` after `Thermal Salve` expired (`35.4 s`), and tanking multiple `Quarrier`s (`31–86` dmg/hit) pushed `hull_damage` to `1,877.6 / 2,100` across the fight and retreat — bail out to asteroid umbra to cool between kills when fighting with `Cutting Laser` without a `Hull Repairer`.
 
-### Run #2 Summary (`GES|V11`)
-- *Pending validation run.*
+### Run #2 Summary (`GES|V11`, `30020687`, `Crèche III` Solo Spawn)
+- **Thermal profile & grid layout:** Spawned in `492.3 K` external sunlight (`internal: 306.9 K`, `overheat_at: 500.0 K`, nearest star `UV3|911 - S2` at `7.468 × 10⁶ km`). `Shocked Ingot` (`Ingot`, `R ≈ 701.7 m`) sits `2.54 km` away (`77.0 K` solar umbra); the `Abandoned Wreck` (`98664`) NPC/salvage cluster (`3 × Quarrier`, `Assembly #4J-EHP3`, dockable `Access Dock` `99591` with `2.7 K` local shade, `Salvageable Section`/`Scrap`/`Debris`, and `10 × Mummified Corpse`) lies at `48.2–49.3 km`; `Supply Station` (`99611`, asymmetric `1.1–2.6+ km` structure housing `Supply Dock` `9223372036829467149` `842 m` on its opposite face) sits at `75.37 km`; `Slingshot` sits at `98.82 km`.
+- **Borehole & Boosters (`bore_mine.py` + `bootstrap_boosters.py`):** Offlined optional `Headlight`s and `Headlight Controller` (`0.01 MW` power headroom), cooled in `Shocked Ingot`'s `77.0 K` umbra, and ran a `91.9 s` borehole (`360.3 m` standoff, `48` hit ticks) yielding **`30 × Bloom`** (`5` scoops). Refined `Bloom` → `Conductor Winding` → crafted, fitted, and onlined **`2 × Leap Booster`** on the propulsion section (`facing: "y-"`, `internal: 108.5 K`).
+- **Standoff Leap & 3-pass chained combat (`leap_to.py` + `solo_combat.py`):**
+  - Standoff Leap (`--stop-distance 7500 --final-distance 3500`) arrived at `1,310.8 m` (Pass 1) and `977.7 m` (Pass 2) instead of overshooting into melee.
+  - Updated `aoo.py`, `solo_combat.py`, and `defend.py` (`is_missing_object_error` / `is_not_firing_error`, calling `_stop_fire()` before switching) after Pass 1 revealed MCP returns `"No object <id> near your ship (gone, or destroyed)"` rather than `"unknown_object"`.
+  - Cleared all **3 × `Quarrier`s** across three `108–120 K` umbra-cooled sorties (`Cutting Laser` `facing: "x+"`, `2.82–4.60 Hz` via `mcp_reuse`, `0` occlusion events): Pass 1 killed `Quarrier` #1 (`~11 s`, `17 → 45` dmg/hit, `36.4 / 2,100` hull dmg); Pass 2 chained `Quarrier` #2 (`12.5 s`, `15 → 45` dmg/hit) into `Quarrier` #3 (`4,182 m`) and aborted cleanly at thermal ceiling (`488.6 K / 500.0 K`, `167.9 / 2,100` cumulative hull dmg); Pass 3 finished `Quarrier` #3 (`18.0 s`, `11 → 51` dmg/hit, `0` hostiles remaining, `582.4 / 2,100` final hull dmg).
+- **`Access Dock`, `Supply Dock`, Salvage & Extra Assembly Merge (`dock_assembly.py`):**
+  - `GES|V11` contains **both** docks:
+    1. **`Access Dock` (`9223372036829978289`, `99591`)** inside the `49 km` NPC/salvage cluster (`2.7 K` shade): docked on `lane: "dock"` attempt 1 (`26.5 s`, `gap: 24.9 m`, `tilt: 0.1°`), refueled `D-Fuel`, and transferred **`2 × Thermal Salve`** + **`1 × Directional Scanner`**, plus collected **`10 × Mummified Corpse`** via `take`.
+    2. **`Supply Dock` (`9223372036829467149`, `97523`, `kind: "quay"`)** at `Supply Station` (`75.4 km`), located **`842 m` offset on the `180°` opposite face** of `Supply Station` (masked from `list_nearby` on the spawn/sunward side; `dock(Supply Station)` returns a `not_a_port` redirect naming `port_ball_id`).
+  - Extra `Assembly` exposed structural connectors only on **`lane: "dock"`** (no `connect` lane); `dock_assembly.py --lane dock --merge-preview` confirmed `mergeable: true`, `shed_section_ids: []`, and `merge_section` attached `Exclave Utility Section 01v07` cleanly onto `Section #2` connector `1` (`y+`).
+  - **Quay collision finding:** Merging the extra section forward onto `y+` (`radius: 24.06 m → 34.18 m`) blocked `Docking Clamp` (`y+`) at `Supply Dock`'s quay (`gap: 10.7 m` bounce, `17.8 m` stall). Detaching the empty nose section (`detach_section`, `0` modules lost) restored `radius: 24.06 m`, and `dock_assembly.py --lane dock` docked at `Supply Dock` on Attempt 1 (`26.7 s`, `gap: 24.9 m`, `tilt: 0.1°`, `2.7 K` docked shade), refueling `D-Fuel` and collecting **`1 × Displacement Shield` (`99034`, `128.0 m³`)** + **`1 × Anchor` (`99419`, `96.0 m³`)**.

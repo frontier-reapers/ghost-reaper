@@ -26,6 +26,8 @@ from aoo import (  # noqa: E402
     GhostSession,
     ZERO_FLIGHT_INPUT,
     call,
+    is_missing_object_error,
+    is_not_firing_error,
     turret_alignment_dot,
     turret_alignment_input,
 )
@@ -405,12 +407,12 @@ def solo_combat(
                 try:
                     dir_res = _c("get_direction", {"ball_id": target_id}, character=character, program=program, server=server, cli=cli, session=session)
                 except GameError as exc:
-                    if "unknown_object" in str(exc).lower():
+                    if is_missing_object_error(exc):
                         _log(f"Destroyed {target_name} ({target_id})")
                         kills.append({"ball_id": target_id, "type_name": target_name, "elapsed_s": round(now - start_t, 1)})
+                        _stop_fire()
                         target_id = None
                         prev_vec = None
-                        firing = False
                         _pulse_repairer(mods, character=character, program=program, server=server, cli=cli, session=session)
                         continue
                     raise
@@ -523,14 +525,13 @@ def solo_combat(
                             )
                             aim_ticks += 1
                         except GameError as exc:
-                            low = str(exc).lower()
-                            if "not_firing" in low:
+                            if is_not_firing_error(exc):
                                 firing = False
-                            elif "unknown_object" in low:
+                            elif is_missing_object_error(exc):
                                 _log(f"Destroyed {target_name} ({target_id})")
                                 kills.append({"ball_id": target_id, "type_name": target_name, "elapsed_s": round(now - start_t, 1)})
+                                _stop_fire()
                                 target_id = None
-                                firing = False
 
                 time.sleep(0.02)
         finally:
