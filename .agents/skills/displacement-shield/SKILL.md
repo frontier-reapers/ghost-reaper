@@ -1,6 +1,6 @@
 ---
 name: displacement-shield
-description: Build, fit, activate, and maintain a Cycle 8 Mass Displacement Shield (`Displacement Shield`, `type_id: 99034`) in EVE Frontier. Use when crafting a Displacement Shield (`recipe_id: 342`), sourcing `Brine` / `Crude Matter` and intermediates, completing the `Shelter` (`system_shelter`) objective, or preparing a ship for safe offline/logged-out invulnerability.
+description: Build, loot, fit, activate, and maintain a Cycle 8 Mass Displacement Shield (`Displacement Shield`, `type_id: 99034`) in EVE Frontier. Use when acquiring a Displacement Shield from the Solo Spawn Supply Dock, crafting one (`recipe_id: 342`), sourcing `Brine` / `Crude Matter` and intermediates, completing the `Shelter` (`system_shelter`) objective, or preparing a ship for safe offline/logged-out invulnerability.
 ---
 
 # Mass Displacement Shield (Offline Protection)
@@ -24,6 +24,14 @@ Verified via `show_info(type_id=99034)`:
 - **Powergrid usage:** **`0.01 MW`** — minimal power draw, enabling long offline endurance once non-essential modules are offlined.
 - **Fitting slot:** Internal module (`list_fit_spots(item_id)` → `install_module(...)`).
 - **In-game objective:** Completes **`Shelter`** (`system_shelter`: *Print Displacement Shield* + *Install the Displacement Shield*).
+
+## Fastest Acquisition — Solo Spawn Supply Dock
+
+If you spawned via **Solo ("Alone") Spawn** (`method_index: 1`), the local **Supply Dock** (`Supply Dock` / `Supply Station`) already contains a ready-made **`Displacement Shield`** (`type_id: 99034`, `128 m³`) alongside an **`Anchor`**:
+
+- Dock using the `docking` skill (`dock_assembly.py --ball-id "<DOCK_BALL_ID>" --refuel --take-all`, or `dock` → `list_dock_hold()` → `take_from_dock(item_id=0)`).
+- Your pre-merged Solo Spawn hull (`349.8 m³` cargo) can carry it directly — bypassing the `Brine` / `Crude Matter` crafting bottleneck for immediate offline invulnerability (see the `solo-spawn` skill).
+- Note: installing a looted `Displacement Shield` satisfies offline protection and the install check, though completing the `Shelter` objective's *Print Displacement Shield* task still requires running `recipe_id: 342`.
 
 ## How to Build One (`Emergency Printer`, `recipe_id: 342`)
 

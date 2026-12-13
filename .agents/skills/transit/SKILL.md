@@ -37,7 +37,7 @@ In long autonomous runs, emitting prose such as *"Waiting 300 s for arrival..."*
 2. **If you ever use `schedule` instead of a Loop 1 script:**
    - **NEVER** finish a turn with *"Waiting Xs..."* / *"En route..."* text unless `schedule(DurationSeconds=...)` (or a blocking `run_command`) was called in that exact turn.
    - **Never** schedule waits `> 180 s` in direct sunlight (`external >= 200 K`) without `heat_watchdog.py` running (`heat` skill).
-3. **Never bypass a `leap_to.py` abort with raw `fly_to` + long `schedule(...)` waits:** Whenever `leap_to.py` aborts (`missing_leap_boosters`, `leap_ineffective`, etc.), run `sublight_transit.py --eta-check-only` (respecting the `> 600 s` HARD STOP). Fit `Leap Booster`s on `facing: "y-"`, re-target a closer local rock/dock (`Supply Station` / `Access Dock` from `MemoryDB`), or execute a `self-destruct` reset to a Crèche Public Spawn.
+3. **Never bypass a `leap_to.py` abort with raw `fly_to` + long `schedule(...)` waits:** Whenever `leap_to.py` aborts (`missing_leap_boosters`, `leap_ineffective`, etc.), run `sublight_transit.py --eta-check-only` (respecting the `> 600 s` HARD STOP). Fit `Leap Booster`s on `facing: "y-"`, re-target a closer local rock, `Supply Dock` / `Supply Station` / `Access Dock`, or extra `Assembly` (`solo-spawn` skill), or execute a `self-destruct` reset to a Crèche Public Spawn if deadlocked.
 4. **Never stack redundant long `fly_to` waits:** If `sublight_transit.py` reports `status="stalled"` (e.g., wedged inside `Creche 01` geometry for `25 s`), try at most 1–2 short lateral/upward backoffs (`<= 60 s`). If still wedged, immediately execute a `self-destruct` reset.
 
 ## 3. Loop 1 Script (`scripts/sublight_transit.py`)

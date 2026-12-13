@@ -1,11 +1,11 @@
 ---
 name: docking
-description: Dock with Cycle 8 assemblies, loose Sections, ships, and Access Docks/Supply Stations, resolve blocked approaches or recessed clamps via port pinning, perform safe merges or dock-service transfers, and undock cleanly. Use before any docking or assembly-merge operation, when `dock` stalls or reports `blocked`/`not_a_port`, or when automating dock-and-refuel / dock-and-merge loops.
+description: Dock with Cycle 8 assemblies, loose Sections, ships, and Access Docks/Supply Docks/Supply Stations, resolve blocked approaches or recessed clamps via port pinning, perform safe merges or dock-service transfers, and undock cleanly. Use before any docking or assembly-merge operation, when `dock` stalls or reports `blocked`/`not_a_port`, or when automating dock-and-refuel / dock-and-merge loops.
 ---
 
 # EVE Frontier Cycle 8 Docking & Assembly Connection
 
-In Cycle 8, `dock(ball_id, ship_port?, target_port?)` docks at any Creation (`Docking Clamp`, `Access Dock`, `Supply Station`, `Section`, `Assembly`, or another ship) within **`250 m`**. Use the Loop 1 script `scripts/dock_assembly.py` so approach, `not_a_port` marker redirects, blocked-path detours, recessed-clamp port pinning, merge previews, and clean undocking run deterministically in one turn.
+In Cycle 8, `dock(ball_id, ship_port?, target_port?)` docks at any Creation (`Docking Clamp`, `Access Dock`, `Supply Dock`, `Supply Station`, `Section`, `Assembly`, or another ship) within **`250 m`**. Use the Loop 1 script `scripts/dock_assembly.py` so approach, `not_a_port` marker redirects, blocked-path detours, recessed-clamp port pinning, merge previews, and clean undocking run deterministically in one turn. (For Solo Spawn Supply Dock looting — `Displacement Shield` + `Anchor` — and extra-assembly merges, see the `solo-spawn` skill.)
 
 ## 1. Pre-Dock Checklist & Range Rules
 
@@ -25,7 +25,7 @@ Within `250 m`, `list_dock_ports(ball_id)` groups ports by **lane**:
 
 | Lane | What It Connects | Typical Use |
 |---|---|---|
-| `dock` | Your ship's `Docking Clamp` ↔ target berth / dock port | `Access Dock`, `Supply Station`, parked depot transfer |
+| `dock` | Your ship's `Docking Clamp` ↔ target berth / dock port | `Access Dock`, `Supply Dock` / `Supply Station`, parked depot transfer |
 | `quay` | Quay-side berths | Station / structure quay ports |
 | `connect` | Section-to-Section structural ports | Merging loose `Section`s or `Assembly` hulls (`merge_section`) |
 
@@ -45,7 +45,7 @@ python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>"
 # 3. Approach <= 50 m, pin the connect lane, check get_merge_preview(), and merge safely
 python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<BALL_ID>" --lane connect --merge
 
-# 4. Dock at an Access Dock / Supply Station, refuel, and take all items from dock hold
+# 4. Dock at an Access Dock / Supply Dock / Supply Station, refuel, and take all items from dock hold
 python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<BALL_ID>" --refuel --take-all
 
 # 5. Pin explicit [section_id, connector_id] ports (recessed clamp workaround)
