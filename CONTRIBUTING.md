@@ -7,6 +7,18 @@ Thank you for your interest in contributing to Ghost Reaper!
 - **Go 1.26+**
 - **Python 3.10+** with **`pytest`** (`pip install pytest`)
 
+## Install the Commit Hook
+
+With `pre-commit` installed, run this once per clone:
+
+```bash
+pre-commit install --install-hooks
+```
+
+The hook installs the pinned Gitleaks version and scans staged changes for
+secrets before each commit. Run `pre-commit run gitleaks` to check your staged
+changes manually.
+
 ## Running Checks Locally
 
 Run the full test and static analysis suite before opening a pull request:
