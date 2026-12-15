@@ -38,6 +38,9 @@ func TestHelperProcess(t *testing.T) {
 	case "decision_turn2":
 		fmt.Println(`{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","duration_seconds":0.8,"usage":{"input_tokens":400,"output_tokens":50,"cache_read_tokens":100}}}`)
 		fmt.Println(`{"event":"result","result":{"status":"success","response":"Continuing mining loop now."}}`)
+	case "agy_steer_wait":
+		fmt.Println(`{"event":"init","init":{"model":"steer-test"}}`)
+		time.Sleep(30 * time.Second)
 	case "sleep":
 		fmt.Println(`{"type":"init","model":"sleep-model"}`)
 		time.Sleep(30 * time.Second)
@@ -1338,21 +1341,15 @@ func TestSteerCharacterInterruptsRunsReflexAndResumesPreservingRalph(t *testing.
 		}
 		return "", "", false
 	}
-	var turn atomic.Int32
 	var seenPrompts []string
 	var pmu sync.Mutex
 	mgr.cmdFn = func(spec RunnerSpec, binPath, prompt string, opts RunOptions, cwd string) *exec.Cmd {
-		n := turn.Add(1)
 		pmu.Lock()
 		seenPrompts = append(seenPrompts, prompt)
 		pmu.Unlock()
-		mode := "sleep"
-		if n >= 2 {
-			mode = "decision_turn2"
-		}
 		cmd := exec.Command(exe, "-test.run=TestHelperProcess", "--", prompt)
 		cmd.Dir = cwd
-		cmd.Env = append(os.Environ(), "GHOST_REAPER_TEST_HELPER="+mode)
+		cmd.Env = append(os.Environ(), "GHOST_REAPER_TEST_HELPER=agy_steer_wait")
 		configureCmd(cmd)
 		return cmd
 	}
@@ -1368,7 +1365,7 @@ func TestSteerCharacterInterruptsRunsReflexAndResumesPreservingRalph(t *testing.
 		t.Fatalf("StartRun: %v", err)
 	}
 
-	// Wait until turn 1 process has emitted init and is sleeping.
+	t.Cleanup(func() { _, _ = mgr.StopRun(run.ID) })
 	history, ch, done, _, err := mgr.Subscribe(run.ID, 0)
 	if err != nil {
 		t.Fatalf("Subscribe: %v", err)
@@ -1378,7 +1375,32 @@ func TestSteerCharacterInterruptsRunsReflexAndResumesPreservingRalph(t *testing.
 	}
 	defer mgr.Unsubscribe(run.ID, ch)
 
-	time.Sleep(150 * time.Millisecond)
+	var events []StreamEvent
+	waitForTurnStart := func(turn int) {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		for {
+			var ev StreamEvent
+			if len(history) > 0 {
+				ev, history = history[0], history[1:]
+			} else {
+				select {
+				case next, ok := <-ch:
+					if !ok {
+						t.Fatalf("stream closed before turn %d initialized", turn)
+					}
+					ev = next
+				case <-timeout:
+					t.Fatalf("timed out waiting for turn %d to initialize", turn)
+				}
+			}
+			events = append(events, ev)
+			if ev.Kind == "status" && ev.Model == "steer-test" {
+				return
+			}
+		}
+	}
+	waitForTurnStart(1)
 
 	var reflexRan atomic.Bool
 	steeredSum, err := mgr.SteerCharacter(SteerRequest{
@@ -1401,26 +1423,14 @@ func TestSteerCharacterInterruptsRunsReflexAndResumesPreservingRalph(t *testing.
 		t.Fatal("expected RalphLoopActive to remain true across steer interrupt")
 	}
 
-	// Wait for resumed turn 2 (and stop ralph loop after turn 2 completes so test terminates cleanly).
-	var events []StreamEvent
-	events = append(events, history...)
-	timeout := time.After(5 * time.Second)
-	for {
-		select {
-		case ev, ok := <-ch:
-			if !ok {
-				goto doneWait
-			}
-			events = append(events, ev)
-			if ev.Kind == "result" {
-				// Stop run after resumed turn finishes its work so Ralph Loop exits cleanly.
-				go func() { _, _ = mgr.StopRun(run.ID) }()
-			}
-		case <-timeout:
-			t.Fatal("timed out waiting for steered run stream")
-		}
+	// Stop while the resumed turn is still alive. A completed turn would
+	// legitimately trigger an ordinary Ralph restart before StopRun can act.
+	waitForTurnStart(2)
+	if _, err := mgr.StopRun(run.ID); err != nil {
+		t.Fatalf("StopRun: %v", err)
 	}
-doneWait:
+	finalRun := waitRunDone(t, mgr, run.ID, 2)
+
 	sawAlertSteer := false
 	sawReflex := false
 	for _, ev := range events {
@@ -1435,12 +1445,8 @@ doneWait:
 		t.Fatalf("expected alert_steer + reflex events in stream, got %+v", events)
 	}
 
-	finalRun, ok := mgr.GetRun(run.ID)
-	if !ok {
-		t.Fatal("GetRun failed")
-	}
-	if finalRun.TurnCount < 2 {
-		t.Fatalf("expected TurnCount >= 2, got %d", finalRun.TurnCount)
+	if finalRun.TurnCount != 2 {
+		t.Fatalf("expected exactly 2 turns, got %d", finalRun.TurnCount)
 	}
 	if finalRun.RalphRestarts != 0 {
 		t.Fatalf("expected steer interrupt NOT to increment RalphRestarts, got %d", finalRun.RalphRestarts)

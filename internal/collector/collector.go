@@ -448,6 +448,31 @@ func (c *Collector) listClients() ([]map[string]any, error) {
 	return clients, nil
 }
 
+func resolveSeveralProgramsFallback(errMsg string) string {
+	trimmed := strings.TrimSpace(errMsg)
+	if trimmed == "" || !strings.Contains(trimmed, "SeveralPrograms") {
+		return ""
+	}
+	var payload struct {
+		Data struct {
+			Detail struct {
+				Kind     string   `json:"kind"`
+				Programs []string `json:"programs"`
+			} `json:"detail"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &payload); err == nil {
+		if payload.Data.Detail.Kind == "SeveralPrograms" {
+			for _, prog := range payload.Data.Detail.Programs {
+				if strings.EqualFold(strings.TrimSpace(prog), DefaultProgram) {
+					return strings.TrimSpace(prog)
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (c *Collector) callCommand(character, program, command string) (map[string]any, error) {
 	return c.callCommandWithArgs(character, program, command, map[string]any{})
 }
@@ -504,6 +529,11 @@ func (c *Collector) callCommandWithArgs(character, program, command string, argu
 		}
 		if msg == "" {
 			msg = runErr.Error()
+		}
+		if program == "" {
+			if fallback := resolveSeveralProgramsFallback(msg); fallback != "" {
+				return c.callCommandWithArgs(character, fallback, command, arguments)
+			}
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
@@ -718,6 +748,14 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 			break
 		}
 		res, err := c.callCommand(charName, effectiveProgram, tc.name)
+		if err != nil {
+			if effectiveProgram == "" {
+				if fallback := resolveSeveralProgramsFallback(err.Error()); fallback != "" {
+					effectiveProgram = fallback
+					res, err = c.callCommand(charName, effectiveProgram, tc.name)
+				}
+			}
+		}
 		if err != nil {
 			errs[tc.key] = err.Error()
 			continue

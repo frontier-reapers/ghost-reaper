@@ -95,7 +95,7 @@ Once verified (`Leap` + `2 × Leap Booster` all `online: true`), use `.agents/sk
    ```bash
    python .agents/skills/solo-spawn/scripts/solo_combat.py --character "<CHARACTER>" --allow-cutting-laser --engage-distance 2500 --use-thermal-salve --max-seconds 180 --max-search-range 30000 --bail-hull-damage 1450
    ```
-   - In sunlit `470–495 K` systems, continuous `Cutting Laser` fire warms `internal` heat toward `500 K` after ~`20–35 s`: if `solo_combat.py` aborts at the thermal or hull guardrail, Leap back to asteroid umbra (`< 120 K`) to cool between sorties until `list_ships()` confirms `0` hostiles.
+   - In sunlit `470–495 K` systems, continuous `Cutting Laser` fire warms `internal` heat toward `500 K` after ~`20–35 s`: if `solo_combat.py` aborts at the thermal or hull guardrail, Leap back to asteroid umbra (`< 120 K`) using `leap_to.py --ignore-hostiles` to cool between sorties until `list_ships()` confirms `0` hostiles.
 3. **Enforce the `0` hostiles gate, loot `Access Dock` (`99591`) & salvage (`looting` + `corruption` skills):**
    - **Never loot while hostiles remain on grid.** Once `list_ships()` shows `0` NPCs:
    - Dock at the cluster's **`Access Dock`** (`type_id: 99591`) via `dock_assembly.py --ball-id "<ACCESS_DOCK_ID>" --lane dock --refuel --take-all` to top off `D-Fuel` and retrieve **`2 × Thermal Salve`** + **`1 × Directional Scanner`**, then `--undock` (note: `Access Dock` / `Abandoned Wreck` also provides `2.7 K` local shade behind the wreck structure).
@@ -122,9 +122,9 @@ Once verified (`Leap` + `2 × Leap Booster` all `online: true`), use `.agents/sk
    - Fly or Leap to the unobstructed radial corridor point `pos_dock + 300 * u_dock` (using `--no-go-around` + explicit `stop()`), staying clear of `Supply Station`'s `~4,053.5 m` bounding sphere until aligned straight on `Supply Dock`'s face.
 2. **Dock, refuel, inspect & take all (`docking` + `displacement-shield` skills):**
    ```bash
-   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<SUPPLY_DOCK_BALL_ID>" --lane dock --refuel --take-all
+   python .agents/skills/docking/scripts/dock_assembly.py --character "<CHARACTER>" --ball-id "<SUPPLY_DOCK_BALL_ID>" --lane quay --refuel --take-all
    ```
-   *(On `Supply Dock`, `list_dock_ports()` reports `kind: "quay"`, which `dock_assembly.py` exposes under `--lane dock`. Expect `2.7 K` external shade while docked.)*
+   *(On `Supply Dock`, `list_dock_ports()` reports `kind: "quay"`, which Stillness Ghost Protocol `1.0.0+` exposes under `--lane quay`; older builds exposed it under `--lane dock`. Expect `2.7 K` external shade while docked.)*
 3. **Inspect, fit & back clear:** Check `list_cargo()` and `show_info(type_id=...)` for **`Displacement Shield`** (`type_id: 99034`, `128.0 m³`, `~10.43 t`) and **`Anchor`** (`type_id: 99419`, `96.0 m³`). Fit `Displacement Shield` internally via `list_fit_spots` → `install_module` when ready (keep it **inactive** until parked in cool shade for offline protection). Undock cleanly (`dock_assembly.py --undock`) and back `~2.5 km` clear along `+u_dock` before Leaping.
 
 ---

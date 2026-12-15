@@ -212,6 +212,10 @@ def test_solo_combat_chains_kills_on_mcp_gone_or_destroyed_error(monkeypatch):
             return {"ok": True}
         if command == "get_beam_state":
             return {"firing": True, "hitting": True, "hit_ball_id": cur_target["id"], "heat": 0.1}
+        if command == "show_info":
+            return {"attributes": [{"name": "Range", "raw": 11710.0, "value": "11,710 m"}]}
+        if command == "get_shell_status":
+            return {"effects": []}
         if command in ("open_view", "cast_abort", "stop_mining", "set_flight_input", "stop", "stop_weapon"):
             return {"ok": True}
         raise AssertionError(f"Unexpected command: {command}")
@@ -227,3 +231,103 @@ def test_solo_combat_chains_kills_on_mcp_gone_or_destroyed_error(monkeypatch):
     assert res["status"] == "cleared"
     assert res["kills_count"] == 2
     assert [k["ball_id"] for k in res["kills"]] == ["901", "902"]
+
+
+def test_weapon_range_m_parses_show_info_and_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_raw(cmd: str, args: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        return {"attributes": [{"name": "Range", "raw": 11710.0, "value": "11,710 m"}]}
+
+    monkeypatch.setattr(solo_combat, "_c", fake_raw)
+    assert solo_combat._weapon_range_m(1001, is_cutting_laser=True, character=None, program=None, server=None, cli=None, session=None) == pytest.approx(11410.0)
+
+    def fake_err(cmd: str, args: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        raise aoo.GameError("not_found")
+
+    monkeypatch.setattr(solo_combat, "_c", fake_err)
+    assert solo_combat._weapon_range_m(1001, is_cutting_laser=True, character=None, program=None, server=None, cli=None, session=None) == pytest.approx(11000.0)
+    assert solo_combat._weapon_range_m(1002, is_cutting_laser=False, character=None, program=None, server=None, cli=None, session=None) == pytest.approx(24500.0)
+
+
+def test_solo_combat_uses_thermal_salve_at_470k_and_gates_initial_tdot(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = FakeClock()
+    monkeypatch.setattr(solo_combat.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(solo_combat.time, "sleep", clock.sleep)
+
+    target_id = "9223372036845247779"
+    alive = True
+    salve_used = False
+    dots_seen: list[float] = []
+    fired_at_dot: list[float] = []
+    step = {"n": 0}
+
+    def fake_c(cmd: str, args: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        nonlocal alive, salve_used
+        args = args or {}
+        if cmd == "get_view":
+            return {"view": "inflight"}
+        if cmd == "get_ship_state":
+            return {"ship_item_id": "1", "speed": 0.0}
+        if cmd == "list_modules":
+            return {
+                "modules": [
+                    {
+                        "module_id": 1001,
+                        "type_name": "Cutting Laser",
+                        "online": True,
+                        "charge": {"type_id": 99294},
+                        "placement": {"facing": "x+"},
+                    }
+                ]
+            }
+        if cmd == "show_info":
+            return {"attributes": [{"name": "Range", "raw": 11710.0, "value": "11,710 m"}]}
+        if cmd == "list_ships":
+            if alive:
+                return {"ships": [{"ball_id": target_id, "type_name": "Caird", "npc": True, "distance": 10200.0, "attacking_me": True}]}
+            return {"ships": []}
+        if cmd == "get_temperature":
+            return {"external": 480.0, "internal": 472.0, "overheat_at": 500.0, "state": "nominal"}
+        if cmd == "get_shell_status":
+            return {"effects": [{"name": "Heat", "immune": salve_used}]}
+        if cmd == "list_cargo":
+            return {"items": [{"item_id": 555, "type_id": 95340, "type_name": "Thermal Salve"}]}
+        if cmd == "use_item":
+            assert args.get("item_id") == 555
+            salve_used = True
+            return {"used": True}
+        if cmd == "get_vitals":
+            return {"capacitor": 240.0, "hull_damage": 100.0, "hull_hp": 2100.0}
+        if cmd == "get_direction":
+            if not alive:
+                raise aoo.GameError("unknown_object")
+            step["n"] += 1
+            # Start misaligned (right=0.45 < 0.65 gate), then align (right=0.80 >= 0.65)
+            right = 0.45 if step["n"] <= 3 else 0.80
+            dots_seen.append(right)
+            return {"distance": 10200.0, "direction": [0.0, 1.0, 0.0], "ahead": 0.2, "right": right, "up": 0.0}
+        if cmd == "fire_weapon":
+            fired_at_dot.append(dots_seen[-1])
+            return {}
+        if cmd == "aim_weapon":
+            if len(fired_at_dot) >= 1 and salve_used:
+                alive = False
+            return {}
+        if cmd == "get_beam_state":
+            return {"firing": True, "hitting": True, "last_damage_at": clock.now, "heat": {"overheated": False, "level": 0.1}}
+        return {}
+
+    monkeypatch.setattr(solo_combat, "_c", fake_c)
+
+    code, res = solo_combat.solo_combat(
+        character="Tester",
+        allow_cutting_laser=True,
+        engage_distance_m=10300.0,
+        use_thermal_salve=True,
+        heat_abort_k=470.0,
+        max_seconds=30.0,
+    )
+    assert code == 0
+    assert res["status"] == "cleared"
+    assert res["salves_used"] == 1
+    assert res["fire_max_dist_m"] == pytest.approx(11410.0)
+    assert fired_at_dot and all(d >= 0.65 for d in fired_at_dot)

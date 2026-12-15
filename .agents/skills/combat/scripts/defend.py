@@ -299,6 +299,8 @@ def _run_fight(
                     ships = _c("list_ships", character=character, program=program, cli=cli, session=session).get("ships") or []
                     by_id = {str(s.get("ball_id") or ""): s for s in ships}
                     if target_id not in by_id:
+                        kills += 1
+                        notes.append(f"destroyed target {target_id}")
                         prio = select_priority_hostile(ships)
                         if prio is None:
                             outcome = "cleared"
@@ -333,29 +335,30 @@ def _run_fight(
             dx, dy, dz = float(vec[0]), float(vec[1]), float(vec[2])
 
             tdot = turret_alignment_dot(weapon_facing, dir_res)
-            if tdot < 0.60:
-                if now - last_steer_t >= 0.15:
+            if tdot < 0.72:
+                if now - last_steer_t >= 0.22:
                     last_steer_t = now
                     try:
                         _c("set_flight_input", turret_alignment_input(weapon_facing, dir_res), character=character, program=program, cli=cli, session=session)
                         steering_active = True
                     except GameError:
                         pass
-            elif tdot >= 0.80 and steering_active:
+            elif tdot >= 0.88 and steering_active:
                 steering_active = False
                 try:
                     _c("set_flight_input", ZERO_INPUT, character=character, program=program, cli=cli, session=session)
                 except GameError:
                     pass
 
-            if firing and tdot < 0.15:
+            if firing and tdot < 0.20:
                 try:
                     _c("stop_weapon", {"module_id": weapon_id}, character=character, program=program, cli=cli, session=session)
                 except GameError:
                     pass
                 firing = False
 
-            if now >= cool_until and tdot >= 0.35:
+            fire_tdot_gate = 0.25 if firing else 0.65
+            if now >= cool_until and tdot >= fire_tdot_gate:
                 if not firing:
                     vitals = _c("get_vitals", character=character, program=program, cli=cli, session=session)
                     if float(vitals.get("capacitor") or 0.0) < cap_floor:

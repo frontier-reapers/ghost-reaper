@@ -198,6 +198,7 @@ def leap_to(
     cap_resume_gj: float,
     fuel_floor: float = 50.0,
     allow_overheated: bool = False,
+    ignore_hostiles: bool = False,
     leap_verify_seconds: float = 6.0,
     overheated_max_seconds: float = 60.0,
 ) -> dict[str, Any]:
@@ -262,10 +263,11 @@ def leap_to(
             _start_fly_to(final_distance, go_around=True)
             align_wait_since = time.time()
             while time.time() < deadline:
-                alert = _hostile_alert(character=character, program=program)
-                if alert:
-                    abort_reason = f"hostile_alert: {alert}"
-                    break
+                if not ignore_hostiles:
+                    alert = _hostile_alert(character=character, program=program)
+                    if alert:
+                        abort_reason = f"hostile_alert: {alert}"
+                        break
 
                 temp = _c("get_temperature", character=character, program=program)
                 overheat_at = float(temp.get("overheat_at") or 500.0)
@@ -400,10 +402,11 @@ def leap_to(
             _start_fly_to(final_distance, go_around=True)
             print(f"[leap_to] Final fly_to to {final_distance:.0f} m...", flush=True)
             while time.time() < deadline:
-                alert = _hostile_alert(character=character, program=program)
-                if alert:
-                    abort_reason = f"hostile_alert: {alert}"
-                    break
+                if not ignore_hostiles:
+                    alert = _hostile_alert(character=character, program=program)
+                    if alert:
+                        abort_reason = f"hostile_alert: {alert}"
+                        break
                 fi = _c("get_flight_input", character=character, program=program)
                 guided = fi.get("guided") or {}
                 if not guided.get("flight"):
@@ -461,6 +464,11 @@ def main() -> int:
         action="store_true",
         help="Allow short thermal dashes (<= --overheated-max-seconds; aborts on Shell heat grace>=0.70 / triggered / +25K)",
     )
+    parser.add_argument(
+        "--ignore-hostiles",
+        action="store_true",
+        help="Do not abort on hostile_alert (use when disengaging from combat or Leaping past aggro'd NPCs)",
+    )
     parser.add_argument("--leap-verify-seconds", type=float, default=6.0, help="Abort if Leap fails to boost above sublight max_speed within N s")
     parser.add_argument("--overheated-max-seconds", type=float, default=60.0, help="Max sunlit dash duration when --allow-overheated is set (s)")
     args = parser.parse_args()
@@ -484,6 +492,7 @@ def main() -> int:
             cap_resume_gj=args.cap_resume_gj,
             fuel_floor=args.fuel_floor,
             allow_overheated=args.allow_overheated,
+            ignore_hostiles=args.ignore_hostiles,
             leap_verify_seconds=max(1.0, args.leap_verify_seconds),
             overheated_max_seconds=max(5.0, args.overheated_max_seconds),
         )

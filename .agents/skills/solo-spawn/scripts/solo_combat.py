@@ -189,6 +189,43 @@ def _bail_out(
         pass
 
 
+def _weapon_range_m(
+    weapon_id: Any,
+    *,
+    is_cutting_laser: bool,
+    character: str | None,
+    program: str | None,
+    server: str | None,
+    cli: str | None,
+    session: GhostSession | None,
+) -> float:
+    """Query `show_info(item_id)` for true weapon range, with safe fallback."""
+    default_range = 11000.0 if is_cutting_laser else 24500.0
+    try:
+        info = _c(
+            "show_info",
+            {"item_id": weapon_id},
+            character=character,
+            program=program,
+            server=server,
+            cli=cli,
+            session=session,
+        )
+        for attr in info.get("attributes") or []:
+            if str(attr.get("name") or "").strip().lower() == "range":
+                raw = attr.get("raw")
+                if isinstance(raw, (int, float)) and float(raw) >= 1000.0:
+                    return max(1000.0, float(raw) - 300.0)
+                val = str(attr.get("value") or "").replace(",", "").strip().lower()
+                if val.endswith("km"):
+                    return max(1000.0, float(val[:-2].strip()) * 1000.0 - 300.0)
+                if val.endswith("m"):
+                    return max(1000.0, float(val[:-1].strip()) - 300.0)
+    except (GameError, ValueError, TypeError):
+        pass
+    return default_range
+
+
 def solo_combat(
     *,
     character: str | None = None,
@@ -203,7 +240,9 @@ def solo_combat(
     cap_resume_gj: float = 110.0,
     bail_hull_damage: float = 1100.0,
     heat_abort_k: float = 470.0,
+    heat_immune_abort_k: float = 650.0,
     use_thermal_salve: bool = False,
+    bail_on_overheat: bool = True,
     lead_seconds: float = 0.0,
 ) -> tuple[int, dict[str, Any]]:
     with _open_session(character=character, program=program, server=server, cli=cli) as session:
@@ -228,7 +267,22 @@ def solo_combat(
         weapon_id = weapon["module_id"]
         weapon_facing = (weapon.get("placement") or {}).get("facing")
         eff_engage_dist = engage_distance_m if engage_distance_m is not None else (2500.0 if is_cutting_laser else 16000.0)
-        fire_max_dist = 9500.0 if is_cutting_laser else 24500.0
+        fire_max_dist = _weapon_range_m(
+            weapon_id,
+            is_cutting_laser=is_cutting_laser,
+            character=character,
+            program=program,
+            server=server,
+            cli=cli,
+            session=session,
+        )
+
+        # Brake residual post-Leap drift before acquiring broadside alignment
+        if float(ship_state.get("speed") or 0.0) > 5.0:
+            try:
+                _c("stop", character=character, program=program, server=server, cli=cli, session=session)
+            except GameError:
+                pass
 
         start_t = time.monotonic()
         deadline = start_t + max_seconds
@@ -244,12 +298,18 @@ def solo_combat(
         beam_hit_ticks = 0
         damage_ticks = 0
         occlusion_events = 0
+        salves_used = 0
+        bailed_out = False
         force_realign = False
         last_damage_at_val: float | None = None
         last_damage_seen_t = start_t
         last_watchdog_warn_t = start_t
+        last_int_k: float = 0.0
+        last_tdot: float = 0.0
+        last_dist: float = 0.0
         target_id: str | None = None
         target_name: str = ""
+        target_attacking_me: bool = False
         prev_vec: tuple[float, float, float] | None = None
         prev_vec_t: float = 0.0
         last_slow_poll = 0.0
@@ -280,14 +340,18 @@ def solo_combat(
                         break
                     target_id = str(prio.get("ball_id") or "")
                     target_name = str(prio.get("type_name") or prio.get("name") or target_id)
+                    target_attacking_me = bool(prio.get("attacking_me"))
                     prev_vec = None
                     last_hitting = None
                     miss_beam_streak = 0
                     last_damage_seen_t = now
-                    _log(f"Engaging {target_name} ({target_id}) at {float(prio.get('distance') or 0):.0f} m (facing={weapon_facing}, transport={transport})")
+                    _log(
+                        f"Engaging {target_name} ({target_id}) at {float(prio.get('distance') or 0):.0f} m "
+                        f"(facing={weapon_facing}, range={fire_max_dist:.0f}m, transport={transport})"
+                    )
 
-                # Staggered telemetry: run at most 1 slow call every 0.5 s so aim stays ~6-10 Hz.
-                if now - last_slow_poll >= 0.5:
+                # Staggered telemetry: run at most 1 slow call every 0.65 s so aim stays ~6-10 Hz.
+                if now - last_slow_poll >= 0.65:
                     last_slow_poll = now
                     phase = slow_phase % 4
                     slow_phase += 1
@@ -333,7 +397,8 @@ def solo_combat(
                                         last_watchdog_warn_t = now
                                         _log(
                                             f"Watchdog: hitting={hitting} hit_ball={bs.get('hit_ball_id')} "
-                                            f"no_dmg_for={now - last_damage_seen_t:.1f}s heat={heat_info.get('level')}"
+                                            f"no_dmg_for={now - last_damage_seen_t:.1f}s tdot={last_tdot:.2f} "
+                                            f"dist={last_dist:.0f}m int={last_int_k:.0f}K heat={heat_info.get('level')}"
                                         )
                             except GameError:
                                 pass
@@ -345,6 +410,7 @@ def solo_combat(
                             status = "bailed_hull_damage"
                             abort_reason = f"hull_damage={hull_dmg:.0f} >= {bail_hull_damage:.0f}"
                             _stop_fire()
+                            bailed_out = True
                             _bail_out(target_id, modules=mods, character=character, program=program, server=server, cli=cli, session=session)
                             break
                         if firing and cap < cap_floor_gj:
@@ -356,17 +422,31 @@ def solo_combat(
                     elif phase == 2:
                         temp = _c("get_temperature", character=character, program=program, server=server, cli=cli, session=session)
                         int_k = float(temp.get("internal") or 0.0)
+                        last_int_k = int_k
                         overheat_at = float(temp.get("overheat_at") or 500.0)
                         if temp.get("state") == "critical":
                             status = "overheated"
                             abort_reason = f"thermal critical int={int_k:.1f}K/{overheat_at:.0f}K"
+                            if bail_on_overheat and target_attacking_me:
+                                _stop_fire()
+                                bailed_out = True
+                                _bail_out(target_id, modules=mods, character=character, program=program, server=server, cli=cli, session=session)
                             break
                         if temp.get("state") == "overheated" or int_k >= min(heat_abort_k, overheat_at):
                             shell = _c("get_shell_status", character=character, program=program, server=server, cli=cli, session=session)
                             heat_eff = next((e for e in (shell.get("effects") or []) if str(e.get("name") or "").lower() == "heat"), {})
-                            if not heat_eff.get("immune"):
+                            if heat_eff.get("immune"):
+                                if int_k >= heat_immune_abort_k:
+                                    status = "overheated"
+                                    abort_reason = f"thermal immune ceiling int={int_k:.1f}K/{heat_immune_abort_k:.0f}K"
+                                    if bail_on_overheat and target_attacking_me:
+                                        _stop_fire()
+                                        bailed_out = True
+                                        _bail_out(target_id, modules=mods, character=character, program=program, server=server, cli=cli, session=session)
+                                    break
+                            else:
                                 used_salve = False
-                                if use_thermal_salve and int_k >= overheat_at - 10.0:
+                                if use_thermal_salve:
                                     cargo = _c("list_cargo", character=character, program=program, server=server, cli=cli, session=session).get("items", [])
                                     salve = next(
                                         (i for i in cargo if i.get("type_id") == 95340 or "thermal salve" in str(i.get("type_name") or "").lower()),
@@ -374,16 +454,23 @@ def solo_combat(
                                     )
                                     if salve:
                                         _c("use_item", {"item_id": salve["item_id"]}, character=character, program=program, server=server, cli=cli, session=session)
-                                        _log("Used Thermal Salve for heat immunity")
+                                        salves_used += 1
+                                        _log(f"Used Thermal Salve #{salves_used} at int={int_k:.1f}K for heat immunity")
                                         used_salve = True
                                 if not used_salve:
                                     status = "overheated"
                                     abort_reason = f"thermal limit int={int_k:.1f}K/{overheat_at:.0f}K"
+                                    if bail_on_overheat and target_attacking_me:
+                                        _stop_fire()
+                                        bailed_out = True
+                                        _bail_out(target_id, modules=mods, character=character, program=program, server=server, cli=cli, session=session)
                                     break
                     else:
                         ships = _c("list_ships", character=character, program=program, server=server, cli=cli, session=session).get("ships", [])
                         by_id = {str(s.get("ball_id") or ""): s for s in ships}
                         cur_target = by_id.get(target_id)
+                        if cur_target is not None:
+                            target_attacking_me = bool(cur_target.get("attacking_me"))
                         # Keep focus on current alive target (avoid ping-ponging and breaking 16s beam ramp)
                         if cur_target is None or float(cur_target.get("distance") or 1e18) > max_search_range_m:
                             if cur_target is None:
@@ -397,6 +484,7 @@ def solo_combat(
                             cand_id = str(prio.get("ball_id") or "")
                             target_id = cand_id
                             target_name = str(prio.get("type_name") or prio.get("name") or cand_id)
+                            target_attacking_me = bool(prio.get("attacking_me"))
                             prev_vec = None
                             last_hitting = None
                             miss_beam_streak = 0
@@ -418,6 +506,7 @@ def solo_combat(
                     raise
 
                 dist = float(dir_res.get("distance") or 0.0)
+                last_dist = dist
                 vec = dir_res.get("direction") or []
                 if len(vec) != 3:
                     time.sleep(0.02)
@@ -435,13 +524,16 @@ def solo_combat(
                 prev_vec = (vx, vy, vz)
                 prev_vec_t = now
 
-                if dist > eff_engage_dist + 600.0:
+                need_close = dist > fire_max_dist - 400.0 or (
+                    dist > eff_engage_dist + 600.0 and not (target_attacking_me and dist <= fire_max_dist - 500.0)
+                )
+                if need_close:
                     if now - last_fly_issue >= 5.0:
                         last_fly_issue = now
                         try:
                             _c(
                                 "fly_to",
-                                {"ball_id": target_id, "distance": eff_engage_dist, "go_around": False},
+                                {"ball_id": target_id, "distance": min(eff_engage_dist, fire_max_dist - 600.0), "go_around": False},
                                 character=character,
                                 program=program,
                                 server=server,
@@ -460,11 +552,12 @@ def solo_combat(
                         pass
 
                 tdot = turret_alignment_dot(weapon_facing, dir_res)
+                last_tdot = tdot
                 if not fly_active:
-                    if force_realign or tdot < 0.60:
-                        if tdot >= 0.75:
+                    if force_realign or tdot < 0.72:
+                        if tdot >= 0.85:
                             force_realign = False
-                        if now - last_steer_t >= 0.15:
+                        if now - last_steer_t >= 0.22:
                             last_steer_t = now
                             try:
                                 _c(
@@ -479,7 +572,7 @@ def solo_combat(
                                 steering_active = True
                             except GameError:
                                 pass
-                    elif tdot >= 0.80 and steering_active:
+                    elif tdot >= 0.88 and steering_active:
                         steering_active = False
                         force_realign = False
                         try:
@@ -487,10 +580,11 @@ def solo_combat(
                         except GameError:
                             pass
 
-                if firing and tdot < 0.15:
+                if firing and tdot < 0.20:
                     _stop_fire()
 
-                if not paused_for_cap and now >= cool_until and dist <= fire_max_dist and tdot >= 0.35:
+                fire_tdot_gate = 0.25 if firing else 0.65
+                if not paused_for_cap and now >= cool_until and dist <= fire_max_dist and tdot >= fire_tdot_gate:
                     if not firing:
                         try:
                             _c(
@@ -564,6 +658,7 @@ def solo_combat(
             "transport": transport,
             "weapon": weapon.get("type_name"),
             "weapon_facing": weapon_facing,
+            "fire_max_dist_m": round(fire_max_dist, 1),
             "is_cutting_laser": is_cutting_laser,
             "kills": kills,
             "kills_count": len(kills),
@@ -572,6 +667,8 @@ def solo_combat(
             "beam_hit_ticks": beam_hit_ticks,
             "damage_ticks": damage_ticks,
             "occlusion_events": occlusion_events,
+            "salves_used": salves_used,
+            "bailed_out": bailed_out,
             "elapsed_s": elapsed_s,
             "hull_damage": final_vitals.get("hull_damage"),
             "armor_damage": final_vitals.get("armor_damage"),
@@ -595,7 +692,9 @@ def main() -> int:
     parser.add_argument("--cap-resume", type=float, default=110.0, help="Capacitor resume floor (GJ)")
     parser.add_argument("--bail-hull-damage", type=float, default=1100.0, help="Bail out via Leap if hull_damage reaches this")
     parser.add_argument("--heat-abort-k", type=float, default=470.0, help="Internal kelvin abort limit")
+    parser.add_argument("--heat-immune-abort-k", type=float, default=650.0, help="Internal kelvin ceiling while Thermal Salve heat immunity is active")
     parser.add_argument("--use-thermal-salve", action="store_true", help="Auto-use Thermal Salve on overheat")
+    parser.add_argument("--no-bail-on-overheat", action="store_true", help="Do not Leap-bail when aborting on overheat while under fire")
     args = parser.parse_args()
 
     try:
@@ -612,7 +711,9 @@ def main() -> int:
             cap_resume_gj=args.cap_resume,
             bail_hull_damage=args.bail_hull_damage,
             heat_abort_k=args.heat_abort_k,
+            heat_immune_abort_k=args.heat_immune_abort_k,
             use_thermal_salve=args.use_thermal_salve,
+            bail_on_overheat=not args.no_bail_on_overheat,
         )
         print(json.dumps(res, indent=2))
         return code

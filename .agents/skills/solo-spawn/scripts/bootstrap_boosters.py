@@ -59,6 +59,41 @@ def _find_propulsion_section(modules: list[dict[str, Any]]) -> Any:
     return None
 
 
+def _drain_existing_jobs(
+    module_ids: list[Any],
+    *,
+    character: str | None,
+    program: str | None,
+    server: str | None,
+    cli: str | None,
+) -> None:
+    """Collect any already-ready jobs (or wait briefly for active jobs) on target industry modules."""
+    wanted = {str(mid) for mid in module_ids if mid is not None}
+    if not wanted:
+        return
+    deadline = time.time() + 120.0
+    while time.time() < deadline:
+        ind = _c("list_industry", character=character, program=program, server=server, cli=cli)
+        pending_active = False
+        for mod in ind.get("modules", []):
+            mid = mod.get("module_id")
+            if str(mid) not in wanted:
+                continue
+            job = mod.get("job")
+            if not job:
+                continue
+            state = str(job.get("state") or "").lower()
+            recipe = job.get("recipe") or job.get("recipe_id") or "job"
+            if state == "ready":
+                _c("collect_output", {"module_id": mid}, character=character, program=program, server=server, cli=cli)
+                _log(f"Collected pre-existing ready job ({recipe}) on module {mid}")
+            elif state in ("active", "running", "in_progress"):
+                pending_active = True
+        if not pending_active:
+            return
+        time.sleep(1.0)
+
+
 def _run_industry_job(
     module_id: Any,
     recipe_id: int,
@@ -141,6 +176,16 @@ def bootstrap_boosters(
     processor = next((m for m in mods if "emergency processor" in str(m.get("type_name") or "").lower()), None)
 
     if needed_to_fit > 0:
+        _drain_existing_jobs(
+            [
+                printer["module_id"] if printer else None,
+                processor["module_id"] if processor else None,
+            ],
+            character=character,
+            program=program,
+            server=server,
+            cli=cli,
+        )
         cargo_items = _c("list_cargo", character=character, program=program, server=server, cli=cli).get("items", [])
         in_cargo_boosters = sum(
             int(it.get("quantity") or 0)

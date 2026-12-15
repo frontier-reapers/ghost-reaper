@@ -161,7 +161,7 @@ func runServe(args []string) int {
 		col = collector.New(
 			store,
 			resolvedCLI,
-			*program,
+			effectiveProgram,
 			time.Duration(*pollInterval*float64(time.Second)),
 			broker.Publish,
 		)
