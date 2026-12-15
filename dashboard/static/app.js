@@ -811,7 +811,7 @@ const ALERT_SVG_PATHS = {
   combat: "M7.2 1.2H8.8V3.4A4.6 4.6 0 0 1 12.6 7.2H14.8V8.8H12.6A4.6 4.6 0 0 1 8.8 12.6V14.8H7.2V12.6A4.6 4.6 0 0 1 3.4 8.8H1.2V7.2H3.4A4.6 4.6 0 0 1 7.2 3.4V1.2ZM8 5A3 3 0 1 0 11 8A3 3 0 0 0 8 5ZM8 6.8A1.2 1.2 0 1 1 6.8 8A1.2 1.2 0 0 1 8 6.8Z",
   fuel: "M8 1.5C8 1.5 12.5 6.4 12.5 9.8A4.5 4.5 0 0 1 3.5 9.8C3.5 6.4 8 1.5 8 1.5ZM6.4 9.8A1.6 1.6 0 0 0 8 11.4V10.1A0.8 0.8 0 0 1 7.2 9.3H6.4V9.8Z",
   overload: "M8 1.8L14.4 13.2H1.6L8 1.8ZM7.2 6V9.6H8.8V6H7.2ZM7.2 10.8V12.2H8.8V10.8H7.2Z",
-  respawn: "M8 1.8A4.8 4.8 0 0 1 12.8 6.6C12.8 8.4 11.9 9.7 11 10.4V12.6H5V10.4C4.1 9.7 3.2 8.4 3.2 6.6A4.8 4.8 0 0 1 8 1.8ZM6.2 6.8A1 1 0 1 0 7.2 7.8A1 1 0 0 0 6.2 6.8ZM9.8 6.8A1 1 0 1 0 10.8 7.8A1 1 0 0 0 9.8 6.8ZM6 13.4H10V14.6H6V13.4Z",
+  skull: "M8 1.8A4.8 4.8 0 0 1 12.8 6.6C12.8 8.4 11.9 9.7 11 10.4V12.6H5V10.4C4.1 9.7 3.2 8.4 3.2 6.6A4.8 4.8 0 0 1 8 1.8ZM6.2 6.8A1 1 0 1 0 7.2 7.8A1 1 0 0 0 6.2 6.8ZM9.8 6.8A1 1 0 1 0 10.8 7.8A1 1 0 0 0 9.8 6.8ZM6 13.4H10V14.6H6V13.4Z",
   client_hung: "M8 1.6A6.4 6.4 0 1 1 1.6 8A6.4 6.4 0 0 1 8 1.6ZM7.2 4.2V8.4L10.4 10.2L11.2 8.9L8.8 7.5V4.2H7.2Z",
 };
 
@@ -938,7 +938,7 @@ function renderFleetAlerts(alertsMap, summary) {
     if (total > 0 && highest) {
       pill.className = `alert-pill alert-${highest}`;
       pill.textContent = "";
-      pill.appendChild(makeAlertIconSvg(highest === "black" ? "respawn" : highest === "red" ? "combat" : "heat"));
+      pill.appendChild(makeAlertIconSvg(highest === "black" ? "skull" : highest === "red" ? "combat" : "heat"));
       const unacked = Number(summary.unacked_alerts || 0);
       pill.appendChild(
         document.createTextNode(

@@ -302,26 +302,6 @@ func (e *Engine) HandleLiveEvent(charID, charName string, ev LiveEvent) {
 			at:     now,
 		}
 		delete(ct.clearSince, hazard)
-
-	case "ship_lost", "death_screen":
-		ct.latched[HazardRespawn] = latchedEvent{
-			tier:   TierBlack,
-			title:  "Ship / Shell Lost",
-			detail: fmt.Sprintf("Event %s", evName),
-			at:     now,
-		}
-		delete(ct.clearSince, HazardRespawn)
-
-	case "respawn_map":
-		if existing, ok := ct.latched[HazardRespawn]; !ok || TierRank(existing.tier) < TierRank(TierRed) {
-			ct.latched[HazardRespawn] = latchedEvent{
-				tier:   TierRed,
-				title:  "Respawn Selection Required",
-				detail: "Event respawn_map active",
-				at:     now,
-			}
-		}
-		delete(ct.clearSince, HazardRespawn)
 	}
 
 	e.evaluateLocked(ct, snap, now, "event")
@@ -562,8 +542,33 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 		ct.hasPrevHull = false
 		ct.prevHullDamage = 0
 	}
-	if respPhase == "death_screen" || respPhase == "choosing_location" {
+
+	// CLIENT HUNG (non-steerable dashboard alert)
+	hungCand := candidateAlert{hazard: HazardClientHung, steerable: false, canClear: true, source: source}
+	if hung, _ := snap["client_hung"].(bool); hung {
+		hungCand.tier = TierRed
+		hungCand.title = "Client Unresponsive"
+		hungCand.detail = "game_tick_at stalled behind heartbeat (>15s)"
+	}
+
+	inRespawn := respPhase != "" && respPhase != "none"
+	if inRespawn {
 		ct.acks = map[string]AckLease{}
+		ct.lastSteered = map[string]steerStamp{}
+		ct.hotSince = map[string]time.Time{}
+		ct.clearSince = map[string]time.Time{}
+		ct.latched = map[string]latchedEvent{}
+		ct.hasPrevHull = false
+		ct.prevHullDamage = 0
+		return []candidateAlert{
+			{hazard: HazardHeat, steerable: true, canClear: true, hystDur: 0, source: source},
+			{hazard: HazardStrain, steerable: true, canClear: true, hystDur: 0, source: source},
+			{hazard: HazardCorruption, steerable: true, canClear: true, hystDur: 0, source: source},
+			{hazard: HazardCombat, steerable: true, canClear: true, hystDur: 0, source: source},
+			{hazard: HazardFuel, steerable: true, canClear: true, hystDur: 0, source: source},
+			{hazard: HazardOverload, steerable: true, canClear: true, hystDur: 0, source: source},
+			hungCand,
+		}
 	}
 	inSpace := true
 	if ship != nil {
@@ -603,18 +608,7 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 	// 6. SECTION OVERLOAD
 	overloadCand := e.evalOverloadLocked(secWrap, source)
 
-	// 7. RESPAWN
-	respawnCand := e.evalRespawnLocked(ct, respawn, now, source)
-
-	// 8. CLIENT HUNG (non-steerable dashboard alert)
-	hungCand := candidateAlert{hazard: HazardClientHung, steerable: false, canClear: true, source: source}
-	if hung, _ := snap["client_hung"].(bool); hung {
-		hungCand.tier = TierRed
-		hungCand.title = "Client Unresponsive"
-		hungCand.detail = "game_tick_at stalled behind heartbeat (>15s)"
-	}
-
-	return []candidateAlert{heatCand, strainCand, corrCand, combatCand, fuelCand, overloadCand, respawnCand, hungCand}
+	return []candidateAlert{heatCand, strainCand, corrCand, combatCand, fuelCand, overloadCand, hungCand}
 }
 
 func (e *Engine) evalHeatLocked(ct *charTracker, temp, shell map[string]any, vitality float64, inSpace bool, now time.Time, source string) candidateAlert {
@@ -944,35 +938,6 @@ func (e *Engine) evalOverloadLocked(secWrap map[string]any, source string) candi
 	}
 	if cand.tier == TierNone && maxRatio >= 0.85 {
 		cand.canClear = false
-	}
-	return cand
-}
-
-func (e *Engine) evalRespawnLocked(ct *charTracker, respawn map[string]any, now time.Time, source string) candidateAlert {
-	cand := candidateAlert{
-		hazard:    HazardRespawn,
-		steerable: true,
-		canClear:  true,
-		hystDur:   2 * time.Second,
-		source:    source,
-	}
-	phase := ""
-	if respawn != nil {
-		phase = strings.ToLower(strings.TrimSpace(strVal(respawn["phase"])))
-		if phase == "" {
-			phase = strings.ToLower(strings.TrimSpace(strVal(respawn["state"])))
-		}
-	}
-	latched, hasLatched := ct.latched[HazardRespawn]
-	switch {
-	case phase == "death_screen" || (hasLatched && latched.tier == TierBlack):
-		cand.tier = TierBlack
-		cand.title = "Ship / Shell Expired"
-		cand.detail = fmt.Sprintf("respawn_phase=%s", nonEmpty(phase, "death_screen"))
-	case (phase != "" && phase != "none") || hasLatched:
-		cand.tier = TierRed
-		cand.title = "Respawn Loop Active"
-		cand.detail = fmt.Sprintf("respawn_phase=%s", nonEmpty(phase, "choosing_location"))
 	}
 	return cand
 }

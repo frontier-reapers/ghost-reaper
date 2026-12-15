@@ -697,7 +697,7 @@ func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "collector disabled"})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Collector.PollOnce())
+	writeJSON(w, http.StatusOK, s.Collector.PollNow())
 }
 
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {

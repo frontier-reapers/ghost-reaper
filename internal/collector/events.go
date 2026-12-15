@@ -2,6 +2,7 @@ package collector
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"ghost-reaper/internal/alerts"
+	"ghost-reaper/internal/procutil"
 )
 
 var monitoredGameEvents = []string{
@@ -26,6 +28,45 @@ var monitoredGameEvents = []string{
 	"ship_lost",
 	"death_screen",
 	"respawn_map",
+	"jumped",
+	"dock_changed",
+	"industry_job_ready",
+	"module_empty",
+	"warp_finished",
+}
+
+func isAlertGameEvent(evName string) bool {
+	switch evName {
+	case "attacked_by",
+		"locked_by",
+		"hull_low",
+		"hull_critical",
+		"fuel_low",
+		"status_effect_armed",
+		"status_effect_triggered",
+		"status_effect_disarmed",
+		"shell_injured":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Collector) handleLiveEventInvalidation(charID, evName string) {
+	switch evName {
+	case "jumped":
+		c.invalidateTiers(charID, "system", "my_structures", "objectives")
+	case "dock_changed":
+		c.invalidateTiers(charID, "dock", "view", "cargo", "modules", "sections")
+	case "industry_job_ready":
+		c.invalidateTiers(charID, "industry", "cargo")
+	case "module_empty":
+		c.invalidateTiers(charID, "modules", "cargo")
+	case "warp_finished":
+		c.invalidateTiers(charID, "cast", "ship")
+	case "ship_lost", "death_screen", "respawn_map":
+		c.invalidateTiers(charID, "modules", "sections", "cargo", "view", "respawn", "dock")
+	}
 }
 
 type eventStreamEntry struct {
@@ -97,15 +138,28 @@ func (c *Collector) pruneInactiveEventStreams(activePaired map[string]bool) {
 }
 
 func (c *Collector) runEventStreamLoop(ctx context.Context, charID, charName, program string) {
+	curProgram := program
 	backoff := 2 * time.Second
 	for {
 		if ctx.Err() != nil {
 			return
 		}
+		if curProgram == "" {
+			if cached := c.getResolvedProgram(charName); cached != "" {
+				curProgram = cached
+				c.updateEventStreamProgram(charID, charName, curProgram)
+			}
+		}
 		startedAt := time.Now()
-		_ = c.streamEventsOnce(ctx, charID, charName, program)
+		fallback, _ := c.streamEventsOnce(ctx, charID, charName, curProgram)
 		if ctx.Err() != nil {
 			return
+		}
+		if fallback != "" && curProgram == "" {
+			curProgram = fallback
+			c.updateEventStreamProgram(charID, charName, curProgram)
+			backoff = 2 * time.Second
+			continue
 		}
 		if time.Since(startedAt) > 30*time.Second {
 			backoff = 2 * time.Second
@@ -126,6 +180,18 @@ func (c *Collector) runEventStreamLoop(ctx context.Context, charID, charName, pr
 	}
 }
 
+func (c *Collector) updateEventStreamProgram(charID, charName, program string) {
+	if program == "" {
+		return
+	}
+	c.mu.Lock()
+	if entry, ok := c.eventStreams[charID]; ok && entry.charName == charName {
+		entry.program = program
+		c.eventStreams[charID] = entry
+	}
+	c.mu.Unlock()
+}
+
 func (c *Collector) buildEventStreamCmd(ctx context.Context, charName, program string, events []string) *exec.Cmd {
 	c.mu.Lock()
 	fn := c.eventCmdFn
@@ -140,19 +206,27 @@ func (c *Collector) buildEventStreamCmd(ctx context.Context, charName, program s
 	}
 	args = append(args, "events", "--events", strings.Join(events, ","))
 	cmd := exec.CommandContext(ctx, cliPath, args...)
+	procutil.HideWindow(cmd)
 	cmd.Stdin = nil
 	return cmd
 }
 
-func (c *Collector) streamEventsOnce(ctx context.Context, charID, charName, program string) error {
+func (c *Collector) streamEventsOnce(ctx context.Context, charID, charName, program string) (string, error) {
 	cmd := c.buildEventStreamCmd(ctx, charName, program, monitoredGameEvents)
+	var stderr bytes.Buffer
+	if cmd.Stderr == nil {
+		cmd.Stderr = &stderr
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return "", err
 	}
+
+	var nonEventOut strings.Builder
+	const maxNonEventBytes = 4096
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 16*1024), 1024*1024)
@@ -166,21 +240,38 @@ func (c *Collector) streamEventsOnce(ctx context.Context, charID, charName, prog
 		}
 		ev, ok := parseLiveEventLine(line)
 		if !ok {
+			if nonEventOut.Len() < maxNonEventBytes {
+				if nonEventOut.Len() > 0 {
+					nonEventOut.WriteByte('\n')
+				}
+				nonEventOut.WriteString(line)
+			}
 			continue
 		}
-		c.mu.Lock()
-		cb := c.onAlertEvent
-		c.mu.Unlock()
-		if cb != nil {
-			cb(charID, charName, ev)
+		c.handleLiveEventInvalidation(charID, ev.Event)
+		if isAlertGameEvent(ev.Event) {
+			c.mu.Lock()
+			cb := c.onAlertEvent
+			c.mu.Unlock()
+			if cb != nil {
+				cb(charID, charName, ev)
+			}
 		}
 	}
 	scanErr := scanner.Err()
 	waitErr := cmd.Wait()
-	if scanErr != nil && !errors.Is(scanErr, os.ErrClosed) {
-		return scanErr
+	if waitErr != nil && program == "" {
+		for _, candidate := range []string{stderr.String(), nonEventOut.String()} {
+			if fallback := resolveSeveralProgramsFallback(candidate); fallback != "" {
+				c.rememberResolvedProgram(charName, fallback)
+				return fallback, waitErr
+			}
+		}
 	}
-	return waitErr
+	if scanErr != nil && !errors.Is(scanErr, os.ErrClosed) {
+		return "", scanErr
+	}
+	return "", waitErr
 }
 
 func parseLiveEventLine(line string) (alerts.LiveEvent, bool) {

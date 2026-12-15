@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"ghost-reaper/internal/procutil"
 )
 
 // DefaultReflexRunner executes bounded imperative Loop 1 survival actions via the
@@ -144,6 +146,7 @@ func (r *DefaultReflexRunner) callCLI(ctx context.Context, character, command st
 		"arguments": arguments,
 	})
 	cmd := exec.CommandContext(cctx, r.cliPath, args...)
+	procutil.HideWindow(cmd)
 	cmd.Stdin = bytes.NewReader(payload)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -251,6 +254,7 @@ func (r *DefaultReflexRunner) runCombatDefend(ctx context.Context, character, mo
 		args = append(args, "--program", r.program)
 	}
 	cmd := exec.CommandContext(cctx, r.pythonBin, args...)
+	procutil.HideWindow(cmd)
 	cmd.Dir = r.repoRoot
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

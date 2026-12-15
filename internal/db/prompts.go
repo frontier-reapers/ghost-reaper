@@ -57,6 +57,55 @@ var starterPrompts = []starterPrompt{
 		prompt:        "Run mining and refining operations for {{character}} following AGENTS.md and the mining/fuel/storage/heat/looting skills: report your active mining goal via `python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"Mining <ore> for <purpose>\"` (and `activity.py idle` when done), check get_vitals() fuel margins (autonomously prioritizing Floe/Hoarfrost/Bitumen/Crude Matter fuel production or shedding heavy common bulk ore via jettison(item_ids=[...]) whenever fuel drops below Yellow/Red thresholds without pausing for permission), verify zero hostiles on grid, maintain >= 25% capacitor Cast/Leap reserve, monitor temperature/solar shade, inspect rocks with get_rock_analysis when fitted, mine target ore, and refine or stow spares and surplus safely in storage (storage skill).",
 		defaultRunner: "",
 	},
+	{
+		name:          "Weekly Missions & Awakening Protocols",
+		description:   "Work through Weekly Missions (650 Grace incl. 200-Grace milestone) and Awakening Protocols (4,725 Grace across 17 Cycle achievements) for {{character}}.",
+		prompt: `Operate as {{character}} to advance Weekly Missions (time-limited; 650 Grace total = 325 from missions + 325 bonus at 200 Grace) and Awakening Protocols (4,725 Grace across 17 Cycle achievements).
+
+Guardrails & reporting:
+- Follow all AGENTS.md guardrails: check get_vitals() fuel margins before casting or long runs, keep spares in storage, never cast to a Sun, maintain >= 25% capacitor reserve, and clear all hostiles before looting.
+- Tactical survival actions (jettisoning heavy bulk ore to cut Cast mass, diverting for D-Fuel, or self_destruct after logging wreck coords when genuinely stranded) are pre-authorized. Ask the operator first via a fenced decision block before spending LUX/currency on Roaming Trader purchases (` + "`buy_from_trader`" + `, ` + "`exchange_currency`" + `) or Relay sales if irreversible.
+- Keep the rider card updated with ` + "`python .agents/skills/pilot/scripts/activity.py set --character \"{{character}}\" --text \"<active mission/protocol>\"`" + ` (and ` + "`activity.py idle`" + ` when done), and record completed/distinct items in MemoryDB via ` + "`python .agents/skills/pilot/scripts/memory.py`" + `.
+
+Execution strategy — batch overlapping goals:
+1. Scout & Survey (overlaps Walk the Veins, Eyes for the Keep, Stone Read, Loose Stone, Spend a Lens, Serpent's Tears):
+   - Check ` + "`list_objectives`" + `, ` + "`list_known_systems`" + `, and MemoryDB first, then explore unvisited star systems (` + "`sync_galactic_intel.py`" + ` + ` + "`trilaterate.py`" + `).
+   - Resolve distinct ore signatures, deplete Regolith deposits, and locate Rifts for Extraction Lens use/depletion.
+2. Mining, Refining & Industry (overlaps Break Stone, Bind the Crude, One Making Remembered, Lattice Bound, Lattices Grown, Forgotten Words, Teeth Forged, Shapes Worn):
+   - Mine ore (1,000+ cubes) and Crude Matter, refine Crude Matter repeatedly (50+ / 200+ runs), manufacture 2 distinct fuel types, 8 distinct component types, and 3 distinct charge types, and fit distinct module types toward 35 unique types.
+3. Combat, Salvage & Trade (overlaps Thin the Swarm, Culling Quota, Every Mouth Named, Wrecks Still Dream, Relay Tithe, Roaming Trader protocols):
+   - Engage Feral Drones using the combat skill (track 50 / 200 kills and 4 distinct drone kinds), loot wrecks only at 0 hostiles for 200 Feral Data, sell Feral Data at the Relay (5M LUX), and coordinate Roaming Trader buys/sells (get operator approval before spending LUX).
+
+Target checklist:
+Weekly Missions (200-Grace milestone -> +325 bonus; 650 Grace total):
+- Answer the Waking (50 Grace): Return on three separate days (note current progress).
+- Walk the Veins (50 Grace): Visit 5 star systems.
+- One Making Remembered (25 Grace): Run any industry schema (verify status).
+- Spend a Lens (50 Grace): Use up 1 Extraction Lens on a Rift.
+- Thin the Swarm (50 Grace): Destroy 50 Feral Drones.
+- Break Stone (50 Grace): Mine 1,000 cubes of ore.
+- Bind the Crude (50 Grace): Refine Crude Matter 50 times.
+
+Awakening Protocols (4,725 Grace across 17 protocols; track distinct types in MemoryDB):
+- Eyes for the Keep (25 Grace): Visit 3 unvisited star systems.
+- Stone Read (125 Grace): Resolve 3 different types of ore signature (distinct 0/3).
+- Loose Stone (250 Grace): Deplete 2 Regolith deposits.
+- Serpent's Tears (250 Grace): Deplete 1 Rift.
+- Forgotten Words (250 Grace): Manufacture 8 different types of component (distinct x/8).
+- Teeth Forged (125 Grace): Manufacture 3 different types of charge (distinct x/3).
+- Culling Quota (250 Grace): Destroy 200 Feral Drones.
+- Every Mouth Named (250 Grace): Destroy 4 different kinds of Feral Drone (distinct x/4).
+- Wrecks Still Dream (250 Grace): Recover 200 Feral Data from wrecks.
+- Relay Tithe (250 Grace): Sell 5M LUX of Feral Data through the Relay.
+- Lattice Bound (250 Grace): Refine Crude Matter 200 times.
+- Lattices Grown (550 Grace): Make 2 different types of fuel by refining or manufacturing (distinct x/2).
+- Shapes Worn (250 Grace): Fit 35 different types of module (distinct x/35).
+- The Silent Bid (700 Grace): Spend 2.5M LUX buying from the Roaming Trader (operator approval required).
+- The Silent Offer (700 Grace): Earn 2.5M LUX selling to the Roaming Trader.
+- What the Silent One Offers (125 Grace): Buy 2 different items from the Roaming Trader (distinct x/2; operator approval required).
+- What the Silent One Wants (125 Grace): Sell 2 different items to the Roaming Trader (distinct x/2).`,
+		defaultRunner: "",
+	},
 }
 
 func seedStarterPrompts(conn *sql.DB) error {

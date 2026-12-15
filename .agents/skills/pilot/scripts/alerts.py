@@ -27,7 +27,6 @@ VALID_HAZARDS = (
     "combat",
     "fuel",
     "overload",
-    "respawn",
     "client_hung",
     "all",
 )

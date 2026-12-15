@@ -109,7 +109,8 @@ func runServe(args []string) int {
 	eveServer := fs.String("server", defaultEVEServer(), "EVE Frontier server (stillness|liminality)")
 	cliPath := fs.String("cli", "", "Optional explicit path to ghostprotocol/armyofone/swarm binary")
 	program := fs.String("program", "", "Optional Ghost Protocol / ARMY OF ONE paired program name")
-	pollInterval := fs.Float64("poll-interval", 3.0, "Seconds between live telemetry polls")
+	pollInterval := fs.Float64("poll-interval", 5.0, "Seconds between live telemetry polls")
+	collectorTransport := fs.String("collector-transport", os.Getenv("GHOST_REAPER_COLLECTOR_TRANSPORT"), "Collector transport mode (auto|mcp|cli)")
 	noCollector := fs.Bool("no-collector", false, "Disable live Ghost Protocol telemetry polling")
 	noUpdateCheck := fs.Bool("no-update-check", false, "Disable periodic GitHub release update checks")
 	noTray := fs.Bool("no-tray", false, "Run headless without system tray icon")
@@ -166,6 +167,7 @@ func runServe(args []string) int {
 			broker.Publish,
 		)
 		col.SetServer(effectiveServer)
+		col.SetTransportMode(*collectorTransport)
 	}
 
 	defaultCwd, _ := os.Getwd()
@@ -364,7 +366,7 @@ func runServe(args []string) int {
 		RepoURL:      updater.DefaultRepoURL,
 		OnPollNow: func() {
 			if col != nil {
-				col.PollOnce()
+				col.PollNow()
 			}
 		},
 		OnCheckUpdates: func() {

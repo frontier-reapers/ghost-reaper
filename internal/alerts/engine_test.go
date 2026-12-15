@@ -337,3 +337,128 @@ func TestAckClearsOnShipChangeAndAutoSteerPersists(t *testing.T) {
 		t.Fatal("expected auto_steer=false to persist across engine restart")
 	}
 }
+
+func TestRespawnDoesNotAlertOrSteerAndClearsPriorHazards(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	var (
+		mu     sync.Mutex
+		steers []SteerDispatch
+	)
+
+	eng := NewEngine(EngineConfig{
+		NowFn:        func() time.Time { return now },
+		HasActiveRun: func(charName string) bool { return true },
+		Steer: func(req SteerDispatch) error {
+			mu.Lock()
+			steers = append(steers, req)
+			mu.Unlock()
+			return nil
+		},
+	})
+
+	// Start with active Red Heat + Red Combat and ack them so initial steer does not obscure respawn behavior.
+	snap := baseSnapshot("ship-1", 540, 510, 500, 0, true)
+	snap["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "55", "type_name": "Mycena", "npc": true, "attacking_me": true, "distance": 5000.0},
+		},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(steers)
+		mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := eng.Ack("Pilot01", "all", 180, "agent", "handling"); err != nil {
+		t.Fatalf("Ack failed: %v", err)
+	}
+	st, _ := eng.GetState("101")
+	if len(st.Alerts) != 2 || len(st.Acks) == 0 {
+		t.Fatalf("expected 2 active alerts and acks before respawn, got %+v", st)
+	}
+
+	mu.Lock()
+	initialSteers := len(steers)
+	mu.Unlock()
+
+	// Entering dying, death_screen, and choosing_location clears prior alerts/acks immediately and never creates respawn alerts or steers.
+	for _, phase := range []string{"dying", "death_screen", "choosing_location"} {
+		now = now.Add(2 * time.Second)
+		respSnap := baseSnapshot("ship-1", 540, 510, 500, 100, true)
+		respSnap["ships"] = snap["ships"]
+		respSnap["respawn"] = map[string]any{"phase": phase}
+		eng.HandleSnapshot("101", "Pilot01", respSnap)
+
+		st, ok := eng.GetState("101")
+		if !ok {
+			t.Fatalf("expected state during phase %q", phase)
+		}
+		if len(st.Alerts) != 0 || st.HighestTier != TierNone {
+			t.Fatalf("expected no alerts during respawn phase %q, got %+v", phase, st.Alerts)
+		}
+		if len(st.Acks) != 0 {
+			t.Fatalf("expected acks cleared during respawn phase %q, got %+v", phase, st.Acks)
+		}
+	}
+
+	// Live respawn events produce no alerts and no steers.
+	for _, evName := range []string{"ship_lost", "death_screen", "respawn_map"} {
+		now = now.Add(2 * time.Second)
+		eng.HandleLiveEvent("101", "Pilot01", LiveEvent{Event: evName})
+		st, _ := eng.GetState("101")
+		if len(st.Alerts) != 0 || st.HighestTier != TierNone {
+			t.Fatalf("expected no alerts after live event %q, got %+v", evName, st.Alerts)
+		}
+	}
+
+	// client_hung: true during choosing_location still produces non-steerable client_hung alert without steering.
+	now = now.Add(2 * time.Second)
+	hungSnap := baseSnapshot("ship-1", 540, 510, 500, 0, true)
+	hungSnap["respawn"] = map[string]any{"phase": "choosing_location"}
+	hungSnap["client_hung"] = true
+	eng.HandleSnapshot("101", "Pilot01", hungSnap)
+	st, _ = eng.GetState("101")
+	if len(st.Alerts) != 1 || st.Alerts[0].Hazard != HazardClientHung || st.Alerts[0].Steerable {
+		t.Fatalf("expected only non-steerable client_hung alert during choosing_location, got %+v", st.Alerts)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	if len(steers) != initialSteers {
+		mu.Unlock()
+		t.Fatalf("expected no steers during respawn phases/events, got %d -> %d", initialSteers, len(steers))
+	}
+	mu.Unlock()
+
+	// Returning to respawn.phase = "none" with a fresh ship_item_id resumes normal hazard alerting and steering.
+	now = now.Add(2 * time.Second)
+	freshSnap := baseSnapshot("ship-2", 540, 510, 500, 0, true)
+	freshSnap["respawn"] = map[string]any{"phase": "none"}
+	eng.HandleSnapshot("101", "Pilot01", freshSnap)
+	st, _ = eng.GetState("101")
+	if st.HighestTier != TierRed || len(st.Alerts) != 1 || st.Alerts[0].Hazard != HazardHeat {
+		t.Fatalf("expected Red Heat alert after respawning into ship-2, got %+v", st)
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(steers)
+		mu.Unlock()
+		if n > initialSteers {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(steers) <= initialSteers {
+		mu.Unlock()
+		t.Fatal("expected normal steering to resume after respawning into ship-2")
+	}
+	mu.Unlock()
+}

@@ -19,7 +19,6 @@ const (
 	HazardCombat     = "combat"
 	HazardFuel       = "fuel"
 	HazardOverload   = "overload"
-	HazardRespawn    = "respawn"
 	HazardClientHung = "client_hung"
 )
 
@@ -31,7 +30,6 @@ var ValidHazards = map[string]bool{
 	HazardCombat:     true,
 	HazardFuel:       true,
 	HazardOverload:   true,
-	HazardRespawn:    true,
 	HazardClientHung: true,
 }
 
@@ -64,8 +62,6 @@ func SkillForHazard(hazard string) string {
 		return "fuel"
 	case HazardOverload:
 		return "assembly"
-	case HazardRespawn:
-		return "respawn"
 	default:
 		return ""
 	}

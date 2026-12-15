@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 
 	"ghost-reaper/internal/alerts"
 	"ghost-reaper/internal/db"
+	"ghost-reaper/internal/procutil"
 )
 
 const (
@@ -37,28 +39,51 @@ func RequiredPairScopes() []string {
 	return out
 }
 
+const (
+	telemetryMediumInterval = 20 * time.Second
+	telemetrySlowInterval   = 60 * time.Second
+)
+
 type telemetryCmd struct {
-	key  string
-	name string
+	key      string
+	name     string
+	interval time.Duration
 }
 
 var telemetryCommands = []telemetryCmd{
-	{"view", "get_view"},
-	{"ship", "get_ship_state"},
-	{"vitals", "get_vitals"},
-	{"shell", "get_shell_status"},
-	{"temperature", "get_temperature"},
-	{"system", "get_system_map"},
-	{"modules", "list_modules"},
-	{"sections", "list_sections"},
-	{"cast", "get_cast_status"},
-	{"dock", "get_dock_status"},
-	{"industry", "list_industry"},
-	{"cargo", "list_cargo"},
-	{"ships", "list_ships"},
-	{"my_structures", "list_my_structures"},
-	{"objectives", "list_objectives"},
-	{"respawn", "get_respawn_state"},
+	// Fast tier (every poll): live ship, vitals, heat, shell, grid, cast, respawn.
+	{"ship", "get_ship_state", 0},
+	{"vitals", "get_vitals", 0},
+	{"temperature", "get_temperature", 0},
+	{"shell", "get_shell_status", 0},
+	{"ships", "list_ships", 0},
+	{"cast", "get_cast_status", 0},
+	{"respawn", "get_respawn_state", 0},
+	// Medium tier (every 20s or on delta/event invalidation).
+	{"modules", "list_modules", telemetryMediumInterval},
+	{"sections", "list_sections", telemetryMediumInterval},
+	{"cargo", "list_cargo", telemetryMediumInterval},
+	{"dock", "get_dock_status", telemetryMediumInterval},
+	{"view", "get_view", telemetryMediumInterval},
+	{"industry", "list_industry", telemetryMediumInterval},
+	// Slow tier (every 60s or on system/ship change/event invalidation).
+	{"system", "get_system_map", telemetrySlowInterval},
+	{"my_structures", "list_my_structures", telemetrySlowInterval},
+	{"objectives", "list_objectives", telemetrySlowInterval},
+}
+
+type charTelemetryCache struct {
+	initialized   bool
+	values        map[string]any
+	lastFetched   map[string]time.Time
+	dirtyKeys     map[string]bool
+	lastSystemID  string
+	lastShipID    string
+	lastCargoUsed float64
+	hasCargoUsed  bool
+	lastPowerLoad float64
+	lastPowerOut  float64
+	hasPower      bool
 }
 
 // ResolvedCLI describes the resolved Ghost Protocol / ARMY OF ONE CLI binary and server context.
@@ -272,6 +297,12 @@ type Collector struct {
 	statsSurveyedSystem map[string]string
 	lastIntelScan       map[string]time.Time
 	eventStreams        map[string]eventStreamEntry
+	resolvedPrograms    map[string]string
+	charCache           map[string]*charTelemetryCache
+	transportMode       string
+	mcpPool             *mcpPool
+	lastTransport       string
+	lastPollDurationMs  int64
 	onAlertSnapshot     func(charID, charName string, snapshot map[string]any)
 	onAlertEvent        func(charID, charName string, ev alerts.LiveEvent)
 	eventCmdFn          func(ctx context.Context, charName, program string, events []string) *exec.Cmd
@@ -306,6 +337,10 @@ func New(
 		statsSurveyedSystem: map[string]string{},
 		lastIntelScan:       map[string]time.Time{},
 		eventStreams:        map[string]eventStreamEntry{},
+		resolvedPrograms:    map[string]string{},
+		charCache:           map[string]*charTelemetryCache{},
+		transportMode:       "auto",
+		mcpPool:             newMCPPool(),
 	}
 }
 
@@ -327,9 +362,21 @@ func (c *Collector) SetServer(server string) {
 	c.mu.Unlock()
 }
 
+// SetTransportMode selects the telemetry command transport: "auto" (default), "mcp", or "cli".
+func (c *Collector) SetTransportMode(mode string) {
+	clean := strings.ToLower(strings.TrimSpace(mode))
+	switch clean {
+	case "auto", "mcp", "cli":
+	default:
+		clean = "auto"
+	}
+	c.mu.Lock()
+	c.transportMode = clean
+	c.mu.Unlock()
+}
+
 func (c *Collector) Status() map[string]any {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	var lastPoll, lastErr any
 	if c.lastPollAt != "" {
 		lastPoll = c.lastPollAt
@@ -337,15 +384,31 @@ func (c *Collector) Status() map[string]any {
 	if c.lastError != "" {
 		lastErr = c.lastError
 	}
+	mode := c.transportMode
+	if mode == "" {
+		mode = "auto"
+	}
 	out := map[string]any{
 		"running":         c.running,
 		"cli_path":        c.cliPath,
 		"poll_interval_s": c.pollInterval.Seconds(),
 		"last_poll_at":    lastPoll,
 		"last_error":      lastErr,
+		"transport_mode":  mode,
+		"last_poll_ms":    c.lastPollDurationMs,
+	}
+	if c.lastTransport != "" {
+		out["transport"] = c.lastTransport
 	}
 	if c.server != "" {
 		out["server"] = c.server
+	}
+	pool := c.mcpPool
+	c.mu.Unlock()
+	if pool != nil {
+		out["mcp_sessions"] = pool.ActiveCount()
+	} else {
+		out["mcp_sessions"] = 0
 	}
 	return out
 }
@@ -405,6 +468,9 @@ func (c *Collector) Stop() {
 		cancel()
 	}
 	c.wg.Wait()
+	if c.mcpPool != nil {
+		c.mcpPool.CloseAll()
+	}
 }
 
 func (c *Collector) listClients() ([]map[string]any, error) {
@@ -419,6 +485,7 @@ func (c *Collector) listClients() ([]map[string]any, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, c.cliPath, "list")
+	procutil.HideWindow(cmd)
 	cmd.Stdin = nil
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -485,6 +552,50 @@ func (c *Collector) callCommandWithArgs(character, program, command string, argu
 	ctx, cancel := context.WithTimeout(base, 15*time.Second)
 	defer cancel()
 
+	if program == "" {
+		if cached := c.getResolvedProgram(character); cached != "" {
+			program = cached
+		}
+	}
+
+	c.mu.Lock()
+	mode := c.transportMode
+	pool := c.mcpPool
+	c.mu.Unlock()
+	if mode == "" {
+		mode = "auto"
+	}
+
+	if mode != "cli" && pool != nil && (program != "" || mode == "mcp") {
+		res, err := pool.CallCommand(ctx, c.cliPath, program, character, command, arguments)
+		if err == nil {
+			c.mu.Lock()
+			c.lastTransport = "mcp"
+			c.mu.Unlock()
+			return res, nil
+		}
+		if errors.Is(err, errMCPUnavailable) || errors.Is(err, errMCPTransport) {
+			if mode == "mcp" {
+				return nil, err
+			}
+		} else {
+			if program == "" {
+				if fallback := resolveSeveralProgramsFallback(err.Error()); fallback != "" {
+					c.rememberResolvedProgram(character, fallback)
+					return c.callCommandWithArgs(character, fallback, command, arguments)
+				}
+			}
+			c.mu.Lock()
+			c.lastTransport = "mcp"
+			c.mu.Unlock()
+			return nil, err
+		}
+	}
+
+	c.mu.Lock()
+	c.lastTransport = "cli"
+	c.mu.Unlock()
+
 	args := []string{"--character", character}
 	if program != "" {
 		args = append(args, "--program", program)
@@ -499,6 +610,7 @@ func (c *Collector) callCommandWithArgs(character, program, command string, argu
 		"arguments": arguments,
 	})
 	cmd := exec.CommandContext(ctx, c.cliPath, args...)
+	procutil.HideWindow(cmd)
 	cmd.Stdin = bytes.NewReader(payload)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -532,6 +644,7 @@ func (c *Collector) callCommandWithArgs(character, program, command string, argu
 		}
 		if program == "" {
 			if fallback := resolveSeveralProgramsFallback(msg); fallback != "" {
+				c.rememberResolvedProgram(character, fallback)
 				return c.callCommandWithArgs(character, fallback, command, arguments)
 			}
 		}
@@ -551,13 +664,24 @@ func (c *Collector) callCommandWithArgs(character, program, command string, argu
 	return map[string]any{"raw": outStr}, nil
 }
 
-// PollOnce runs a single synchronous telemetry pass across all connected clients.
+// PollOnce runs a single synchronous telemetry pass using tiered cadences.
 func (c *Collector) PollOnce() map[string]any {
+	return c.poll(false)
+}
+
+// PollNow runs a single synchronous full telemetry pass, bypassing tier caches.
+func (c *Collector) PollNow() map[string]any {
+	return c.poll(true)
+}
+
+func (c *Collector) poll(forceFull bool) map[string]any {
+	pollStart := time.Now()
 	clients, err := c.listClients()
 	if err != nil {
 		c.mu.Lock()
 		c.lastError = err.Error()
 		c.lastPollAt = db.UTCNow()
+		c.lastPollDurationMs = time.Since(pollStart).Milliseconds()
 		c.mu.Unlock()
 		return map[string]any{"ok": false, "error": err.Error(), "connected": 0}
 	}
@@ -568,6 +692,7 @@ func (c *Collector) PollOnce() map[string]any {
 
 	activeIDs := map[string]bool{}
 	activeStreams := map[string]bool{}
+	activePrograms := map[string]bool{}
 	for _, client := range clients {
 		if err := c.baseContext().Err(); err != nil {
 			return map[string]any{"ok": false, "error": err.Error(), "cancelled": true}
@@ -583,7 +708,7 @@ func (c *Collector) PollOnce() map[string]any {
 		}
 		activeIDs[charID] = true
 
-		snapshot := c.collectCharacter(client, charID, charName)
+		snapshot := c.collectCharacter(client, charID, charName, forceFull)
 		_ = c.db.UpsertCharacterState(snapshot)
 
 		c.mu.Lock()
@@ -593,8 +718,9 @@ func (c *Collector) PollOnce() map[string]any {
 			snapHook(charID, charName, snapshot)
 		}
 		if disconn, _ := snapshot["pairing_disconnected"].(bool); !disconn {
-			if prog, ok := c.effectiveProgramFor(charID); ok {
+			if prog, ok := c.effectiveProgramFor(charID, charName); ok {
 				activeStreams[charID] = true
+				activePrograms[prog] = true
 				c.ensureEventStream(charID, charName, prog)
 			}
 		}
@@ -676,10 +802,19 @@ func (c *Collector) PollOnce() map[string]any {
 		}
 	}
 	c.pruneInactiveEventStreams(activeStreams)
+	if c.mcpPool != nil {
+		c.mcpPool.PruneInactive(activePrograms)
+	}
 
 	c.mu.Lock()
+	for cid := range c.charCache {
+		if !activeIDs[cid] {
+			delete(c.charCache, cid)
+		}
+	}
 	c.prevConnected = activeIDs
 	c.lastPollAt = db.UTCNow()
+	c.lastPollDurationMs = time.Since(pollStart).Milliseconds()
 	pollAt := c.lastPollAt
 	c.mu.Unlock()
 
@@ -704,7 +839,44 @@ func IsClientHung(heartbeatVal, gameTickVal any) bool {
 	return (hb - gt) > 15.0
 }
 
-func (c *Collector) collectCharacter(client map[string]any, charID, charName string) map[string]any {
+func (c *Collector) getOrCreateCharCache(charID string) *charTelemetryCache {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.charCache == nil {
+		c.charCache = map[string]*charTelemetryCache{}
+	}
+	cache := c.charCache[charID]
+	if cache == nil {
+		cache = &charTelemetryCache{
+			values:      map[string]any{},
+			lastFetched: map[string]time.Time{},
+			dirtyKeys:   map[string]bool{},
+		}
+		c.charCache[charID] = cache
+	}
+	return cache
+}
+
+func (c *Collector) invalidateTiers(charID string, keys ...string) {
+	if charID == "" || len(keys) == 0 {
+		return
+	}
+	c.mu.Lock()
+	cache := c.charCache[charID]
+	if cache != nil {
+		if cache.dirtyKeys == nil {
+			cache.dirtyKeys = map[string]bool{}
+		}
+		for _, k := range keys {
+			if k != "" {
+				cache.dirtyKeys[k] = true
+			}
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *Collector) collectCharacter(client map[string]any, charID, charName string, forceFull bool) map[string]any {
 	errs := map[string]string{}
 	snapshot := map[string]any{
 		"character_id":   charID,
@@ -719,72 +891,219 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 		"collected_at":   db.UTCNow(),
 		"errors":         errs,
 	}
-	if IsClientHung(client["heartbeat"], client["game_tick_at"]) {
-		snapshot["client_hung"] = true
-	}
+	curSysID := ""
 	if client["solar_system_id"] != nil {
-		snapshot["solar_system_id"] = fmt.Sprintf("%v", client["solar_system_id"])
+		curSysID = fmt.Sprintf("%v", client["solar_system_id"])
+		snapshot["solar_system_id"] = curSysID
 	}
+	curShipID := ""
 	if client["ship_item_id"] != nil {
-		snapshot["ship_item_id"] = fmt.Sprintf("%v", client["ship_item_id"])
+		curShipID = fmt.Sprintf("%v", client["ship_item_id"])
+		snapshot["ship_item_id"] = curShipID
 	}
 
-	effectiveProgram := c.program
-	if pairing, err := c.db.GetPairing(charID); err == nil && pairing != nil {
-		if pairing["status"] == "disconnected" {
-			errs["pairing"] = "disconnected"
-			snapshot["pairing_disconnected"] = true
-			return snapshot
+	effectiveProgram, ok := c.effectiveProgramFor(charID, charName)
+	if !ok {
+		errs["pairing"] = "disconnected"
+		snapshot["pairing_disconnected"] = true
+		return snapshot
+	}
+
+	cache := c.getOrCreateCharCache(charID)
+	now := time.Now()
+
+	if IsClientHung(client["heartbeat"], client["game_tick_at"]) {
+		snapshot["client_hung"] = true
+		c.mu.Lock()
+		for k, v := range cache.values {
+			snapshot[k] = v
 		}
-		if pairing["status"] == "paired" {
-			if p, ok := pairing["program_name"].(string); ok && p != "" {
-				effectiveProgram = p
+		c.mu.Unlock()
+		return snapshot
+	}
+
+	dueKeys := map[string]bool{}
+	c.mu.Lock()
+	for k := range cache.dirtyKeys {
+		dueKeys[k] = true
+		delete(cache.dirtyKeys, k)
+	}
+	if cache.initialized {
+		if curShipID != cache.lastShipID {
+			for _, k := range []string{"ship", "vitals", "modules", "sections", "cargo", "cast", "dock", "industry", "nest", "view"} {
+				delete(cache.values, k)
+				delete(cache.lastFetched, k)
+				dueKeys[k] = true
+			}
+		}
+		if curSysID != "" && curSysID != cache.lastSystemID {
+			for _, k := range []string{"system", "my_structures", "objectives"} {
+				dueKeys[k] = true
 			}
 		}
 	}
+	cache.initialized = true
+	cache.lastShipID = curShipID
+	if curSysID != "" {
+		cache.lastSystemID = curSysID
+	}
+	c.mu.Unlock()
 
-	for _, tc := range telemetryCommands {
-		if c.baseContext().Err() != nil {
-			break
-		}
+	runCmd := func(tc telemetryCmd) (map[string]any, error) {
 		res, err := c.callCommand(charName, effectiveProgram, tc.name)
 		if err != nil {
 			if effectiveProgram == "" {
 				if fallback := resolveSeveralProgramsFallback(err.Error()); fallback != "" {
+					c.rememberResolvedProgram(charName, fallback)
 					effectiveProgram = fallback
 					res, err = c.callCommand(charName, effectiveProgram, tc.name)
+				} else if cached := c.getResolvedProgram(charName); cached != "" {
+					effectiveProgram = cached
 				}
 			}
+		} else if effectiveProgram == "" {
+			if cached := c.getResolvedProgram(charName); cached != "" {
+				effectiveProgram = cached
+			}
 		}
+		return res, err
+	}
+
+	// Pass 1: fast-tier commands (interval == 0).
+	for _, tc := range telemetryCommands {
+		if tc.interval != 0 {
+			continue
+		}
+		if c.baseContext().Err() != nil {
+			break
+		}
+		res, err := runCmd(tc)
+		c.mu.Lock()
+		cache.lastFetched[tc.key] = now
 		if err != nil {
+			delete(cache.values, tc.key)
+			c.mu.Unlock()
 			errs[tc.key] = err.Error()
 			continue
 		}
+		cache.values[tc.key] = res
+		c.mu.Unlock()
 		snapshot[tc.key] = res
+	}
+
+	// Inspect fast-tier deltas to trigger immediate medium-tier refreshes when relevant.
+	c.mu.Lock()
+	if vitals, ok := snapshot["vitals"].(map[string]any); ok {
+		if cargoUsed, okCargo := toFloat(vitals["cargo_used"]); okCargo {
+			if cache.hasCargoUsed && cargoUsed != cache.lastCargoUsed {
+				dueKeys["cargo"] = true
+			}
+			cache.lastCargoUsed = cargoUsed
+			cache.hasCargoUsed = true
+		}
+		pwrLoad, okLoad := toFloat(vitals["power_load"])
+		pwrOut, okOut := toFloat(vitals["power_output"])
+		if okLoad && okOut {
+			if cache.hasPower && (pwrLoad != cache.lastPowerLoad || pwrOut != cache.lastPowerOut) {
+				dueKeys["modules"] = true
+				dueKeys["sections"] = true
+			}
+			cache.lastPowerLoad = pwrLoad
+			cache.lastPowerOut = pwrOut
+			cache.hasPower = true
+		}
+	}
+	if respawn, ok := snapshot["respawn"].(map[string]any); ok {
+		phase, _ := respawn["phase"].(string)
+		if phase == "" {
+			phase, _ = respawn["state"].(string)
+		}
+		if phase != "" && phase != "none" {
+			dueKeys["view"] = true
+		}
+	}
+	c.mu.Unlock()
+
+	modulesFetched := false
+
+	// Pass 2: medium & slow tier commands (fetch if due, otherwise carry forward cached values).
+	for _, tc := range telemetryCommands {
+		if tc.interval == 0 {
+			continue
+		}
+		if c.baseContext().Err() != nil {
+			break
+		}
+		c.mu.Lock()
+		lastAt, hasFetched := cache.lastFetched[tc.key]
+		cachedVal, hasCached := cache.values[tc.key]
+		c.mu.Unlock()
+
+		isDue := forceFull || dueKeys[tc.key] || !hasFetched || now.Sub(lastAt) >= tc.interval
+		if !isDue {
+			if hasCached {
+				snapshot[tc.key] = cachedVal
+			}
+			continue
+		}
+
+		res, err := runCmd(tc)
+		c.mu.Lock()
+		cache.lastFetched[tc.key] = now
+		if err != nil {
+			delete(cache.values, tc.key)
+			c.mu.Unlock()
+			errs[tc.key] = err.Error()
+			continue
+		}
+		cache.values[tc.key] = res
+		c.mu.Unlock()
+		snapshot[tc.key] = res
+		if tc.key == "modules" {
+			modulesFetched = true
+		}
 	}
 
 	if modsMap, ok := snapshot["modules"].(map[string]any); ok {
 		if modsList, ok := modsMap["modules"].([]any); ok {
-			var nests []map[string]any
-			for _, rawMod := range modsList {
-				mod, ok := rawMod.(map[string]any)
-				if !ok {
-					continue
+			c.mu.Lock()
+			cachedNest, hasCachedNest := cache.values["nest"]
+			_, hasFetchedNest := cache.lastFetched["nest"]
+			nestDue := forceFull || modulesFetched || dueKeys["nest"] || !hasFetchedNest
+			c.mu.Unlock()
+
+			if !nestDue {
+				if hasCachedNest {
+					snapshot["nest"] = cachedNest
 				}
-				tname, _ := mod["type_name"].(string)
-				low := strings.ToLower(tname)
-				if (strings.Contains(low, "nest") || strings.Contains(low, "shell stable")) && mod["module_id"] != nil {
-					if nestRes, err := c.callCommandWithArgs(charName, effectiveProgram, "list_nest", map[string]any{"module_id": mod["module_id"]}); err == nil && nestRes != nil {
-						nests = append(nests, map[string]any{
-							"module_id": mod["module_id"],
-							"type_name": tname,
-							"data":      nestRes,
-						})
+			} else {
+				var nests []map[string]any
+				for _, rawMod := range modsList {
+					mod, ok := rawMod.(map[string]any)
+					if !ok {
+						continue
+					}
+					tname, _ := mod["type_name"].(string)
+					low := strings.ToLower(tname)
+					if (strings.Contains(low, "nest") || strings.Contains(low, "shell stable")) && mod["module_id"] != nil {
+						if nestRes, err := c.callCommandWithArgs(charName, effectiveProgram, "list_nest", map[string]any{"module_id": mod["module_id"]}); err == nil && nestRes != nil {
+							nests = append(nests, map[string]any{
+								"module_id": mod["module_id"],
+								"type_name": tname,
+								"data":      nestRes,
+							})
+						}
 					}
 				}
-			}
-			if len(nests) > 0 {
-				snapshot["nest"] = nests
+				c.mu.Lock()
+				cache.lastFetched["nest"] = now
+				if len(nests) > 0 {
+					cache.values["nest"] = nests
+					snapshot["nest"] = nests
+				} else {
+					delete(cache.values, "nest")
+				}
+				c.mu.Unlock()
 			}
 		}
 	}
@@ -809,16 +1128,58 @@ func extractPosition(obj any) *[3]float64 {
 	return &[3]float64{x, y, z}
 }
 
-func (c *Collector) effectiveProgramFor(charID string) (string, bool) {
+func (c *Collector) getResolvedProgram(charName string) string {
+	key := strings.ToLower(strings.TrimSpace(charName))
+	if key == "" {
+		return ""
+	}
+	c.mu.Lock()
+	prog := c.resolvedPrograms[key]
+	c.mu.Unlock()
+	return prog
+}
+
+func (c *Collector) rememberResolvedProgram(charName, program string) {
+	key := strings.ToLower(strings.TrimSpace(charName))
+	prog := strings.TrimSpace(program)
+	if key == "" || prog == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.resolvedPrograms == nil {
+		c.resolvedPrograms = map[string]string{}
+	}
+	c.resolvedPrograms[key] = prog
+	c.mu.Unlock()
+}
+
+func (c *Collector) clearResolvedProgram(charName string) {
+	key := strings.ToLower(strings.TrimSpace(charName))
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	delete(c.resolvedPrograms, key)
+	c.mu.Unlock()
+}
+
+func (c *Collector) effectiveProgramFor(charID, charName string) (string, bool) {
 	effectiveProgram := c.program
-	if pairing, err := c.db.GetPairing(charID); err == nil && pairing != nil {
-		if pairing["status"] == "disconnected" {
-			return "", false
-		}
-		if pairing["status"] == "paired" {
-			if p, ok := pairing["program_name"].(string); ok && p != "" {
-				effectiveProgram = p
+	if c.db != nil {
+		if pairing, err := c.db.GetPairing(charID); err == nil && pairing != nil {
+			if pairing["status"] == "disconnected" {
+				return "", false
 			}
+			if pairing["status"] == "paired" {
+				if p, ok := pairing["program_name"].(string); ok && p != "" {
+					return p, true
+				}
+			}
+		}
+	}
+	if effectiveProgram == "" {
+		if cached := c.getResolvedProgram(charName); cached != "" {
+			effectiveProgram = cached
 		}
 	}
 	return effectiveProgram, true
@@ -970,7 +1331,7 @@ func isResourceNearbyObject(obj map[string]any) (string, string, bool) {
 }
 
 func (c *Collector) syncCharacterMapStats(charID, charName, solarSystemID, solarSystemName string) {
-	effectiveProgram, ok := c.effectiveProgramFor(charID)
+	effectiveProgram, ok := c.effectiveProgramFor(charID, charName)
 	if !ok {
 		return
 	}
@@ -1046,7 +1407,7 @@ func (c *Collector) syncCharacterMapStats(charID, charName, solarSystemID, solar
 }
 
 func (c *Collector) syncCharacterGalacticIntel(charID, charName, solarSystemID, solarSystemName string, shipPos *[3]float64) {
-	effectiveProgram, ok := c.effectiveProgramFor(charID)
+	effectiveProgram, ok := c.effectiveProgramFor(charID, charName)
 	if !ok || solarSystemID == "" {
 		return
 	}
@@ -1342,6 +1703,7 @@ func (c *Collector) StartPairing(characterID, characterName, programName, scopes
 			"pair",
 			"--scopes", safeScopes,
 		)
+		procutil.HideWindow(cmd)
 		cmd.Stdin = nil
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
@@ -1349,6 +1711,7 @@ func (c *Collector) StartPairing(characterID, characterName, programName, scopes
 
 		runErr := cmd.Run()
 		if runErr == nil {
+			c.clearResolvedProgram(charName)
 			now := db.UTCNow()
 			_, _ = c.db.UpsertPairing(charID, charName, prog, safeScopes, "paired", &now, nil)
 			_ = c.db.RecordEvent("character_paired", "info", fmt.Sprintf("Paired %s with program '%s'", charName, prog), charID, charName, nil)
@@ -1377,7 +1740,11 @@ func (c *Collector) StartPairing(characterID, characterName, programName, scopes
 // DisconnectPairing pauses local Ghost Reaper telemetry for a character until paired again.
 func (c *Collector) DisconnectPairing(characterID, characterName string) (map[string]any, error) {
 	c.stopEventStream(strings.TrimSpace(characterID))
+	c.clearResolvedProgram(characterName)
 	charID := strings.TrimSpace(characterID)
+	c.mu.Lock()
+	delete(c.charCache, charID)
+	c.mu.Unlock()
 	charName := strings.TrimSpace(characterName)
 	if charID == "" {
 		return nil, fmt.Errorf("character_id is required")
