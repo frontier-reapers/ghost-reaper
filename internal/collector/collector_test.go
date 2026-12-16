@@ -55,8 +55,8 @@ func TestResolveCLIEnvAndPrecedence(t *testing.T) {
 	}
 
 	// Prefer ghostprotocol.exe over armyofone.exe on the requested server
-	wantStillnessGP := filepath.Join(`C:\CCP\EVE Frontier`, "stillness", "bin64", "ghostprotocol.exe")
-	wantStillnessAOO := filepath.Join(`C:\CCP\EVE Frontier`, "stillness", "bin64", "armyofone.exe")
+	wantStillnessGP := `C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`
+	wantStillnessAOO := `C:\CCP\EVE Frontier\stillness\bin64\armyofone.exe`
 	gotStillness := resolveCLIWith(
 		"windows",
 		noEnv,
@@ -68,7 +68,7 @@ func TestResolveCLIEnvAndPrecedence(t *testing.T) {
 	}
 
 	// Fall back to other server when requested server is absent
-	wantLiminalityGP := filepath.Join(`C:\CCP\EVE Frontier`, "liminality", "bin64", "ghostprotocol.exe")
+	wantLiminalityGP := `C:\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe`
 	gotFallback := resolveCLIWith(
 		"windows",
 		noEnv,
@@ -105,9 +105,9 @@ func TestIsClientHung(t *testing.T) {
 
 func TestResolveCLIInfoAndServerInference(t *testing.T) {
 	noEnv := func(string) string { return "" }
-	wantStillnessGP := filepath.Join(`C:\CCP\EVE Frontier`, "stillness", "bin64", "ghostprotocol.exe")
-	wantLiminalityGP := filepath.Join(`C:\CCP\EVE Frontier`, "liminality", "bin64", "ghostprotocol.exe")
-	wantLiminalityAOO := filepath.Join(`C:\CCP\EVE Frontier`, "liminality", "bin64", "armyofone.exe")
+	wantStillnessGP := `C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`
+	wantLiminalityGP := `C:\CCP\EVE Frontier\liminality\bin64\ghostprotocol.exe`
+	wantLiminalityAOO := `C:\CCP\EVE Frontier\liminality\bin64\armyofone.exe`
 
 	// Empty serverName honors EVE_FRONTIER_SERVER=liminality even when stillness exists.
 	gotEnvSrv := resolveCLIInfoWith(
