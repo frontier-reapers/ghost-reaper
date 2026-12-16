@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"ghost-reaper/internal/procutil"
+	"github.com/frontier-reapers/go-ghostprotocol/procutil"
 )
 
 var (

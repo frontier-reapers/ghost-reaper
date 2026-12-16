@@ -5,6 +5,7 @@ It incorporates or builds with the following third-party Go modules (as listed i
 
 | Module | Version | License | Copyright / Source |
 |---|---|---|---|
+| `github.com/frontier-reapers/go-ghostprotocol` | `v0.1.0` | MIT | Frontier Reapers Contributors (`https://github.com/frontier-reapers/go-ghostprotocol`) |
 | `fyne.io/systray` | `v1.12.2` | Apache-2.0 | Fyne Authors (`https://fyne.io/systray`) |
 | `modernc.org/sqlite` | `v1.64.0` | BSD-3-Clause (Go bindings) & Public Domain (SQLite) | Copyright (c) 2017 The Sqlite Authors; SQLite is in the public domain |
 | `modernc.org/libc` | `v1.80.1` | BSD-3-Clause | Copyright (c) 2017 The Libc Authors |

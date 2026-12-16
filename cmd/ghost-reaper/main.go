@@ -238,6 +238,16 @@ func runServe(args []string) int {
 	})
 	if col != nil {
 		col.SetAlertHooks(alertEngine.HandleSnapshot, alertEngine.HandleLiveEvent)
+		col.SetOnCLIDetected(func(detectedSrv, detectedPath string) {
+			if strings.TrimSpace(detectedPath) == "" {
+				return
+			}
+			srvToUse := effectiveServer
+			if strings.TrimSpace(detectedSrv) != "" {
+				srvToUse = detectedSrv
+			}
+			runnerMgr.SetExtraEnv(buildRunnerEVEEnv(srvToUse, detectedPath, effectiveProgram, true))
+		})
 		col.Start()
 		defer col.Stop()
 		runnerMgr.SetClientConnectedCheck(func(charName string) bool {
@@ -279,9 +289,17 @@ func runServe(args []string) int {
 	})
 	runnerMgr.SetCharacterMCPServersProvider(func(charName string) ([]runner.MCPServerConfig, error) {
 		activeCLI := ""
-		if exportCLI {
+		if col != nil {
+			if p := strings.TrimSpace(col.CLIPath()); p != "" {
+				if st, err := os.Stat(p); err == nil && !st.IsDir() {
+					activeCLI = p
+				}
+			}
+		}
+		if activeCLI == "" && exportCLI {
 			activeCLI = resolvedCLI
-		} else {
+		}
+		if activeCLI == "" {
 			info := collector.ResolveCLIInfo(effectiveServer)
 			if info.Exists {
 				activeCLI = info.Path
@@ -311,6 +329,24 @@ func runServe(args []string) int {
 	srv.SetUpdater(upd)
 	srv.SetEVEConfig(effectiveServer, resolvedCLI)
 	srv.SetEVEProgram(effectiveProgram, exportCLI)
+	if col != nil {
+		col.SetOnCLIDetected(func(detectedSrv, detectedPath string) {
+			if strings.TrimSpace(detectedPath) == "" {
+				return
+			}
+			srvToUse := effectiveServer
+			if strings.TrimSpace(detectedSrv) != "" {
+				srvToUse = detectedSrv
+			}
+			srv.SetEVEConfig(srvToUse, detectedPath)
+			srv.SetEVEProgram(effectiveProgram, true)
+			runnerMgr.SetExtraEnv(buildRunnerEVEEnv(srvToUse, detectedPath, effectiveProgram, true))
+		})
+		if curCLI := strings.TrimSpace(col.CLIPath()); curCLI != "" && curCLI != resolvedCLI {
+			srv.SetEVEConfig(collector.InferServerFromCLIPath(curCLI, effectiveServer), curCLI)
+			srv.SetEVEProgram(effectiveProgram, true)
+		}
+	}
 	cleanHost := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(*host), "["), "]")
 	addr := net.JoinHostPort(cleanHost, strconv.Itoa(*port))
 	ln, err := net.Listen("tcp", addr)

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/frontier-reapers/go-ghostprotocol/procutil"
 	"ghost-reaper/internal/alerts"
-	"ghost-reaper/internal/procutil"
 )
 
 var monitoredGameEvents = []string{
@@ -291,11 +291,11 @@ func (c *Collector) updateEventStreamProgram(charID, charName, program string) {
 func (c *Collector) buildEventStreamCmd(ctx context.Context, charName, program string, events []string) *exec.Cmd {
 	c.mu.Lock()
 	fn := c.eventCmdFn
-	cliPath := c.cliPath
 	c.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, charName, program, events)
 	}
+	cliPath := c.CLIPath()
 	args := []string{"--character", charName}
 	if program != "" {
 		args = append(args, "--program", program)

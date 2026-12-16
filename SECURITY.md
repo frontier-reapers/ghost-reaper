@@ -4,7 +4,7 @@
 
 Please report suspected security vulnerabilities **privately** using GitHub Security Advisories:
 
-- **Report privately:** https://github.com/Scetrov/ghost-reaper/security/advisories/new
+- **Report privately:** https://github.com/frontier-reapers/ghost-reaper/security/advisories/new
 
 Do **not** open a public GitHub issue for security vulnerabilities, credential leaks, or local privilege/CSRF bypasses.
 
@@ -22,6 +22,6 @@ Please include:
 ## Security Model & Boundaries
 
 - **Loopback-only HTTP boundary:** Ghost Reaper refuses non-loopback `--host` bindings and validates loopback `RemoteAddr`, `Host` + port, `Origin`, `Sec-Fetch-Site`, and JSON/header CSRF guards on all dashboard and API routes.
-- **No external telemetry uploads:** Polling EVE Frontier via the local ARMY OF ONE CLI only writes to your local SQLite database (`0700` directory / `0600` files on Unix).
+- **No external telemetry uploads:** Polling EVE Frontier via the local Ghost Protocol / ARMY OF ONE CLI only writes to your local SQLite database (`0700` directory / `0600` files on Unix).
 - **Agent Runner & MCPs:** Launching an agent run invokes user-installed model CLIs and user-configured MCP servers. External model API calls, remote MCP destinations, and `skip_permissions` flags are controlled by operator configuration.
-- **ARMY OF ONE Pairing:** Pairing credentials are managed solely inside EVE Frontier's local registry and can be revoked at any time in **Settings → ARMY OF ONE / External Programs**.
+- **Ghost Protocol / ARMY OF ONE Pairing:** Pairing credentials are managed solely inside EVE Frontier's local registry and can be revoked at any time in **Settings → GHOST PROTOCOL** (or **ARMY OF ONE / External Programs**).

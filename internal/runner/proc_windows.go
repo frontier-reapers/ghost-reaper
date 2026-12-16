@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"strconv"
 
-	"ghost-reaper/internal/procutil"
+	"github.com/frontier-reapers/go-ghostprotocol/procutil"
 )
 
 func configureCmd(cmd *exec.Cmd) {

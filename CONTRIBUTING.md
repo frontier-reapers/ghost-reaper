@@ -15,9 +15,9 @@ With `pre-commit` installed, run this once per clone:
 pre-commit install --install-hooks
 ```
 
-The hook installs the pinned Gitleaks version and scans staged changes for
-secrets before each commit. Run `pre-commit run gitleaks` to check your staged
-changes manually.
+The hook installs the pinned Gitleaks version and runs `go test -count=1 ./...`, `go vet ./...`, and a pinned `govulncheck` scan of the full Go module graph before each commit. Run `pre-commit run --all-files` to execute all checks manually.
+
+Sign commits and use Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`).
 
 ## Running Checks Locally
 

@@ -1469,8 +1469,9 @@ func TestCollectorRearmEndpoint(t *testing.T) {
 		t.Fatalf("unexpected disabled rearm response: %+v", disabledResp)
 	}
 
-	// With real collector pointing at nonexistent CLI
+	// With real collector pointing at nonexistent CLI (disable live OS process discovery in unit test)
 	col := collector.New(store, filepath.Join(t.TempDir(), "missing-ghostprotocol.exe"), "ghost-reaper", time.Second, nil)
+	col.SetProcChecker(nil)
 	col.SetBackoffConfig(1, time.Second, time.Second)
 	_ = col.PollOnce()
 	if st := col.Status(); st["circuit_open"] != true {

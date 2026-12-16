@@ -11,15 +11,15 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/frontier-reapers/go-ghostprotocol"
+	"github.com/frontier-reapers/go-ghostprotocol/procutil"
+	"github.com/frontier-reapers/go-ghostprotocol/procwatch"
 	"ghost-reaper/internal/alerts"
 	"ghost-reaper/internal/db"
-	"ghost-reaper/internal/procutil"
 )
 
 const (
@@ -110,42 +110,12 @@ type charTelemetryCache struct {
 }
 
 // ResolvedCLI describes the resolved Ghost Protocol / ARMY OF ONE CLI binary and server context.
-type ResolvedCLI struct {
-	Path            string
-	Server          string
-	RequestedServer string
-	Exists          bool
-	Explicit        bool
-}
-
-type cliCandidate struct {
-	path   string
-	server string
-}
+type ResolvedCLI = ghostprotocol.ResolvedCLI
 
 // InferServerFromCLIPath extracts the EVE Frontier server name (e.g. "liminality" or "stillness")
 // from a CLI executable path, falling back to fallback (or "stillness") if unknown.
 func InferServerFromCLIPath(cliPath, fallback string) string {
-	fb := strings.ToLower(strings.TrimSpace(fallback))
-	if fb == "" {
-		fb = "stillness"
-	}
-	cleaned := strings.TrimSpace(cliPath)
-	if cleaned == "" {
-		return fb
-	}
-	parts := strings.Split(strings.ReplaceAll(strings.ToLower(cleaned), `\`, "/"), "/")
-	for i, seg := range parts {
-		if seg == "eve frontier" && i+1 < len(parts) && parts[i+1] != "" && parts[i+1] != "bin64" {
-			return parts[i+1]
-		}
-	}
-	for _, seg := range parts {
-		if seg == "liminality" || seg == "stillness" {
-			return seg
-		}
-	}
-	return fb
+	return ghostprotocol.InferServer(cliPath, fallback)
 }
 
 // ResolveCLI locates the Ghost Protocol / ARMY OF ONE binary across Windows, macOS, WSL, and Linux/Wine.
@@ -155,73 +125,13 @@ func ResolveCLI(serverName string) string {
 
 // ResolveCLIInfo locates the Ghost Protocol / ARMY OF ONE binary and reports server/existence metadata.
 func ResolveCLIInfo(serverName string) ResolvedCLI {
-	return resolveCLIInfoWith(runtime.GOOS, os.Getenv, func(p string) bool {
-		st, err := os.Stat(p)
-		return err == nil && !st.IsDir()
-	}, exec.LookPath, serverName)
+	return ghostprotocol.ResolveCLIWithEnv("", serverName, procwatch.NewOSChecker())
 }
 
-func resolveCLICandidatesWithServer(goos, home, winePrefix, serverName string) []cliCandidate {
-	serverName = strings.ToLower(strings.TrimSpace(serverName))
-	if serverName == "" {
-		serverName = "stillness"
-	}
-	otherServer := "stillness"
-	if serverName == "stillness" {
-		otherServer = "liminality"
-	}
-	servers := []string{serverName}
-	if otherServer != serverName {
-		servers = append(servers, otherServer)
-	}
-
-	var candidates []cliCandidate
-	switch goos {
-	case "windows":
-		for _, srv := range servers {
-			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
-				candidates = append(candidates, cliCandidate{
-					path:   filepath.Join(`C:\CCP\EVE Frontier`, srv, "bin64", bin),
-					server: srv,
-				})
-			}
-		}
-	case "darwin":
-		for _, srv := range servers {
-			for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
-				candidates = append(candidates, cliCandidate{
-					path:   filepath.Join(home, "Library", "Application Support", "EVE Frontier", srv, "bin64", bin),
-					server: srv,
-				})
-			}
-		}
-		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
-			candidates = append(candidates, cliCandidate{
-				path:   "/Applications/EVE Frontier.app/Contents/Resources/bin64/" + bin,
-				server: serverName,
-			})
-		}
-	default: // linux / WSL
-		for _, srv := range servers {
-			for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
-				candidates = append(candidates,
-					cliCandidate{path: "/mnt/c/CCP/EVE Frontier/" + srv + "/bin64/" + bin, server: srv},
-					cliCandidate{path: "/c/CCP/EVE Frontier/" + srv + "/bin64/" + bin, server: srv},
-				)
-			}
-		}
-		if wp := strings.TrimSpace(winePrefix); wp != "" {
-			for _, srv := range servers {
-				for _, bin := range []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"} {
-					candidates = append(candidates, cliCandidate{
-						path:   filepath.Join(wp, "drive_c", "CCP", "EVE Frontier", srv, "bin64", bin),
-						server: srv,
-					})
-				}
-			}
-		}
-	}
-	return candidates
+// ResolveCLIFromClientExe locates a sibling Ghost Protocol CLI next to a running
+// EVE Frontier client executable (e.g. exefile.exe in bin64/).
+func ResolveCLIFromClientExe(clientExePath, serverName string) (ResolvedCLI, bool) {
+	return ghostprotocol.ResolveCLIFromClientExe(clientExePath, serverName)
 }
 
 func resolveCLIInfoWith(
@@ -232,65 +142,35 @@ func resolveCLIInfoWith(
 	serverName string,
 ) ResolvedCLI {
 	requested := strings.ToLower(strings.TrimSpace(serverName))
-	if requested == "" {
+	if requested == "" && getenv != nil {
 		requested = strings.ToLower(strings.TrimSpace(getenv("EVE_FRONTIER_SERVER")))
 	}
 	if requested == "" {
 		requested = "stillness"
 	}
 
-	for _, envKey := range []string{"GHOSTPROTOCOL_CLI", "ARMYOFONE_CLI"} {
-		if env := strings.TrimSpace(getenv(envKey)); env != "" {
-			return ResolvedCLI{
-				Path:            env,
-				Server:          InferServerFromCLIPath(env, requested),
-				RequestedServer: requested,
-				Exists:          exists(env),
-				Explicit:        true,
-			}
-		}
-	}
-
-	home, _ := os.UserHomeDir()
-	candidates := resolveCLICandidatesWithServer(goos, home, getenv("WINEPREFIX"), requested)
-	for _, c := range candidates {
-		if exists(c.path) {
-			return ResolvedCLI{
-				Path:            c.path,
-				Server:          c.server,
-				RequestedServer: requested,
-				Exists:          true,
-			}
-		}
-	}
-
-	if lookPath != nil {
-		for _, bin := range []string{"ghostprotocol", "armyofone", "swarm"} {
-			if p, err := lookPath(bin); err == nil && strings.TrimSpace(p) != "" {
+	if getenv != nil {
+		for _, envKey := range []string{"GHOSTPROTOCOL_CLI", "ARMYOFONE_CLI"} {
+			if env := strings.TrimSpace(getenv(envKey)); env != "" {
 				return ResolvedCLI{
-					Path:            p,
-					Server:          InferServerFromCLIPath(p, requested),
+					Path:            env,
+					Server:          InferServerFromCLIPath(env, requested),
 					RequestedServer: requested,
-					Exists:          true,
+					Exists:          exists(env),
+					Explicit:        true,
 				}
 			}
 		}
 	}
 
-	if len(candidates) > 0 {
-		return ResolvedCLI{
-			Path:            candidates[0].path,
-			Server:          requested,
-			RequestedServer: requested,
-			Exists:          false,
-		}
+	home, _ := os.UserHomeDir()
+	winePrefix := ""
+	if getenv != nil {
+		winePrefix = getenv("WINEPREFIX")
 	}
-	return ResolvedCLI{
-		Path:            "ghostprotocol",
-		Server:          requested,
-		RequestedServer: requested,
-		Exists:          false,
-	}
+	res := ghostprotocol.ResolveCLIWithDrives(goos, "", requested, home, winePrefix, []string{"C:"}, exists, lookPath)
+	res.RequestedServer = requested
+	return res
 }
 
 func resolveCLIWith(goos string, getenv func(string) string, exists func(string) bool, serverName string) string {
@@ -348,6 +228,8 @@ type Collector struct {
 	lastPollDurationMs  int64
 	onAlertSnapshot     func(charID, charName string, snapshot map[string]any)
 	onAlertEvent        func(charID, charName string, ev alerts.LiveEvent)
+	procChecker         procwatch.Checker
+	onCLIDetected       func(eveServer, cliPath string)
 	eventCmdFn          func(ctx context.Context, charName, program string, events []string) *exec.Cmd
 	listClientsFn       func() ([]map[string]any, error)
 	callCommandFn       func(character, program, command string, arguments map[string]any) (map[string]any, rpcCallMetric, error)
@@ -395,7 +277,71 @@ func New(
 		charCache:           map[string]*charTelemetryCache{},
 		transportMode:       "auto",
 		mcpPool:             newMCPPool(),
+		procChecker:         procwatch.NewOSChecker(),
 	}
+}
+
+// CLIPath returns the currently configured Ghost Protocol CLI binary path.
+func (c *Collector) CLIPath() string {
+	c.mu.Lock()
+	p := c.cliPath
+	c.mu.Unlock()
+	return p
+}
+
+// SetCLIPath updates the Ghost Protocol CLI binary path safely at runtime.
+func (c *Collector) SetCLIPath(cliPath string) {
+	c.mu.Lock()
+	c.cliPath = strings.TrimSpace(cliPath)
+	c.mu.Unlock()
+}
+
+// SetProcChecker overrides the game client process detector used for lazy CLI discovery.
+func (c *Collector) SetProcChecker(proc procwatch.Checker) {
+	c.mu.Lock()
+	c.procChecker = proc
+	c.mu.Unlock()
+}
+
+// SetOnCLIDetected registers a callback invoked when ensureCLIPath discovers a
+// sibling Ghost Protocol CLI next to a running EVE Frontier client process.
+func (c *Collector) SetOnCLIDetected(fn func(eveServer, cliPath string)) {
+	c.mu.Lock()
+	c.onCLIDetected = fn
+	c.mu.Unlock()
+}
+
+func (c *Collector) ensureCLIPath() string {
+	c.mu.Lock()
+	cur := strings.TrimSpace(c.cliPath)
+	proc := c.procChecker
+	srv := c.server
+	c.mu.Unlock()
+
+	if cur != "" {
+		if st, err := os.Stat(cur); err == nil && !st.IsDir() {
+			return cur
+		}
+	}
+	if det, ok := proc.(procwatch.ClientDetector); ok {
+		if running, exePath := det.DetectClient(); running && exePath != "" {
+			if resolved, found := ResolveCLIFromClientExe(exePath, srv); found && resolved.Path != "" {
+				c.mu.Lock()
+				c.cliPath = resolved.Path
+				if resolved.Server != "" {
+					c.server = resolved.Server
+				}
+				cb := c.onCLIDetected
+				detectedSrv := c.server
+				c.mu.Unlock()
+				if cb != nil {
+					cb(detectedSrv, resolved.Path)
+				}
+				return resolved.Path
+			}
+		}
+	}
+	return cur
 }
 
 // SetAlertHooks registers callbacks invoked on every collected snapshot and real-time game event.
@@ -842,13 +788,14 @@ func (c *Collector) listClients() ([]map[string]any, error) {
 	if err := base.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(c.cliPath); err != nil {
-		return nil, fmt.Errorf("Ghost Protocol / ARMY OF ONE CLI not found at %s", c.cliPath)
+	cliPath := c.ensureCLIPath()
+	if _, err := os.Stat(cliPath); err != nil {
+		return nil, fmt.Errorf("Ghost Protocol / ARMY OF ONE CLI not found at %s", cliPath)
 	}
 	ctx, cancel := context.WithTimeout(base, 10*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, c.cliPath, "list")
+	cmd := exec.CommandContext(ctx, cliPath, "list")
 	procutil.HideWindow(cmd)
 	cmd.Stdin = nil
 	var stdout, stderr bytes.Buffer
@@ -941,8 +888,9 @@ func (c *Collector) callCommandWithMeta(character, program, command string, argu
 		mode = "auto"
 	}
 
+	cliPath := c.ensureCLIPath()
 	if mode != "cli" && pool != nil && (program != "" || mode == "mcp") {
-		res, rtt, err := pool.CallCommand(ctx, c.cliPath, program, character, command, arguments)
+		res, rtt, err := pool.CallCommand(ctx, cliPath, program, character, command, arguments)
 		if err == nil {
 			c.mu.Lock()
 			c.lastTransport = "mcp"
@@ -984,7 +932,7 @@ func (c *Collector) callCommandWithMeta(character, program, command string, argu
 		"command":   command,
 		"arguments": arguments,
 	})
-	cmd := exec.CommandContext(ctx, c.cliPath, args...)
+	cmd := exec.CommandContext(ctx, cliPath, args...)
 	procutil.HideWindow(cmd)
 	cmd.Stdin = bytes.NewReader(payload)
 	var stdout, stderr bytes.Buffer
@@ -2454,7 +2402,8 @@ func (c *Collector) StartPairing(characterID, characterName, programName, scopes
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 
-		cmd := exec.CommandContext(ctx, c.cliPath,
+		cliPath := c.ensureCLIPath()
+		cmd := exec.CommandContext(ctx, cliPath,
 			"--character", charName,
 			"--program", prog,
 			"pair",

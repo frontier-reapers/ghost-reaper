@@ -728,3 +728,61 @@ func TestCollectorProgramForCharacter(t *testing.T) {
 		t.Fatalf("expected db-paired latest fallback for empty charName, got %q", got)
 	}
 }
+
+type stubClientDetector struct {
+	running bool
+	exePath string
+}
+
+func (s stubClientDetector) IsClientRunning() bool { return s.running }
+func (s stubClientDetector) DetectClient() (bool, string) {
+	return s.running, s.exePath
+}
+
+func TestResolveCLIFromClientExeAndDynamicDetection(t *testing.T) {
+	binDir := filepath.Join(t.TempDir(), "Custom", "EVE Frontier", "liminality", "bin64")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin64: %v", err)
+	}
+	clientExe := filepath.Join(binDir, "exefile.exe")
+	gpExe := filepath.Join(binDir, "ghostprotocol.exe")
+	if err := os.WriteFile(clientExe, []byte("client"), 0o644); err != nil {
+		t.Fatalf("write exefile.exe: %v", err)
+	}
+	if err := os.WriteFile(gpExe, []byte("gp"), 0o755); err != nil {
+		t.Fatalf("write ghostprotocol.exe: %v", err)
+	}
+
+	resolved, ok := ResolveCLIFromClientExe(clientExe, "stillness")
+	if !ok || !resolved.Exists || resolved.Path != gpExe || resolved.Server != "liminality" {
+		t.Fatalf("unexpected ResolveCLIFromClientExe result: ok=%v resolved=%+v", ok, resolved)
+	}
+
+	// Collector starts with a missing fallback path, then discovers sibling ghostprotocol.exe dynamically.
+	missingPath := filepath.Join(t.TempDir(), "missing", "ghostprotocol.exe")
+	c := New(nil, missingPath, "ghost-reaper", 5*time.Second, nil)
+	c.SetServer("stillness")
+	c.SetProcChecker(stubClientDetector{running: true, exePath: clientExe})
+
+	var (
+		cbCalled bool
+		cbServer string
+		cbPath   string
+	)
+	c.SetOnCLIDetected(func(eveServer, cliPath string) {
+		cbCalled = true
+		cbServer = eveServer
+		cbPath = cliPath
+	})
+
+	got := c.ensureCLIPath()
+	if got != gpExe {
+		t.Fatalf("ensureCLIPath = %q, want %q", got, gpExe)
+	}
+	if c.CLIPath() != gpExe {
+		t.Fatalf("CLIPath() = %q, want %q", c.CLIPath(), gpExe)
+	}
+	if !cbCalled || cbServer != "liminality" || cbPath != gpExe {
+		t.Fatalf("unexpected onCLIDetected callback: called=%v server=%q path=%q", cbCalled, cbServer, cbPath)
+	}
+}

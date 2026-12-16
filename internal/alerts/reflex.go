@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"ghost-reaper/internal/procutil"
+	"github.com/frontier-reapers/go-ghostprotocol/procutil"
 )
 
 // DefaultReflexRunner executes bounded imperative Loop 1 survival actions via the
