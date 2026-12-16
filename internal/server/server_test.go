@@ -1317,9 +1317,109 @@ func TestAlertsEndpointsAndOverview(t *testing.T) {
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/static/styles.css", nil))
 	css := rec.Body.String()
-	for _, marker := range []string{".alert-yellow", ".alert-red", ".alert-black", ".stream-alert-steer", ".char-reflex-note"} {
+	for _, marker := range []string{".alert-yellow", ".alert-red", ".alert-black", ".stream-alert-steer", ".char-reflex-note", ".char-name-row", ".char-sync-tag"} {
 		if !strings.Contains(css, marker) {
 			t.Fatalf("expected %q in embedded /static/styles.css", marker)
+		}
+	}
+}
+
+func TestSyncFrequencyOverviewAndStatisticsAPI(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "sync-api.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.UpsertCharacterState(map[string]any{
+		"character_id":   "2112000148",
+		"character_name": "Pilot01",
+		"connected":      true,
+		"sync": map[string]any{
+			"hz":              10.0,
+			"sample_hz":       10.0,
+			"avg_rtt_ms":      100.0,
+			"requests_ok":     10,
+			"requests_failed": 0,
+			"duration_ms":     1000.0,
+			"transport":       "mcp",
+		},
+	}); err != nil {
+		t.Fatalf("UpsertCharacterState: %v", err)
+	}
+
+	srv := New(store, nil, NewBroker(), runner.NewManager(t.TempDir(), t.TempDir(), nil))
+	srv.SetAllowedPort(8787)
+
+	// GET /api/overview exposes sync_hz and state.sync
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/api/overview", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/overview expected 200, got %d", rec.Code)
+	}
+	var ov struct {
+		Characters []map[string]any `json:"characters"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ov); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if len(ov.Characters) != 1 || ov.Characters[0]["sync_hz"] != 10.0 {
+		t.Fatalf("expected sync_hz=10.0 on overview character, got %+v", ov.Characters)
+	}
+	stateMap, _ := ov.Characters[0]["state"].(map[string]any)
+	if syncState, ok := stateMap["sync"].(map[string]any); !ok || syncState["hz"] != 10.0 {
+		t.Fatalf("expected state.sync.hz=10.0, got %+v", stateMap["sync"])
+	}
+
+	// POST /api/statistics kind=sync_sample
+	syncBody := bytes.NewBufferString(`{
+		"kind": "sync_sample",
+		"character_id": "2112000148",
+		"character_name": "Pilot01",
+		"transport": "mcp",
+		"requests_ok": 10,
+		"requests_failed": 0,
+		"duration_ms": 1000.0,
+		"sample_hz": 10.0,
+		"hz": 10.0,
+		"sampled_at": "2026-12-15T18:00:00Z"
+	}`)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodPost, "/api/statistics", syncBody))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/statistics sync_sample expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/api/statistics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/statistics expected 200, got %d", rec.Code)
+	}
+	var stResp struct {
+		Fleet         map[string]any   `json:"fleet"`
+		Characters    []map[string]any `json:"characters"`
+		SyncFrequency map[string]any   `json:"sync_frequency"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &stResp); err != nil {
+		t.Fatalf("decode statistics: %v", err)
+	}
+	if stResp.Fleet["sync_avg_hz"] != 10.0 || stResp.Fleet["sync_avg_rtt_ms"] != 100.0 {
+		t.Fatalf("unexpected fleet sync statistics: %+v", stResp.Fleet)
+	}
+	if len(stResp.Characters) != 1 || stResp.Characters[0]["sync_avg_hz"] != 10.0 {
+		t.Fatalf("unexpected character sync statistics: %+v", stResp.Characters)
+	}
+	if buckets, ok := stResp.SyncFrequency["recent_buckets"].([]any); !ok || len(buckets) != 1 {
+		t.Fatalf("expected 1 sync bucket, got %+v", stResp.SyncFrequency)
+	}
+
+	// Embedded app.js includes fmtHz and char-sync-tag markers
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/static/app.js", nil))
+	appJS := rec.Body.String()
+	for _, marker := range []string{"fmtHz", "char-sync-tag", "SYNC FREQ", "Sync Frequency (1m Buckets)"} {
+		if !strings.Contains(appJS, marker) {
+			t.Fatalf("expected %q in embedded /static/app.js", marker)
 		}
 	}
 }

@@ -286,3 +286,81 @@ func TestCollectorLiveEventStreamAndStop(t *testing.T) {
 		t.Fatalf("expected 2 live events from stream, got %+v", received)
 	}
 }
+
+func TestComputeSyncSnapshot(t *testing.T) {
+	if got := computeSyncSnapshot(nil, time.Now(), 0, 0, 0, "mcp"); got != nil {
+		t.Fatalf("expected nil snapshot when zero requests, got %+v", got)
+	}
+
+	cache := &charTelemetryCache{}
+	t0 := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
+
+	// 10 successful requests in 1000ms => exact 10 Hz, 100.0 ms RTT
+	snap1 := computeSyncSnapshot(cache, t0, 10, 0, 1000*time.Millisecond, "mcp")
+	if snap1 == nil {
+		t.Fatalf("expected non-nil sync snapshot")
+	}
+	if snap1["hz"] != 10.0 || snap1["sample_hz"] != 10.0 || snap1["avg_rtt_ms"] != 100.0 {
+		t.Fatalf("unexpected 10Hz snapshot: %+v", snap1)
+	}
+	if snap1["requests_ok"] != 10 || snap1["requests_failed"] != 0 || snap1["transport"] != "mcp" || snap1["window_samples"] != 1 {
+		t.Fatalf("unexpected metadata in snapshot: %+v", snap1)
+	}
+
+	// Second sample: 5 requests in 1000ms (5 Hz) within 30s window => rolling (10+5)/(2s) = 7.5 Hz
+	snap2 := computeSyncSnapshot(cache, t0.Add(5*time.Second), 5, 0, 1000*time.Millisecond, "mcp")
+	if snap2["sample_hz"] != 5.0 || snap2["hz"] != 7.5 || snap2["window_samples"] != 2 {
+		t.Fatalf("unexpected rolling window snapshot: %+v", snap2)
+	}
+
+	// Partial failure reduces effective Hz: 3 ok, 2 failed in 1000ms => 3.0 Hz sample, 200ms RTT
+	snap3 := computeSyncSnapshot(cache, t0.Add(10*time.Second), 3, 2, 1000*time.Millisecond, "mcp")
+	if snap3["sample_hz"] != 3.0 || snap3["sample_rtt_ms"] != 200.0 || snap3["requests_failed"] != 2 {
+		t.Fatalf("unexpected partial failure snapshot: %+v", snap3)
+	}
+
+	// Window age pruning (> 30s drops older samples)
+	snap4 := computeSyncSnapshot(cache, t0.Add(45*time.Second), 8, 0, 800*time.Millisecond, "mcp")
+	if snap4["window_samples"] != 1 || snap4["hz"] != 10.0 {
+		t.Fatalf("expected old samples pruned after 30s, got %+v", snap4)
+	}
+
+	// Active stall (0 ok, >0 failed) immediately resets rolling window to 0.0 Hz
+	snapStall := computeSyncSnapshot(cache, t0.Add(50*time.Second), 0, 4, 2000*time.Millisecond, "mcp")
+	if snapStall["hz"] != 0.0 || snapStall["sample_hz"] != 0.0 || snapStall["window_samples"] != 1 {
+		t.Fatalf("expected immediate 0 Hz on active stall, got %+v", snapStall)
+	}
+}
+
+func TestCollectCharacterHungClientSyncZeroHz(t *testing.T) {
+	c := New(nil, `C:\nonexistent\ghostprotocol.exe`, "ghost-reaper", time.Second, nil)
+	c.mu.Lock()
+	c.lastTransport = "mcp"
+	c.mu.Unlock()
+
+	cache := c.getOrCreateCharCache("101")
+	c.mu.Lock()
+	cache.syncWindow = []syncSamplePoint{{at: time.Now(), ok: 10, durationMs: 1000, transport: "mcp"}}
+	c.mu.Unlock()
+
+	snap := c.collectCharacter(map[string]any{
+		"character_id":   "101",
+		"character_name": "Pilot01",
+		"heartbeat":      1050.0,
+		"game_tick_at":   1000.0,
+	}, "101", "Pilot01", false)
+
+	if snap["client_hung"] != true {
+		t.Fatalf("expected client_hung=true, got %+v", snap)
+	}
+	syncMap, ok := snap["sync"].(map[string]any)
+	if !ok || syncMap["hz"] != 0.0 || syncMap["hung"] != true || syncMap["transport"] != "mcp" {
+		t.Fatalf("expected 0Hz hung sync snapshot, got %+v", snap["sync"])
+	}
+	c.mu.Lock()
+	winLen := len(cache.syncWindow)
+	c.mu.Unlock()
+	if winLen != 0 {
+		t.Fatalf("expected syncWindow cleared on hung client, got len=%d", winLen)
+	}
+}

@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS character_stats_summary (
     tokens_in INTEGER NOT NULL DEFAULT 0,
     tokens_out INTEGER NOT NULL DEFAULT 0,
     tokens_cached INTEGER NOT NULL DEFAULT 0,
+    sync_samples_count INTEGER NOT NULL DEFAULT 0,
+    sync_requests_ok INTEGER NOT NULL DEFAULT 0,
+    sync_requests_failed INTEGER NOT NULL DEFAULT 0,
+    sync_duration_ms REAL NOT NULL DEFAULT 0.0,
+    sync_hz_current REAL NOT NULL DEFAULT 0.0,
+    sync_hz_min REAL NOT NULL DEFAULT 0.0,
+    sync_hz_max REAL NOT NULL DEFAULT 0.0,
     updated_at TEXT NOT NULL
 );
 
@@ -194,6 +201,23 @@ CREATE TABLE IF NOT EXISTS stat_token_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_stat_tokens_char ON stat_token_usage(character_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_stat_tokens_updated ON stat_token_usage(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS stat_sync_buckets (
+    character_id TEXT NOT NULL,
+    character_name TEXT NOT NULL,
+    bucket_at TEXT NOT NULL,
+    transport TEXT NOT NULL DEFAULT 'mcp',
+    samples_count INTEGER NOT NULL DEFAULT 0,
+    requests_ok INTEGER NOT NULL DEFAULT 0,
+    requests_failed INTEGER NOT NULL DEFAULT 0,
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    min_hz REAL NOT NULL DEFAULT 0.0,
+    max_hz REAL NOT NULL DEFAULT 0.0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (character_id, bucket_at, transport)
+);
+CREATE INDEX IF NOT EXISTS idx_stat_sync_buckets_char ON stat_sync_buckets(character_id, bucket_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stat_sync_buckets_bucket ON stat_sync_buckets(bucket_at DESC);
 `
 
 func ensureTableColumns(conn *sql.DB, table string, defs map[string]string) error {
@@ -234,9 +258,16 @@ func ensureTableColumns(conn *sql.DB, table string, defs map[string]string) erro
 
 func migrateStatsSchema(conn *sql.DB) error {
 	if err := ensureTableColumns(conn, "character_stats_summary", map[string]string{
-		"tokens_in":     "INTEGER NOT NULL DEFAULT 0",
-		"tokens_out":    "INTEGER NOT NULL DEFAULT 0",
-		"tokens_cached": "INTEGER NOT NULL DEFAULT 0",
+		"tokens_in":            "INTEGER NOT NULL DEFAULT 0",
+		"tokens_out":           "INTEGER NOT NULL DEFAULT 0",
+		"tokens_cached":        "INTEGER NOT NULL DEFAULT 0",
+		"sync_samples_count":   "INTEGER NOT NULL DEFAULT 0",
+		"sync_requests_ok":     "INTEGER NOT NULL DEFAULT 0",
+		"sync_requests_failed": "INTEGER NOT NULL DEFAULT 0",
+		"sync_duration_ms":     "REAL NOT NULL DEFAULT 0.0",
+		"sync_hz_current":      "REAL NOT NULL DEFAULT 0.0",
+		"sync_hz_min":          "REAL NOT NULL DEFAULT 0.0",
+		"sync_hz_max":          "REAL NOT NULL DEFAULT 0.0",
 	}); err != nil {
 		return err
 	}
@@ -283,6 +314,7 @@ type statsTracker struct {
 	lastCargoRaw     map[string]map[string]cargoPair
 	activeNPCIDs     map[string]map[string]bool
 	activePlayerIDs  map[string]map[string]bool
+	lastSyncBucket   map[string]string
 }
 
 func newStatsTracker() *statsTracker {
@@ -297,6 +329,7 @@ func newStatsTracker() *statsTracker {
 		lastCargoRaw:     map[string]map[string]cargoPair{},
 		activeNPCIDs:     map[string]map[string]bool{},
 		activePlayerIDs:  map[string]map[string]bool{},
+		lastSyncBucket:   map[string]string{},
 	}
 }
 
@@ -380,6 +413,19 @@ type TokenUsageInput struct {
 	Turns          int
 }
 
+type SyncSampleInput struct {
+	CharacterID    string
+	CharacterName  string
+	Transport      string
+	RequestsOK     int64
+	RequestsFailed int64
+	DurationMs     float64
+	SampleHz       float64
+	CurrentHz      float64
+	Hung           bool
+	SampledAt      time.Time
+}
+
 func safeFloat(v any, def float64) float64 {
 	if v == nil {
 		return def
@@ -461,6 +507,20 @@ func calcRatePerHour(count int, secondsPlayed float64) float64 {
 		return 0.0
 	}
 	return roundTo(float64(count)/(secondsPlayed/3600.0), 2)
+}
+
+func calcSyncHz(requestsOK int64, durationMs float64) float64 {
+	if requestsOK <= 0 || durationMs <= 0 {
+		return 0.0
+	}
+	return roundTo(float64(requestsOK)/(durationMs/1000.0), 2)
+}
+
+func calcAvgRTTMs(totalReqs int64, durationMs float64) float64 {
+	if totalReqs <= 0 || durationMs <= 0 {
+		return 0.0
+	}
+	return roundTo(durationMs/float64(totalReqs), 1)
 }
 
 func nonEmptyPtr(s *string) *string {
@@ -1033,6 +1093,106 @@ func (m *MemoryDB) RecordTokenUsage(in TokenUsageInput) (map[string]any, error) 
 	}, nil
 }
 
+// RecordSyncSample records a client/MCP sync frequency sample into character summary totals and 1-minute buckets.
+func (m *MemoryDB) RecordSyncSample(in SyncSampleInput) (map[string]any, error) {
+	cid := strings.TrimSpace(in.CharacterID)
+	cname := strings.TrimSpace(in.CharacterName)
+	if cid == "" || cname == "" {
+		return nil, fmt.Errorf("character_id and character_name are required")
+	}
+	reqOK := max64(0, in.RequestsOK)
+	reqFail := max64(0, in.RequestsFailed)
+	durMs := math.Max(0.0, in.DurationMs)
+	if !in.Hung && reqOK <= 0 && reqFail <= 0 {
+		return map[string]any{"kind": "sync_sample", "skipped": true}, nil
+	}
+
+	sampleHz := math.Max(0.0, in.SampleHz)
+	if in.Hung {
+		sampleHz = 0.0
+	} else if sampleHz == 0 && reqOK > 0 && durMs > 0 {
+		sampleHz = calcSyncHz(reqOK, durMs)
+	}
+	sampleHz = roundTo(sampleHz, 2)
+
+	curHz := math.Max(0.0, in.CurrentHz)
+	if in.Hung {
+		curHz = 0.0
+	} else if curHz == 0 {
+		curHz = sampleHz
+	}
+	curHz = roundTo(curHz, 2)
+
+	transport := strings.ToLower(strings.TrimSpace(in.Transport))
+	if transport == "" {
+		transport = "mcp"
+	}
+	ts := in.SampledAt
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	bucketAt := ts.UTC().Truncate(time.Minute).Format(time.RFC3339)
+	now := UTCNow()
+
+	m.statsMu.Lock()
+	defer m.statsMu.Unlock()
+
+	if err := m.ensureStatsCharacter(cid, cname); err != nil {
+		return nil, err
+	}
+
+	if _, err := m.sql.Exec(`
+		UPDATE character_stats_summary
+		SET sync_samples_count = sync_samples_count + 1,
+		    sync_requests_ok = sync_requests_ok + ?,
+		    sync_requests_failed = sync_requests_failed + ?,
+		    sync_duration_ms = sync_duration_ms + ?,
+		    sync_hz_current = ?,
+		    sync_hz_min = CASE WHEN sync_samples_count = 0 THEN ? ELSE MIN(sync_hz_min, ?) END,
+		    sync_hz_max = CASE WHEN sync_samples_count = 0 THEN ? ELSE MAX(sync_hz_max, ?) END,
+		    updated_at = ?
+		WHERE character_id = ?
+	`, reqOK, reqFail, durMs, curHz, sampleHz, sampleHz, sampleHz, sampleHz, now, cid); err != nil {
+		return nil, err
+	}
+
+	if _, err := m.sql.Exec(`
+		INSERT INTO stat_sync_buckets (
+			character_id, character_name, bucket_at, transport,
+			samples_count, requests_ok, requests_failed, duration_ms,
+			min_hz, max_hz, updated_at
+		) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(character_id, bucket_at, transport) DO UPDATE SET
+			character_name = excluded.character_name,
+			samples_count = stat_sync_buckets.samples_count + 1,
+			requests_ok = stat_sync_buckets.requests_ok + excluded.requests_ok,
+			requests_failed = stat_sync_buckets.requests_failed + excluded.requests_failed,
+			duration_ms = stat_sync_buckets.duration_ms + excluded.duration_ms,
+			min_hz = MIN(stat_sync_buckets.min_hz, excluded.min_hz),
+			max_hz = MAX(stat_sync_buckets.max_hz, excluded.max_hz),
+			updated_at = excluded.updated_at
+	`, cid, cname, bucketAt, transport, reqOK, reqFail, durMs, sampleHz, sampleHz, now); err != nil {
+		return nil, err
+	}
+
+	if m.stats.lastSyncBucket[cid] != bucketAt {
+		m.stats.lastSyncBucket[cid] = bucketAt
+		cutoff := ts.UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+		_, _ = m.sql.Exec(`DELETE FROM stat_sync_buckets WHERE character_id = ? AND bucket_at < ?`, cid, cutoff)
+	}
+
+	return map[string]any{
+		"kind":            "sync_sample",
+		"character_id":    cid,
+		"transport":       transport,
+		"bucket_at":       bucketAt,
+		"sample_hz":       sampleHz,
+		"current_hz":      curHz,
+		"requests_ok":     reqOK,
+		"requests_failed": reqFail,
+	}, nil
+}
+
 // RecordOrbitals records stars, planets, moons, lagrange points, and stargates seen in a system.
 func (m *MemoryDB) RecordOrbitals(charID, charName, solarSystemID string, landmarks []map[string]any) error {
 	cid := strings.TrimSpace(charID)
@@ -1097,6 +1257,7 @@ func (m *MemoryDB) IngestTelemetryTick(charID, charName string, snapshot map[str
 	cargoWrap := mapVal(snapshot, "cargo")
 	structsWrap := mapVal(snapshot, "my_structures")
 	objectives := mapVal(snapshot, "objectives")
+	syncMap := mapVal(snapshot, "sync")
 
 	var sysID string
 	if p := asStrID(sysMap["solar_system_id"]); p != nil {
@@ -1444,6 +1605,25 @@ func (m *MemoryDB) IngestTelemetryTick(charID, charName string, snapshot map[str
 		}
 	}
 
+	if syncMap != nil {
+		hung, _ := syncMap["hung"].(bool)
+		transport, _ := syncMap["transport"].(string)
+		if _, err := m.RecordSyncSample(SyncSampleInput{
+			CharacterID:    cid,
+			CharacterName:  cname,
+			Transport:      transport,
+			RequestsOK:     int64(safeInt(syncMap["requests_ok"], 0)),
+			RequestsFailed: int64(safeInt(syncMap["requests_failed"], 0)),
+			DurationMs:     safeFloat(syncMap["duration_ms"], 0.0),
+			SampleHz:       safeFloat(syncMap["sample_hz"], 0.0),
+			CurrentHz:      safeFloat(syncMap["hz"], 0.0),
+			Hung:           hung,
+			SampledAt:      nowTime,
+		}); err != nil {
+			return err
+		}
+	}
+
 	objDone := safeInt(objectives["completed"], 0)
 	objTotal := safeInt(objectives["total"], 0)
 
@@ -1510,7 +1690,10 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 			       items_manufactured_count, manufacturing_runs_count, assemblies_built_count, players_encountered_count,
 			       systems_visited_count, systems_seen_count, orbitals_seen_count, jumps_completed_count,
 			       fuel_consumed, distance_travelled_m, objectives_completed, objectives_total, wrecks_looted_count,
-			       tokens_in, tokens_out, tokens_cached, updated_at
+			       tokens_in, tokens_out, tokens_cached,
+			       sync_samples_count, sync_requests_ok, sync_requests_failed, sync_duration_ms,
+			       sync_hz_current, sync_hz_min, sync_hz_max,
+			       updated_at
 			FROM character_stats_summary
 			WHERE character_id = ?
 			ORDER BY character_name
@@ -1522,7 +1705,10 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 			       items_manufactured_count, manufacturing_runs_count, assemblies_built_count, players_encountered_count,
 			       systems_visited_count, systems_seen_count, orbitals_seen_count, jumps_completed_count,
 			       fuel_consumed, distance_travelled_m, objectives_completed, objectives_total, wrecks_looted_count,
-			       tokens_in, tokens_out, tokens_cached, updated_at
+			       tokens_in, tokens_out, tokens_cached,
+			       sync_samples_count, sync_requests_ok, sync_requests_failed, sync_duration_ms,
+			       sync_hz_current, sync_hz_min, sync_hz_max,
+			       updated_at
 			FROM character_stats_summary
 			ORDER BY seconds_played DESC, character_name
 		`)
@@ -1539,6 +1725,12 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 		totalShipsLost, totalNPCsEngaged, totalNPCsDestroyed    int
 		totalRocksMined, totalAssemblies, totalPlayers          int
 		totalJumps                                              int
+		totalSyncSamples, totalSyncReqOK, totalSyncReqFailed    int64
+		totalSyncDurMs                                          float64
+		fleetSyncCurSum                                         float64
+		fleetSyncCurCount                                       int
+		fleetSyncMin, fleetSyncMax                              float64
+		hasFleetSync                                            bool
 	)
 
 	for rows.Next() {
@@ -1550,6 +1742,8 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 			assembliesBuilt, playersEnc, sysVisited, sysSeen, orbitals    int
 			jumpsCompleted, objCompleted, objTotal, wrecksLooted          int
 			tokensIn, tokensOut, tokensCached                             int64
+			syncSamples, syncReqOK, syncReqFailed                         int64
+			syncDurMs, syncHzCur, syncHzMin, syncHzMax                    float64
 		)
 		if err := rows.Scan(
 			&cid, &cname, &secondsPlayed, &shipsLost, &totalDeathDamage,
@@ -1557,7 +1751,10 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 			&itemsManufactured, &mfgRuns, &assembliesBuilt, &playersEnc,
 			&sysVisited, &sysSeen, &orbitals, &jumpsCompleted,
 			&fuelConsumed, &distanceTravelled, &objCompleted, &objTotal, &wrecksLooted,
-			&tokensIn, &tokensOut, &tokensCached, &updatedAt,
+			&tokensIn, &tokensOut, &tokensCached,
+			&syncSamples, &syncReqOK, &syncReqFailed, &syncDurMs,
+			&syncHzCur, &syncHzMin, &syncHzMax,
+			&updatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1576,6 +1773,26 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 		totalJumps += jumpsCompleted
 		totalFuel += fuelConsumed
 		totalDistM += distanceTravelled
+		totalSyncSamples += syncSamples
+		totalSyncReqOK += syncReqOK
+		totalSyncReqFailed += syncReqFailed
+		totalSyncDurMs += syncDurMs
+		if syncSamples > 0 {
+			fleetSyncCurSum += syncHzCur
+			fleetSyncCurCount++
+			if !hasFleetSync {
+				fleetSyncMin = syncHzMin
+				fleetSyncMax = syncHzMax
+				hasFleetSync = true
+			} else {
+				if syncHzMin < fleetSyncMin {
+					fleetSyncMin = syncHzMin
+				}
+				if syncHzMax > fleetSyncMax {
+					fleetSyncMax = syncHzMax
+				}
+			}
+		}
 
 		summaries = append(summaries, map[string]any{
 			"character_id":              cid,
@@ -1607,6 +1824,15 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 			"tokens_out":                tokensOut,
 			"tokens_cached":             tokensCached,
 			"cache_hit_rate":            calcCacheHitRate(tokensIn, tokensCached),
+			"sync_samples_count":        syncSamples,
+			"sync_requests_ok":          syncReqOK,
+			"sync_requests_failed":      syncReqFailed,
+			"sync_duration_ms":          roundTo(syncDurMs, 1),
+			"sync_avg_hz":               calcSyncHz(syncReqOK, syncDurMs),
+			"sync_avg_rtt_ms":           calcAvgRTTMs(syncReqOK+syncReqFailed, syncDurMs),
+			"sync_hz_current":           roundTo(syncHzCur, 2),
+			"sync_hz_min":               roundTo(syncHzMin, 2),
+			"sync_hz_max":               roundTo(syncHzMax, 2),
 			"updated_at":                updatedAt,
 		})
 	}
@@ -1644,6 +1870,10 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 		if err != nil {
 			return nil, err
 		}
+		syncHistory, err := m.listStatSyncBuckets(cid, lim)
+		if err != nil {
+			return nil, err
+		}
 		s["ship_losses"] = shipLosses
 		s["npc_engagements"] = npcEng
 		s["mining_logs"] = miningLogs
@@ -1651,6 +1881,7 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 		s["assemblies_built"] = asmBuilt
 		s["player_encounters"] = playerEnc
 		s["token_usage_logs"] = tokenLogs
+		s["sync_history"] = syncHistory
 	}
 
 	var sysVisitedDistinct, sysSeenDistinct, orbitalsDistinct int
@@ -1689,6 +1920,19 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
+	syncByTransport, err := m.listSyncFrequencyByTransport(cidFilter)
+	if err != nil {
+		return nil, err
+	}
+	recentSyncBuckets, err := m.listStatSyncBuckets(cidFilter, lim)
+	if err != nil {
+		return nil, err
+	}
+
+	fleetSyncCurAvg := 0.0
+	if fleetSyncCurCount > 0 {
+		fleetSyncCurAvg = roundTo(fleetSyncCurSum/float64(fleetSyncCurCount), 2)
+	}
 
 	fleet := map[string]any{
 		"characters_tracked":    len(summaries),
@@ -1715,6 +1959,15 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 		"tokens_cached":         fleetTokCached,
 		"tokens_thinking":       fleetTokThink,
 		"cache_hit_rate":        calcCacheHitRate(fleetTokIn, fleetTokCached),
+		"sync_samples_count":    totalSyncSamples,
+		"sync_requests_ok":      totalSyncReqOK,
+		"sync_requests_failed":  totalSyncReqFailed,
+		"sync_duration_ms":      roundTo(totalSyncDurMs, 1),
+		"sync_avg_hz":           calcSyncHz(totalSyncReqOK, totalSyncDurMs),
+		"sync_avg_rtt_ms":       calcAvgRTTMs(totalSyncReqOK+totalSyncReqFailed, totalSyncDurMs),
+		"sync_hz_current":       fleetSyncCurAvg,
+		"sync_hz_min":           roundTo(fleetSyncMin, 2),
+		"sync_hz_max":           roundTo(fleetSyncMax, 2),
 	}
 
 	return map[string]any{
@@ -1725,6 +1978,10 @@ func (m *MemoryDB) GetStatistics(characterID string, limit int) (map[string]any,
 			"by_model":    byModel,
 			"by_thinking": byThinking,
 			"recent_runs": recentRuns,
+		},
+		"sync_frequency": map[string]any{
+			"by_transport":   syncByTransport,
+			"recent_buckets": recentSyncBuckets,
 		},
 	}, nil
 }
@@ -2108,6 +2365,126 @@ func (m *MemoryDB) listStatTokenUsage(charID string, limit int) ([]map[string]an
 			"tokens_thinking": tThink,
 			"cache_hit_rate":  calcCacheHitRate(tIn, tCached),
 			"turns":           turns,
+			"updated_at":      updatedAt,
+		})
+	}
+	return out, rows.Err()
+}
+
+func (m *MemoryDB) listSyncFrequencyByTransport(charID string) ([]map[string]any, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if cid := strings.TrimSpace(charID); cid != "" {
+		rows, err = m.sql.Query(`
+			SELECT transport,
+			       COALESCE(SUM(samples_count), 0),
+			       COALESCE(SUM(requests_ok), 0),
+			       COALESCE(SUM(requests_failed), 0),
+			       COALESCE(SUM(duration_ms), 0.0),
+			       COALESCE(MIN(min_hz), 0.0),
+			       COALESCE(MAX(max_hz), 0.0)
+			FROM stat_sync_buckets
+			WHERE character_id = ?
+			GROUP BY transport
+			ORDER BY COALESCE(SUM(requests_ok), 0) DESC, transport ASC
+		`, cid)
+	} else {
+		rows, err = m.sql.Query(`
+			SELECT transport,
+			       COALESCE(SUM(samples_count), 0),
+			       COALESCE(SUM(requests_ok), 0),
+			       COALESCE(SUM(requests_failed), 0),
+			       COALESCE(SUM(duration_ms), 0.0),
+			       COALESCE(MIN(min_hz), 0.0),
+			       COALESCE(MAX(max_hz), 0.0)
+			FROM stat_sync_buckets
+			GROUP BY transport
+			ORDER BY COALESCE(SUM(requests_ok), 0) DESC, transport ASC
+		`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]map[string]any, 0)
+	for rows.Next() {
+		var (
+			transport                   string
+			samples, reqOK, reqFailed   int64
+			durMs, minHz, maxHz         float64
+		)
+		if err := rows.Scan(&transport, &samples, &reqOK, &reqFailed, &durMs, &minHz, &maxHz); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{
+			"transport":       transport,
+			"samples_count":   samples,
+			"requests_ok":     reqOK,
+			"requests_failed": reqFailed,
+			"duration_ms":     roundTo(durMs, 1),
+			"avg_hz":          calcSyncHz(reqOK, durMs),
+			"avg_rtt_ms":      calcAvgRTTMs(reqOK+reqFailed, durMs),
+			"min_hz":          roundTo(minHz, 2),
+			"max_hz":          roundTo(maxHz, 2),
+		})
+	}
+	return out, rows.Err()
+}
+
+func (m *MemoryDB) listStatSyncBuckets(charID string, limit int) ([]map[string]any, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if cid := strings.TrimSpace(charID); cid != "" {
+		rows, err = m.sql.Query(`
+			SELECT character_id, character_name, bucket_at, transport,
+			       samples_count, requests_ok, requests_failed, duration_ms,
+			       min_hz, max_hz, updated_at
+			FROM stat_sync_buckets
+			WHERE character_id = ?
+			ORDER BY bucket_at DESC, transport ASC
+			LIMIT ?
+		`, cid, limit)
+	} else {
+		rows, err = m.sql.Query(`
+			SELECT character_id, character_name, bucket_at, transport,
+			       samples_count, requests_ok, requests_failed, duration_ms,
+			       min_hz, max_hz, updated_at
+			FROM stat_sync_buckets
+			ORDER BY bucket_at DESC, character_name ASC, transport ASC
+			LIMIT ?
+		`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]map[string]any, 0)
+	for rows.Next() {
+		var (
+			cid, cname, bucketAt, transport, updatedAt string
+			samples, reqOK, reqFailed                  int64
+			durMs, minHz, maxHz                        float64
+		)
+		if err := rows.Scan(&cid, &cname, &bucketAt, &transport, &samples, &reqOK, &reqFailed, &durMs, &minHz, &maxHz, &updatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{
+			"character_id":    cid,
+			"character_name":  cname,
+			"bucket_at":       bucketAt,
+			"transport":       transport,
+			"samples_count":   samples,
+			"requests_ok":     reqOK,
+			"requests_failed": reqFailed,
+			"duration_ms":     roundTo(durMs, 1),
+			"avg_hz":          calcSyncHz(reqOK, durMs),
+			"avg_rtt_ms":      calcAvgRTTMs(reqOK+reqFailed, durMs),
+			"min_hz":          roundTo(minHz, 2),
+			"max_hz":          roundTo(maxHz, 2),
 			"updated_at":      updatedAt,
 		})
 	}

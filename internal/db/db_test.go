@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -517,5 +518,91 @@ func TestResetAgentPromptsToDefaults(t *testing.T) {
 	custom, ok := byName["My Custom Preset"]
 	if !ok || custom["prompt"] != "Custom operator instructions" {
 		t.Fatalf("expected custom prompt preserved after reset, got %+v", custom)
+	}
+}
+
+func TestCharacterSyncHzPersistenceAndLegacyMigration(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "chars-sync-legacy.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	_, err = raw.Exec(`
+		CREATE TABLE characters (
+			character_id TEXT PRIMARY KEY,
+			character_name TEXT NOT NULL,
+			connected INTEGER NOT NULL DEFAULT 0,
+			instance_id TEXT,
+			solar_system_id TEXT,
+			solar_system_name TEXT,
+			ship_item_id TEXT,
+			ship_name TEXT,
+			ship_type TEXT,
+			berthed INTEGER,
+			in_space INTEGER,
+			hull_hp REAL,
+			hull_damage REAL,
+			fuel REAL,
+			fuel_capacity REAL,
+			capacitor REAL,
+			capacitor_capacity REAL,
+			power_output REAL,
+			power_load REAL,
+			cargo_used REAL,
+			cargo_capacity REAL,
+			temp_internal REAL,
+			temp_external REAL,
+			temp_state TEXT,
+			shell_condition TEXT,
+			shell_vitality INTEGER,
+			warp_scrambled INTEGER,
+			hostiles_count INTEGER NOT NULL DEFAULT 0,
+			state_json TEXT NOT NULL DEFAULT '{}',
+			last_seen_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+	`)
+	if err != nil {
+		t.Fatalf("create legacy characters table: %v", err)
+	}
+	_ = raw.Close()
+
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open migrated db: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.UpsertCharacterState(map[string]any{
+		"character_id":   "1000001",
+		"character_name": "Pilot01",
+		"connected":      true,
+		"sync": map[string]any{
+			"hz":          10.25,
+			"sample_hz":   10.25,
+			"avg_rtt_ms":  97.6,
+			"requests_ok": 10,
+			"transport":   "mcp",
+		},
+	}); err != nil {
+		t.Fatalf("UpsertCharacterState with sync: %v", err)
+	}
+	if err := store.UpsertCharacterState(map[string]any{
+		"character_id":   "1000002",
+		"character_name": "Pilot02",
+		"connected":      true,
+	}); err != nil {
+		t.Fatalf("UpsertCharacterState without sync: %v", err)
+	}
+
+	chars, err := store.ListCharacters()
+	if err != nil || len(chars) != 2 {
+		t.Fatalf("ListCharacters: err=%v len=%d", err, len(chars))
+	}
+	if v, ok := chars[0]["sync_hz"].(float64); !ok || math.Abs(v-10.25) > 1e-6 {
+		t.Fatalf("expected chars[0].sync_hz=10.25, got %v", chars[0]["sync_hz"])
+	}
+	if chars[1]["sync_hz"] != nil {
+		t.Fatalf("expected chars[1].sync_hz=nil when absent, got %v", chars[1]["sync_hz"])
 	}
 }

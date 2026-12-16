@@ -81,6 +81,46 @@ function fmtNum(val, decimals = 1) {
   return Number(val).toFixed(decimals);
 }
 
+function fmtHz(val) {
+  if (val === null || val === undefined || val === "") return "--";
+  const n = Number(val);
+  if (!Number.isFinite(n)) return "--";
+  if (n <= 0) return "0Hz";
+  if (n >= 10) return `${Math.round(n)}Hz`;
+  return `${Number(n.toFixed(1))}Hz`;
+}
+
+function syncHzBadgeClass(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 3) return "badge-danger";
+  if (n < 8) return "badge-warn";
+  return "badge-ok";
+}
+
+function formatSyncTooltip(syncObj, syncHz, labelPrefix = "Client/MCP sync") {
+  const hzVal = Number(syncHz);
+  const exactHz = Number.isFinite(hzVal) ? `${hzVal.toFixed(2)} Hz` : "--";
+  if (!syncObj || typeof syncObj !== "object") {
+    return `${labelPrefix}: ${exactHz}`;
+  }
+  if (syncObj.hung === true) {
+    return `${labelPrefix}: 0.00 Hz (client main thread stalled)`;
+  }
+  const parts = [`${labelPrefix}: ${exactHz}`];
+  if (syncObj.avg_rtt_ms !== undefined && syncObj.avg_rtt_ms !== null) {
+    parts.push(`avg RTT ${fmtNum(syncObj.avg_rtt_ms, 1)} ms`);
+  }
+  const ok = Number(syncObj.requests_ok || 0);
+  const failed = Number(syncObj.requests_failed || 0);
+  if (ok > 0 || failed > 0) {
+    parts.push(`${ok} ok${failed > 0 ? `, ${failed} err` : ""}`);
+  }
+  if (syncObj.transport) {
+    parts.push(`via ${String(syncObj.transport).toUpperCase()}`);
+  }
+  return parts.join(" · ");
+}
+
 function fmtUtc(iso) {
   if (!iso) return "--";
   return String(iso).replace("T", " ").replace("Z", " UTC");
@@ -349,8 +389,28 @@ function renderStatistics() {
   emptyEl.classList.add("hidden");
   if (navCount) navCount.textContent = String(chars.length);
 
+  const fleetSyncSub =
+    (f.sync_samples_count || 0) > 0
+      ? [
+          `now ${fmtHz(f.sync_hz_current)}`,
+          `${fmtNum(f.sync_avg_rtt_ms, 1)}ms`,
+          `${fmtHz(f.sync_hz_min)}–${fmtHz(f.sync_hz_max)}`,
+          `${Number(f.sync_requests_ok || 0).toLocaleString()} reqs`,
+          (f.sync_requests_failed || 0) > 0
+            ? `${Number(f.sync_requests_failed).toLocaleString()} err`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : "awaiting samples";
+
   const fleetCells = [
     makeStatCell("HOURS PLAYED", `${fmtNum(f.hours_played, 2)} h`),
+    makeStatCell(
+      "SYNC FREQ",
+      (f.sync_samples_count || 0) > 0 ? fmtHz(f.sync_avg_hz) : "--",
+      fleetSyncSub
+    ),
     makeStatCell(
       "SHIPS LOST",
       String(f.ships_lost || 0),
@@ -502,9 +562,21 @@ function renderStatistics() {
       },
     });
 
+    const charSyncTag =
+      (ch.sync_samples_count || 0) > 0
+        ? el("span", {
+            class: `badge ${syncHzBadgeClass(ch.sync_avg_hz)} tech char-sync-tag`,
+            title: `Avg ${fmtNum(ch.sync_avg_hz, 2)} Hz · Current ${fmtNum(ch.sync_hz_current, 2)} Hz · Avg RTT ${fmtNum(ch.sync_avg_rtt_ms, 1)} ms · ${ch.sync_requests_ok || 0} ok / ${ch.sync_requests_failed || 0} err`,
+            text: fmtHz(ch.sync_avg_hz),
+          })
+        : null;
+
     const header = el("div", { class: "block-header" }, [
       el("div", {}, [
-        el("h3", { text: ch.character_name }),
+        el("div", { class: "char-name-row" }, [
+          el("h3", { text: ch.character_name }),
+          charSyncTag,
+        ]),
         el("span", {
           class: "muted small tech",
           text: `ID ${cid} · Objectives ${ch.objectives_completed || 0}/${ch.objectives_total || 0} · Updated ${fmtUtc(ch.updated_at)}`,
@@ -513,8 +585,23 @@ function renderStatistics() {
       toggleBtn,
     ]);
 
+    const charSyncSub =
+      (ch.sync_samples_count || 0) > 0
+        ? [
+            `now ${fmtHz(ch.sync_hz_current)}`,
+            `${fmtNum(ch.sync_avg_rtt_ms, 1)}ms`,
+            `${fmtHz(ch.sync_hz_min)}–${fmtHz(ch.sync_hz_max)}`,
+            `${Number(ch.sync_requests_ok || 0).toLocaleString()} ok${(ch.sync_requests_failed || 0) > 0 ? ` / ${ch.sync_requests_failed} err` : ""}`,
+          ].join(" · ")
+        : "awaiting samples";
+
     const grid = el("div", { class: "stats-char-grid" }, [
       makeStatCell("Hours Played", `${fmtNum(ch.hours_played, 2)} h`),
+      makeStatCell(
+        "Sync Frequency",
+        (ch.sync_samples_count || 0) > 0 ? fmtHz(ch.sync_avg_hz) : "--",
+        charSyncSub
+      ),
       makeStatCell(
         "Ships Lost",
         String(ch.ships_lost_count || 0),
@@ -622,6 +709,27 @@ function renderStatistics() {
             Number(r.tokens_out || 0).toLocaleString(),
             Number(r.tokens_cached || 0).toLocaleString(),
             cacheHitCell(r),
+          ])
+        ),
+        makeDetailTable(
+          "Sync Frequency (1m Buckets)",
+          [
+            "Bucket (UTC)",
+            "Transport",
+            { text: "Avg Hz", className: "num" },
+            { text: "RTT (ms)", className: "num" },
+            { text: "Min–Max", className: "num" },
+            { text: "OK", className: "num" },
+            { text: "Err", className: "num" },
+          ],
+          (ch.sync_history || []).map((r) => [
+            fmtUtc(r.bucket_at),
+            String(r.transport || "mcp").toUpperCase(),
+            { text: fmtHz(r.avg_hz), className: "num tech" },
+            { text: fmtNum(r.avg_rtt_ms, 1), className: "num tech" },
+            { text: `${fmtHz(r.min_hz)}–${fmtHz(r.max_hz)}`, className: "num tech" },
+            numCell(r.requests_ok || 0),
+            numCell(r.requests_failed || 0),
           ])
         ),
       ]);
@@ -2083,10 +2191,29 @@ function renderCharacters(characters, pairings = []) {
         ])
       : null;
 
+    const syncObj = live.sync && typeof live.sync === "object" ? live.sync : null;
+    const syncHz =
+      ch.sync_hz !== null && ch.sync_hz !== undefined
+        ? Number(ch.sync_hz)
+        : syncObj && syncObj.hz !== null && syncObj.hz !== undefined
+          ? Number(syncObj.hz)
+          : null;
+    const liveSyncTag =
+      ch.connected && !isNotPaired && !isDisconnected && syncHz !== null && Number.isFinite(syncHz)
+        ? el("span", {
+            class: `badge ${syncHzBadgeClass(syncHz)} tech char-sync-tag`,
+            title: formatSyncTooltip(syncObj, syncHz),
+            text: fmtHz(syncHz),
+          })
+        : null;
+
     const cardChildren = [
       el("div", { class: "char-header" }, [
         el("div", {}, [
-          el("h3", { class: "char-name", text: ch.character_name }),
+          el("div", { class: "char-name-row" }, [
+            el("h3", { class: "char-name", text: ch.character_name }),
+            liveSyncTag,
+          ]),
           el("div", {
             class: "char-meta tech",
             text: `${ch.solar_system_name || "Unknown System"} (${ch.solar_system_id || "--"}) · ${ch.ship_name || ch.ship_type || "No Ship"}`,

@@ -433,19 +433,19 @@ func newMCPPool() *mcpPool {
 	}
 }
 
-func (p *mcpPool) CallCommand(ctx context.Context, cliPath, program, character, command string, arguments map[string]any) (map[string]any, error) {
+func (p *mcpPool) CallCommand(ctx context.Context, cliPath, program, character, command string, arguments map[string]any) (map[string]any, time.Duration, error) {
 	if p == nil || strings.TrimSpace(cliPath) == "" {
-		return nil, errMCPUnavailable
+		return nil, 0, errMCPUnavailable
 	}
 
 	p.mu.Lock()
 	if p.permanentlyDisabled {
 		p.mu.Unlock()
-		return nil, errMCPUnavailable
+		return nil, 0, errMCPUnavailable
 	}
 	if !p.disabledUntil.IsZero() && time.Now().Before(p.disabledUntil) {
 		p.mu.Unlock()
-		return nil, errMCPUnavailable
+		return nil, 0, errMCPUnavailable
 	}
 	sess := p.sessions[program]
 	if sess != nil && (!sess.isAlive() || sess.cliPath != cliPath) {
@@ -466,7 +466,7 @@ func (p *mcpPool) CallCommand(ctx context.Context, cliPath, program, character, 
 				p.recordFailureLocked(time.Now())
 			}
 			p.mu.Unlock()
-			return nil, fmt.Errorf("%w: %v", errMCPUnavailable, err)
+			return nil, 0, fmt.Errorf("%w: %v", errMCPUnavailable, err)
 		}
 		p.mu.Lock()
 		if existing := p.sessions[program]; existing != nil && existing.isAlive() && existing.cliPath == cliPath {
@@ -482,7 +482,9 @@ func (p *mcpPool) CallCommand(ctx context.Context, cliPath, program, character, 
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
+	callStart := time.Now()
 	res, err := sess.CallCommand(callCtx, character, command, arguments)
+	rtt := time.Since(callStart)
 	if err != nil && errors.Is(err, errMCPTransport) {
 		p.mu.Lock()
 		if cur := p.sessions[program]; cur == sess {
@@ -491,9 +493,9 @@ func (p *mcpPool) CallCommand(ctx context.Context, cliPath, program, character, 
 		p.recordFailureLocked(time.Now())
 		p.mu.Unlock()
 		sess.Close()
-		return nil, err
+		return nil, rtt, err
 	}
-	return res, err
+	return res, rtt, err
 }
 
 func (p *mcpPool) recordFailureLocked(now time.Time) {

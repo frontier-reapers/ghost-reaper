@@ -402,4 +402,131 @@ func TestStatisticsSchemaMigrationLegacyDB(t *testing.T) {
 	if len(byModel) != 1 || byModel[0]["model"] != "gemini-4-neon-high" || byModel[0]["thinking_level"] != "high" {
 		t.Fatalf("expected migrated by_model row, got %+v", byModel)
 	}
+
+	// Legacy DB should also migrate sync_* columns and stat_sync_buckets cleanly
+	if _, err := store.RecordSyncSample(SyncSampleInput{
+		CharacterID:   "1000001",
+		CharacterName: "Pilot01",
+		Transport:     "mcp",
+		RequestsOK:    10,
+		DurationMs:    1000.0,
+		SampleHz:      10.0,
+		CurrentHz:     10.0,
+		SampledAt:     time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("RecordSyncSample after migration: %v", err)
+	}
+	outSync, err := store.GetStatistics("", 50)
+	if err != nil {
+		t.Fatalf("GetStatistics sync after migration: %v", err)
+	}
+	fleetSync := outSync["fleet"].(map[string]any)
+	if fleetSync["sync_avg_hz"] != 10.0 || fleetSync["sync_hz_min"] != 10.0 || fleetSync["sync_hz_max"] != 10.0 {
+		t.Fatalf("unexpected migrated fleet sync stats: %+v", fleetSync)
+	}
+}
+
+func TestSyncFrequencyStatisticsAggregation(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "sync-stats.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	t0 := time.Date(2026, 12, 15, 18, 0, 10, 0, time.UTC)
+	// Pilot01 via IngestTelemetryTick: 10 reqs in 1000ms (10 Hz), then 5 reqs in 1000ms (5 Hz)
+	if err := store.IngestTelemetryTick("1000001", "Pilot01", map[string]any{
+		"sync": map[string]any{
+			"hz":              10.0,
+			"sample_hz":       10.0,
+			"requests_ok":     10,
+			"requests_failed": 0,
+			"duration_ms":     1000.0,
+			"transport":       "mcp",
+		},
+	}, t0); err != nil {
+		t.Fatalf("ingest sync tick 1: %v", err)
+	}
+	if err := store.IngestTelemetryTick("1000001", "Pilot01", map[string]any{
+		"sync": map[string]any{
+			"hz":              7.5,
+			"sample_hz":       5.0,
+			"requests_ok":     5,
+			"requests_failed": 0,
+			"duration_ms":     1000.0,
+			"transport":       "mcp",
+		},
+	}, t0.Add(20*time.Second)); err != nil {
+		t.Fatalf("ingest sync tick 2: %v", err)
+	}
+
+	// Pilot02 via RecordSyncSample on CLI transport: 4 ok, 1 fail in 2500ms (1.6 Hz)
+	if _, err := store.RecordSyncSample(SyncSampleInput{
+		CharacterID:    "1000002",
+		CharacterName:  "Pilot02",
+		Transport:      "cli",
+		RequestsOK:     4,
+		RequestsFailed: 1,
+		DurationMs:     2500.0,
+		SampleHz:       1.6,
+		CurrentHz:      1.6,
+		SampledAt:      t0.Add(90 * time.Second),
+	}); err != nil {
+		t.Fatalf("record pilot02 sync sample: %v", err)
+	}
+
+	out, err := store.GetStatistics("", 50)
+	if err != nil {
+		t.Fatalf("GetStatistics: %v", err)
+	}
+	fleet := out["fleet"].(map[string]any)
+	// Fleet weighted avg: (10+5+4) / ((1000+1000+2500)/1000) = 19 / 4.5 = 4.22 Hz
+	if math.Abs(fleet["sync_avg_hz"].(float64)-4.22) > 1e-6 {
+		t.Fatalf("fleet sync_avg_hz = %v, want 4.22", fleet["sync_avg_hz"])
+	}
+	// Fleet avg RTT: 4500 / (19+1) = 225.0 ms
+	if math.Abs(fleet["sync_avg_rtt_ms"].(float64)-225.0) > 1e-6 {
+		t.Fatalf("fleet sync_avg_rtt_ms = %v, want 225.0", fleet["sync_avg_rtt_ms"])
+	}
+	// Current Hz avg across Pilot01 (7.5) & Pilot02 (1.6) = 4.55
+	if math.Abs(fleet["sync_hz_current"].(float64)-4.55) > 1e-6 {
+		t.Fatalf("fleet sync_hz_current = %v, want 4.55", fleet["sync_hz_current"])
+	}
+	if fleet["sync_hz_min"] != 1.6 || fleet["sync_hz_max"] != 10.0 {
+		t.Fatalf("unexpected fleet min/max Hz: min=%v max=%v", fleet["sync_hz_min"], fleet["sync_hz_max"])
+	}
+	if fleet["sync_samples_count"] != int64(3) || fleet["sync_requests_ok"] != int64(19) || fleet["sync_requests_failed"] != int64(1) {
+		t.Fatalf("unexpected fleet sync counts: %+v", fleet)
+	}
+
+	chars := out["characters"].([]map[string]any)
+	if len(chars) != 2 {
+		t.Fatalf("expected 2 chars, got %d", len(chars))
+	}
+	var p1 map[string]any
+	for _, c := range chars {
+		if c["character_id"] == "1000001" {
+			p1 = c
+			break
+		}
+	}
+	if p1 == nil {
+		t.Fatalf("missing Pilot01 in stats")
+	}
+	// Pilot01 weighted avg = 15 / 2.0s = 7.5 Hz, RTT = 2000 / 15 = 133.3 ms, min=5.0, max=10.0
+	if math.Abs(p1["sync_avg_hz"].(float64)-7.5) > 1e-6 || math.Abs(p1["sync_avg_rtt_ms"].(float64)-133.3) > 1e-6 {
+		t.Fatalf("unexpected Pilot01 sync stats: %+v", p1)
+	}
+	if p1["sync_hz_min"] != 5.0 || p1["sync_hz_max"] != 10.0 || p1["sync_hz_current"] != 7.5 {
+		t.Fatalf("unexpected Pilot01 min/max/cur: %+v", p1)
+	}
+	if hist, ok := p1["sync_history"].([]map[string]any); !ok || len(hist) != 1 || hist[0]["samples_count"] != int64(2) {
+		t.Fatalf("unexpected Pilot01 sync_history: %+v", p1["sync_history"])
+	}
+
+	syncFreq := out["sync_frequency"].(map[string]any)
+	byTransport := syncFreq["by_transport"].([]map[string]any)
+	if len(byTransport) != 2 || byTransport[0]["transport"] != "mcp" || byTransport[0]["avg_hz"] != 7.5 {
+		t.Fatalf("unexpected by_transport breakdown: %+v", byTransport)
+	}
 }

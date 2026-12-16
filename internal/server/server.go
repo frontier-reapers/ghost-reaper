@@ -980,8 +980,32 @@ func (s *Server) handleStatistics(w http.ResponseWriter, r *http.Request) {
 				SolarSystemName: optString(body, "solar_system_name"),
 				Outcome:         outcome,
 			})
+		case "sync_sample":
+			transport := "mcp"
+			if p := optString(body, "transport"); p != nil {
+				transport = *p
+			}
+			hung, _ := body["hung"].(bool)
+			var sampledAt time.Time
+			if tsStr := bodyStr(body, "sampled_at"); tsStr != "" {
+				if parsed, err := time.Parse(time.RFC3339, tsStr); err == nil {
+					sampledAt = parsed
+				}
+			}
+			res, recErr = s.DB.RecordSyncSample(db.SyncSampleInput{
+				CharacterID:    cid,
+				CharacterName:  cname,
+				Transport:      transport,
+				RequestsOK:     int64(bodyFloat(body, "requests_ok", 0)),
+				RequestsFailed: int64(bodyFloat(body, "requests_failed", 0)),
+				DurationMs:     bodyFloat(body, "duration_ms", 0),
+				SampleHz:       bodyFloat(body, "sample_hz", 0),
+				CurrentHz:      bodyFloat(body, "hz", bodyFloat(body, "current_hz", 0)),
+				Hung:           hung,
+				SampledAt:      sampledAt,
+			})
 		default:
-			writeErr(w, http.StatusBadRequest, "kind must be one of: ship_loss, npc_engagement, mining, manufacturing, assembly_built, player_encounter")
+			writeErr(w, http.StatusBadRequest, "kind must be one of: ship_loss, npc_engagement, mining, manufacturing, assembly_built, player_encounter, sync_sample")
 			return
 		}
 		if recErr != nil {

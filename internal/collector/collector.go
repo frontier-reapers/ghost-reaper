@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,7 +43,24 @@ func RequiredPairScopes() []string {
 const (
 	telemetryMediumInterval = 20 * time.Second
 	telemetrySlowInterval   = 60 * time.Second
+	syncWindowMaxAge        = 30 * time.Second
+	syncWindowMaxPoints     = 6
 )
+
+type syncSamplePoint struct {
+	at         time.Time
+	ok         int
+	failed     int
+	durationMs float64
+	transport  string
+}
+
+type rpcCallMetric struct {
+	Duration     time.Duration
+	Transport    string
+	OK           bool
+	TransportErr bool
+}
 
 type telemetryCmd struct {
 	key      string
@@ -84,6 +102,7 @@ type charTelemetryCache struct {
 	lastPowerLoad float64
 	lastPowerOut  float64
 	hasPower      bool
+	syncWindow    []syncSamplePoint
 }
 
 // ResolvedCLI describes the resolved Ghost Protocol / ARMY OF ONE CLI binary and server context.
@@ -545,9 +564,14 @@ func (c *Collector) callCommand(character, program, command string) (map[string]
 }
 
 func (c *Collector) callCommandWithArgs(character, program, command string, arguments map[string]any) (map[string]any, error) {
+	res, _, err := c.callCommandWithMeta(character, program, command, arguments)
+	return res, err
+}
+
+func (c *Collector) callCommandWithMeta(character, program, command string, arguments map[string]any) (map[string]any, rpcCallMetric, error) {
 	base := c.baseContext()
 	if err := base.Err(); err != nil {
-		return nil, err
+		return nil, rpcCallMetric{}, err
 	}
 	ctx, cancel := context.WithTimeout(base, 15*time.Second)
 	defer cancel()
@@ -567,28 +591,28 @@ func (c *Collector) callCommandWithArgs(character, program, command string, argu
 	}
 
 	if mode != "cli" && pool != nil && (program != "" || mode == "mcp") {
-		res, err := pool.CallCommand(ctx, c.cliPath, program, character, command, arguments)
+		res, rtt, err := pool.CallCommand(ctx, c.cliPath, program, character, command, arguments)
 		if err == nil {
 			c.mu.Lock()
 			c.lastTransport = "mcp"
 			c.mu.Unlock()
-			return res, nil
+			return res, rpcCallMetric{Duration: rtt, Transport: "mcp", OK: true}, nil
 		}
 		if errors.Is(err, errMCPUnavailable) || errors.Is(err, errMCPTransport) {
 			if mode == "mcp" {
-				return nil, err
+				return nil, rpcCallMetric{Duration: rtt, Transport: "mcp", TransportErr: true}, err
 			}
 		} else {
 			if program == "" {
 				if fallback := resolveSeveralProgramsFallback(err.Error()); fallback != "" {
 					c.rememberResolvedProgram(character, fallback)
-					return c.callCommandWithArgs(character, fallback, command, arguments)
+					return c.callCommandWithMeta(character, fallback, command, arguments)
 				}
 			}
 			c.mu.Lock()
 			c.lastTransport = "mcp"
 			c.mu.Unlock()
-			return nil, err
+			return nil, rpcCallMetric{Duration: rtt, Transport: "mcp"}, err
 		}
 	}
 
@@ -616,7 +640,9 @@ func (c *Collector) callCommandWithArgs(character, program, command string, argu
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
+	cliStart := time.Now()
 	runErr := cmd.Run()
+	cliRTT := time.Since(cliStart)
 	outStr := strings.TrimSpace(strings.TrimPrefix(stdout.String(), "\ufeff"))
 	errStr := strings.TrimSpace(stderr.String())
 
@@ -645,23 +671,23 @@ func (c *Collector) callCommandWithArgs(character, program, command string, argu
 		if program == "" {
 			if fallback := resolveSeveralProgramsFallback(msg); fallback != "" {
 				c.rememberResolvedProgram(character, fallback)
-				return c.callCommandWithArgs(character, fallback, command, arguments)
+				return c.callCommandWithMeta(character, fallback, command, arguments)
 			}
 		}
-		return nil, fmt.Errorf("%s", msg)
+		return nil, rpcCallMetric{Duration: cliRTT, Transport: "cli", TransportErr: ctx.Err() != nil}, fmt.Errorf("%s", msg)
 	}
 	if parsed != nil {
 		if e, ok := parsed["error"]; ok && e != nil {
 			if em, ok := e.(map[string]any); ok {
 				if m, ok := em["message"].(string); ok {
-					return nil, fmt.Errorf("%s", m)
+					return nil, rpcCallMetric{Duration: cliRTT, Transport: "cli"}, fmt.Errorf("%s", m)
 				}
 			}
-			return nil, fmt.Errorf("%v", e)
+			return nil, rpcCallMetric{Duration: cliRTT, Transport: "cli"}, fmt.Errorf("%v", e)
 		}
-		return parsed, nil
+		return parsed, rpcCallMetric{Duration: cliRTT, Transport: "cli", OK: true}, nil
 	}
-	return map[string]any{"raw": outStr}, nil
+	return map[string]any{"raw": outStr}, rpcCallMetric{Duration: cliRTT, Transport: "cli", OK: true}, nil
 }
 
 // PollOnce runs a single synchronous telemetry pass using tiered cadences.
@@ -876,6 +902,93 @@ func (c *Collector) invalidateTiers(charID string, keys ...string) {
 	c.mu.Unlock()
 }
 
+func roundSyncVal(v float64, decimals int) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	pow := math.Pow(10, float64(decimals))
+	return math.Round(v*pow) / pow
+}
+
+// computeSyncSnapshot computes instantaneous and rolling-window sync frequency (Hz)
+// and RTT metrics for a character's telemetry poll. Caller must hold c.mu when passing cache.
+func computeSyncSnapshot(cache *charTelemetryCache, now time.Time, reqOK, reqFailed int, totalDur time.Duration, transport string) map[string]any {
+	totalReqs := reqOK + reqFailed
+	if totalReqs == 0 {
+		return nil
+	}
+	durMs := float64(totalDur) / float64(time.Millisecond)
+	if durMs < 0.01 {
+		durMs = 0.01
+	}
+	sampleHz := 0.0
+	if reqOK > 0 {
+		sampleHz = float64(reqOK) / (durMs / 1000.0)
+	}
+	sampleRttMs := durMs / float64(totalReqs)
+
+	pt := syncSamplePoint{
+		at:         now,
+		ok:         reqOK,
+		failed:     reqFailed,
+		durationMs: durMs,
+		transport:  transport,
+	}
+
+	var window []syncSamplePoint
+	if cache != nil {
+		if reqOK == 0 && reqFailed > 0 {
+			cache.syncWindow = []syncSamplePoint{pt}
+		} else {
+			cutoff := now.Add(-syncWindowMaxAge)
+			kept := make([]syncSamplePoint, 0, len(cache.syncWindow)+1)
+			for _, old := range cache.syncWindow {
+				if !old.at.Before(cutoff) {
+					kept = append(kept, old)
+				}
+			}
+			kept = append(kept, pt)
+			if len(kept) > syncWindowMaxPoints {
+				kept = kept[len(kept)-syncWindowMaxPoints:]
+			}
+			cache.syncWindow = kept
+		}
+		window = cache.syncWindow
+	} else {
+		window = []syncSamplePoint{pt}
+	}
+
+	winOK := 0
+	winFailed := 0
+	winDurMs := 0.0
+	for _, s := range window {
+		winOK += s.ok
+		winFailed += s.failed
+		winDurMs += s.durationMs
+	}
+	windowHz := 0.0
+	if winOK > 0 && winDurMs > 0 {
+		windowHz = float64(winOK) / (winDurMs / 1000.0)
+	}
+	windowRttMs := 0.0
+	if winTotal := winOK + winFailed; winTotal > 0 {
+		windowRttMs = winDurMs / float64(winTotal)
+	}
+
+	return map[string]any{
+		"hz":              roundSyncVal(windowHz, 2),
+		"sample_hz":       roundSyncVal(sampleHz, 2),
+		"avg_rtt_ms":      roundSyncVal(windowRttMs, 1),
+		"sample_rtt_ms":   roundSyncVal(sampleRttMs, 1),
+		"requests_ok":     reqOK,
+		"requests_failed": reqFailed,
+		"duration_ms":     roundSyncVal(durMs, 1),
+		"transport":       transport,
+		"window_samples":  len(window),
+		"sampled_at":      db.UTCNow(),
+	}
+}
+
 func (c *Collector) collectCharacter(client map[string]any, charID, charName string, forceFull bool) map[string]any {
 	errs := map[string]string{}
 	snapshot := map[string]any{
@@ -915,10 +1028,24 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 	if IsClientHung(client["heartbeat"], client["game_tick_at"]) {
 		snapshot["client_hung"] = true
 		c.mu.Lock()
+		cache.syncWindow = nil
+		lastT := c.lastTransport
 		for k, v := range cache.values {
 			snapshot[k] = v
 		}
 		c.mu.Unlock()
+		snapshot["sync"] = map[string]any{
+			"hz":              0.0,
+			"sample_hz":       0.0,
+			"avg_rtt_ms":      0.0,
+			"sample_rtt_ms":   0.0,
+			"requests_ok":     0,
+			"requests_failed": 0,
+			"duration_ms":     0.0,
+			"transport":       lastT,
+			"hung":            true,
+			"sampled_at":      db.UTCNow(),
+		}
 		return snapshot
 	}
 
@@ -949,14 +1076,33 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 	}
 	c.mu.Unlock()
 
+	var (
+		reqOK     int
+		reqFailed int
+		totalDur  time.Duration
+		transport string
+	)
+	recordMetric := func(m rpcCallMetric) {
+		if m.Transport != "" {
+			transport = m.Transport
+		}
+		if m.OK {
+			reqOK++
+			totalDur += m.Duration
+		} else if m.TransportErr {
+			reqFailed++
+			totalDur += m.Duration
+		}
+	}
+
 	runCmd := func(tc telemetryCmd) (map[string]any, error) {
-		res, err := c.callCommand(charName, effectiveProgram, tc.name)
+		res, m, err := c.callCommandWithMeta(charName, effectiveProgram, tc.name, map[string]any{})
 		if err != nil {
 			if effectiveProgram == "" {
 				if fallback := resolveSeveralProgramsFallback(err.Error()); fallback != "" {
 					c.rememberResolvedProgram(charName, fallback)
 					effectiveProgram = fallback
-					res, err = c.callCommand(charName, effectiveProgram, tc.name)
+					res, m, err = c.callCommandWithMeta(charName, effectiveProgram, tc.name, map[string]any{})
 				} else if cached := c.getResolvedProgram(charName); cached != "" {
 					effectiveProgram = cached
 				}
@@ -966,6 +1112,7 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 				effectiveProgram = cached
 			}
 		}
+		recordMetric(m)
 		return res, err
 	}
 
@@ -1086,7 +1233,9 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 					tname, _ := mod["type_name"].(string)
 					low := strings.ToLower(tname)
 					if (strings.Contains(low, "nest") || strings.Contains(low, "shell stable")) && mod["module_id"] != nil {
-						if nestRes, err := c.callCommandWithArgs(charName, effectiveProgram, "list_nest", map[string]any{"module_id": mod["module_id"]}); err == nil && nestRes != nil {
+						nestRes, m, err := c.callCommandWithMeta(charName, effectiveProgram, "list_nest", map[string]any{"module_id": mod["module_id"]})
+						recordMetric(m)
+						if err == nil && nestRes != nil {
 							nests = append(nests, map[string]any{
 								"module_id": mod["module_id"],
 								"type_name": tname,
@@ -1106,6 +1255,12 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 				c.mu.Unlock()
 			}
 		}
+	}
+	c.mu.Lock()
+	syncSnap := computeSyncSnapshot(cache, now, reqOK, reqFailed, totalDur, transport)
+	c.mu.Unlock()
+	if syncSnap != nil {
+		snapshot["sync"] = syncSnap
 	}
 	return snapshot
 }

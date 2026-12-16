@@ -616,6 +616,21 @@ a.badge:hover {
   word-break: break-word;
 }
 
+.char-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.char-sync-tag {
+  font-size: 0.68rem;
+  line-height: 1.1;
+  padding: 0.12rem 0.42rem;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
 .char-meta {
   font-size: 0.78rem;
   color: var(--muted);

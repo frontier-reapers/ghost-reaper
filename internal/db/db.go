@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS characters (
     shell_vitality INTEGER,
     warp_scrambled INTEGER,
     hostiles_count INTEGER NOT NULL DEFAULT 0,
+    sync_hz REAL,
     activity_status TEXT NOT NULL DEFAULT '',
     activity_text TEXT NOT NULL DEFAULT '',
     activity_source TEXT NOT NULL DEFAULT '',
@@ -483,6 +484,7 @@ func (m *MemoryDB) UpsertCharacterState(snapshot map[string]any) error {
 	shell := mapVal(snapshot, "shell")
 	sysMap := mapVal(snapshot, "system")
 	ships := mapVal(snapshot, "ships")
+	syncMap := mapVal(snapshot, "sync")
 
 	hostiles := 0
 	if ships != nil {
@@ -525,7 +527,7 @@ func (m *MemoryDB) UpsertCharacterState(snapshot map[string]any) error {
 			cargo_used, cargo_capacity,
 			temp_internal, temp_external, temp_state,
 			shell_condition, shell_vitality,
-			warp_scrambled, hostiles_count,
+			warp_scrambled, hostiles_count, sync_hz,
 			state_json, last_seen_at, updated_at
 		) VALUES (
 			?, ?, ?, ?,
@@ -536,7 +538,7 @@ func (m *MemoryDB) UpsertCharacterState(snapshot map[string]any) error {
 			?, ?,
 			?, ?, ?,
 			?, ?,
-			?, ?,
+			?, ?, ?,
 			?, ?, ?
 		)
 		ON CONFLICT(character_id) DO UPDATE SET
@@ -567,6 +569,7 @@ func (m *MemoryDB) UpsertCharacterState(snapshot map[string]any) error {
 			shell_vitality = excluded.shell_vitality,
 			warp_scrambled = excluded.warp_scrambled,
 			hostiles_count = excluded.hostiles_count,
+			sync_hz = excluded.sync_hz,
 			state_json = excluded.state_json,
 			last_seen_at = excluded.last_seen_at,
 			updated_at = excluded.updated_at
@@ -579,7 +582,7 @@ func (m *MemoryDB) UpsertCharacterState(snapshot map[string]any) error {
 		floatPtr(vitals, "cargo_used"), floatPtr(vitals, "cargo_capacity"),
 		floatPtr(temp, "internal"), floatPtr(temp, "external"), strPtr(temp, "state"),
 		strPtr(shell, "condition"), intPtr(shell, "vitality"),
-		boolIntPtr(vitals, "warp_scrambled"), hostiles,
+		boolIntPtr(vitals, "warp_scrambled"), hostiles, floatPtr(syncMap, "hz"),
 		string(stateBytes), now, now,
 	)
 	return err
@@ -656,7 +659,7 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 			cargo_used, cargo_capacity,
 			temp_internal, temp_external, temp_state,
 			shell_condition, shell_vitality,
-			warp_scrambled, hostiles_count,
+			warp_scrambled, hostiles_count, sync_hz,
 			activity_status, activity_text, activity_source, activity_updated_at,
 			state_json, last_seen_at, updated_at
 		FROM characters
@@ -679,6 +682,7 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 			hullHP, hullDmg, fuel, fuelCap                   sql.NullFloat64
 			cap, capCap, pwrOut, pwrLoad                     sql.NullFloat64
 			cargoUsed, cargoCap, tempInt, tempExt            sql.NullFloat64
+			syncHz                                         sql.NullFloat64
 			tempState, shellCond, actUpdatedAt               sql.NullString
 		)
 		if err := rows.Scan(
@@ -690,7 +694,7 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 			&cargoUsed, &cargoCap,
 			&tempInt, &tempExt, &tempState,
 			&shellCond, &shellVit,
-			&warpScrambled, &hostiles,
+			&warpScrambled, &hostiles, &syncHz,
 			&actStatus, &actText, &actSource, &actUpdatedAt,
 			&stateJSON, &lastSeen, &updatedAt,
 		); err != nil {
@@ -729,6 +733,7 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 			"shell_vitality":      nullInt(shellVit),
 			"warp_scrambled":      nullBool(warpScrambled),
 			"hostiles_count":      hostiles,
+			"sync_hz":             nullFloat(syncHz),
 			"activity_status":     actStatus,
 			"activity_text":       actText,
 			"activity_source":     actSource,
@@ -743,6 +748,7 @@ func (m *MemoryDB) ListCharacters() ([]map[string]any, error) {
 
 func migrateCharactersSchema(conn *sql.DB) error {
 	return ensureTableColumns(conn, "characters", map[string]string{
+		"sync_hz":             "REAL",
 		"activity_status":     "TEXT NOT NULL DEFAULT ''",
 		"activity_text":       "TEXT NOT NULL DEFAULT ''",
 		"activity_source":     "TEXT NOT NULL DEFAULT ''",
