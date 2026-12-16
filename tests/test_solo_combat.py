@@ -331,3 +331,99 @@ def test_solo_combat_uses_thermal_salve_at_470k_and_gates_initial_tdot(monkeypat
     assert res["salves_used"] == 1
     assert res["fire_max_dist_m"] == pytest.approx(11410.0)
     assert fired_at_dot and all(d >= 0.65 for d in fired_at_dot)
+
+
+def test_defend_run_evade_releases_active_leap_and_retries_on_leap_engaged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """defend._run_evade must disengage active Leap before calling set_flight_input/fly_to."""
+    sys.path.insert(0, str(REPO_ROOT / ".agents" / "skills" / "combat" / "scripts"))
+    import defend  # noqa: E402
+
+    clock = FakeClock()
+    monkeypatch.setattr(defend.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(defend.time, "sleep", clock.sleep)
+
+    # Case 1: mods reports Leap active=True -> deactivate_module called before set_flight_input/fly_to
+    calls: list[str] = []
+    leap_active = True
+
+    def fake_c1(cmd: str, args: dict[str, Any] | None = None, **_kw: Any) -> dict[str, Any]:
+        nonlocal leap_active
+        calls.append(cmd)
+        if cmd == "list_modules":
+            return {"ship_powered": True, "modules": [{"module_id": 9001, "type_name": "Leap", "online": True, "active": leap_active}]}
+        if cmd == "deactivate_module":
+            assert (args or {}).get("module_id") == 9001
+            leap_active = False
+            return {"active": False}
+        if cmd == "get_ship_state":
+            return {"position": [0.0, 0.0, 0.0]}
+        if cmd == "get_direction":
+            return {"direction": [1.0, 0.0, 0.0], "ahead": -1.0, "angle_off_nose": 180.0}
+        if cmd in ("set_flight_input", "fly_to"):
+            assert leap_active is False, f"{cmd} called while Leap still active"
+            return {}
+        if cmd == "get_vitals":
+            return {"capacitor": 200.0}
+        if cmd == "look_around":
+            return {"looks": []}
+        if cmd == "list_ships":
+            return {"ships": []}
+        return {}
+
+    monkeypatch.setattr(defend, "_c", fake_c1)
+    res1 = defend._run_evade(
+        character="Scetrov",
+        program="ghost-reaper",
+        cli=None,
+        leap_id=9001,
+        ships=[{"ball_id": "777", "type_name": "Caird", "attacking_me": True, "distance": 13000.0}],
+        max_seconds=5.0,
+        mods={"ship_powered": True, "modules": [{"module_id": 9001, "type_name": "Leap", "online": True, "active": True}]},
+    )
+    assert res1["outcome"] == "escaped"
+    assert "released active Leap before evade" in res1["notes"]
+    assert calls.index("deactivate_module") < calls.index("set_flight_input")
+
+    # Case 2: stale mods had active=False, but game raises "The Leap is engaged" on set_flight_input -> releases & retries
+    leap_active2 = True
+    flight_attempts = 0
+    fly_to_calls = 0
+
+    def fake_c2(cmd: str, args: dict[str, Any] | None = None, **_kw: Any) -> dict[str, Any]:
+        nonlocal leap_active2, flight_attempts, fly_to_calls
+        if cmd == "list_modules":
+            return {"ship_powered": True, "modules": [{"module_id": 9001, "type_name": "Leap", "online": True, "active": leap_active2}]}
+        if cmd == "deactivate_module":
+            leap_active2 = False
+            return {"active": False}
+        if cmd == "get_ship_state":
+            return {"position": [0.0, 0.0, 0.0]}
+        if cmd == "get_direction":
+            return {"direction": [1.0, 0.0, 0.0], "ahead": -1.0, "angle_off_nose": 180.0}
+        if cmd == "set_flight_input":
+            flight_attempts += 1
+            if leap_active2:
+                raise aoo.GameError("The Leap is engaged: release it with stop or deactivate_module")
+            return {}
+        if cmd == "fly_to":
+            fly_to_calls += 1
+            assert leap_active2 is False
+            return {}
+        if cmd == "list_ships":
+            return {"ships": []}
+        return {}
+
+    monkeypatch.setattr(defend, "_c", fake_c2)
+    res2 = defend._run_evade(
+        character="Scetrov",
+        program="ghost-reaper",
+        cli=None,
+        leap_id=9001,
+        ships=[{"ball_id": "777", "type_name": "Caird", "attacking_me": True, "distance": 13000.0}],
+        max_seconds=5.0,
+        mods={"ship_powered": True, "modules": [{"module_id": 9001, "type_name": "Leap", "online": True, "active": False}]},
+    )
+    assert res2["outcome"] == "escaped"
+    assert flight_attempts == 3  # initial failure + retry + finally cleanup
+    assert fly_to_calls == 1
+    assert "released active Leap before evade" in res2["notes"]

@@ -45,7 +45,8 @@ func isAlertGameEvent(evName string) bool {
 		"status_effect_armed",
 		"status_effect_triggered",
 		"status_effect_disarmed",
-		"shell_injured":
+		"shell_injured",
+		"jumped":
 		return true
 	default:
 		return false

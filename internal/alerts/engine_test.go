@@ -462,3 +462,87 @@ func TestRespawnDoesNotAlertOrSteerAndClearsPriorHazards(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestStrainTransientStargateJumpSuppressed(t *testing.T) {
+	now := time.Date(2026, 12, 15, 20, 44, 0, 0, time.UTC)
+	eng := NewEngine(EngineConfig{NowFn: func() time.Time { return now }})
+
+	snapA := baseSnapshot("ship-1", 100, 200, 500, 0, true)
+	snapA["solar_system_id"] = "30019794"
+	eng.HandleSnapshot("101", "Pilot01", snapA)
+
+	// Transient jump-tunnel temporal_drift armed event must NOT immediately alert at t=0.
+	eng.HandleLiveEvent("101", "Pilot01", LiveEvent{
+		Event:   "status_effect_armed",
+		Payload: map[string]any{"effect": "temporal_drift"},
+	})
+	st, _ := eng.GetState("101")
+	if len(st.Alerts) != 0 {
+		t.Fatalf("expected transient jump strain not to alert immediately, got %+v", st.Alerts)
+	}
+
+	// Completing the jump (either via jumped event or solar_system_id change + armed=false) keeps strain clear.
+	now = now.Add(5 * time.Second)
+	eng.HandleLiveEvent("101", "Pilot01", LiveEvent{Event: "jumped"})
+	snapB := baseSnapshot("ship-1", 100, 200, 500, 0, true)
+	snapB["solar_system_id"] = "30019793"
+	snapB["shell"].(map[string]any)["effects"] = []any{
+		map[string]any{"key": "temporal_drift", "armed": false, "triggered": false, "immune": false, "grace": 0.0},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snapB)
+	st, _ = eng.GetState("101")
+	if len(st.Alerts) != 0 {
+		t.Fatalf("expected zero alerts after post-jump clear snapshot, got %+v", st.Alerts)
+	}
+
+	// Sustained low-grace strain >= 10s DOES trigger Yellow Strain.
+	snapB["shell"].(map[string]any)["effects"] = []any{
+		map[string]any{"key": "temporal_drift", "armed": true, "triggered": false, "immune": false, "grace": 0.05},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snapB)
+	st, _ = eng.GetState("101")
+	if len(st.Alerts) != 0 {
+		t.Fatalf("expected no alert yet at 0s sustained low-grace strain, got %+v", st.Alerts)
+	}
+	now = now.Add(11 * time.Second)
+	eng.HandleSnapshot("101", "Pilot01", snapB)
+	st, _ = eng.GetState("101")
+	if st.HighestTier != TierYellow || len(st.Alerts) != 1 || st.Alerts[0].Hazard != HazardStrain {
+		t.Fatalf("expected Yellow Strain after >=10s sustained exposure, got %+v", st)
+	}
+
+	// Higher grace (>= 0.15) triggers Yellow Strain immediately without waiting 10s.
+	eng.HandleLiveEvent("101", "Pilot01", LiveEvent{Event: "jumped"})
+	now = now.Add(10 * time.Second)
+	snapClear := baseSnapshot("ship-1", 100, 200, 500, 0, true)
+	snapClear["solar_system_id"] = "30019795"
+	eng.HandleSnapshot("101", "Pilot01", snapClear)
+	snapHigh := baseSnapshot("ship-1", 100, 200, 500, 0, true)
+	snapHigh["solar_system_id"] = "30019795"
+	snapHigh["shell"].(map[string]any)["effects"] = []any{
+		map[string]any{"key": "temporal_drift", "armed": true, "triggered": false, "immune": false, "grace": 0.20},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snapHigh)
+	st, _ = eng.GetState("101")
+	if st.HighestTier != TierYellow || len(st.Alerts) != 1 || st.Alerts[0].Hazard != HazardStrain {
+		t.Fatalf("expected immediate Yellow Strain at grace=0.20, got %+v", st)
+	}
+}
+
+func TestCombatLiveEventDetailSurfaced(t *testing.T) {
+	now := time.Date(2026, 12, 15, 21, 19, 5, 0, time.UTC)
+	eng := NewEngine(EngineConfig{NowFn: func() time.Time { return now }})
+
+	eng.HandleSnapshot("101", "Pilot01", baseSnapshot("ship-1", 100, 200, 500, 0, false))
+	eng.HandleLiveEvent("101", "Pilot01", LiveEvent{
+		Event:   "attacked_by",
+		Payload: map[string]any{"attacker_name": "Caird"},
+	})
+	st, _ := eng.GetState("101")
+	if st.HighestTier != TierBlack || len(st.Alerts) != 1 || st.Alerts[0].Hazard != HazardCombat {
+		t.Fatalf("expected Black Combat alert, got %+v", st)
+	}
+	if !strings.Contains(st.Alerts[0].Detail, "Event attacked_by: Caird") {
+		t.Fatalf("expected live event detail in combat alert, got %q", st.Alerts[0].Detail)
+	}
+}

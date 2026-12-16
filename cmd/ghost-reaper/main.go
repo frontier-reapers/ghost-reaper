@@ -196,6 +196,21 @@ func runServe(args []string) int {
 		col.SetAlertHooks(alertEngine.HandleSnapshot, alertEngine.HandleLiveEvent)
 		col.Start()
 		defer col.Stop()
+		runnerMgr.SetClientConnectedCheck(func(charName string) bool {
+			chars, err := store.ListCharacters()
+			if err != nil {
+				return true
+			}
+			target := strings.TrimSpace(charName)
+			for _, ch := range chars {
+				name, _ := ch["character_name"].(string)
+				if strings.EqualFold(strings.TrimSpace(name), target) {
+					conn, _ := ch["connected"].(bool)
+					return conn
+				}
+			}
+			return true
+		})
 	}
 	runnerMgr.SetTokenUsageCallback(func(rec runner.TokenUsageRecord) {
 		if _, err := store.RecordTokenUsage(db.TokenUsageInput{

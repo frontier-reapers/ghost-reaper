@@ -51,8 +51,7 @@ Ghost Reaper separates **local telemetry/memory** from **optional agent executio
 Download the binary for your OS plus `SHA256SUMS.txt` and `SHA3-256SUMS.txt` from the GitHub **Releases** page into the same folder:
 
 - **Windows (64-bit):** `ghost-reaper-windows-amd64.exe`
-- **macOS (Apple Silicon, best-effort):** `ghost-reaper-darwin-arm64`
-- **macOS (Intel, best-effort):** `ghost-reaper-darwin-amd64`
+- **macOS (Intel build; also runs on Apple Silicon via Rosetta 2, best-effort):** `ghost-reaper-darwin-amd64`
 - **Linux (x86_64, best-effort):** `ghost-reaper-linux-amd64`
 - **Linux (ARM64, best-effort):** `ghost-reaper-linux-arm64`
 
@@ -75,8 +74,8 @@ Get-Content .\SHA3-256SUMS.txt | Select-String "ghost-reaper-windows-amd64.exe"
 **macOS / Linux:**
 ```bash
 # macOS
-shasum -a 256 ghost-reaper-darwin-arm64 && grep ghost-reaper-darwin-arm64 SHA256SUMS.txt
-openssl dgst -sha3-256 ghost-reaper-darwin-arm64 && grep ghost-reaper-darwin-arm64 SHA3-256SUMS.txt
+shasum -a 256 ghost-reaper-darwin-amd64 && grep ghost-reaper-darwin-amd64 SHA256SUMS.txt
+openssl dgst -sha3-256 ghost-reaper-darwin-amd64 && grep ghost-reaper-darwin-amd64 SHA3-256SUMS.txt
 
 # Linux
 sha256sum --ignore-missing -c SHA256SUMS.txt
@@ -93,8 +92,8 @@ gh attestation verify ./ghost-reaper-windows-amd64.exe --repo Scetrov/ghost-reap
 - **Windows:** Double-click `ghost-reaper-windows-amd64.exe` (if SmartScreen prompts for an unsigned binary, verify hashes/provenance first, then click **More info → Run anyway**).
 - **macOS / Linux:**
   ```bash
-  chmod +x ./ghost-reaper-darwin-arm64   # or ./ghost-reaper-linux-amd64
-  ./ghost-reaper-darwin-arm64
+  chmod +x ./ghost-reaper-darwin-amd64   # or ./ghost-reaper-linux-amd64
+  ./ghost-reaper-darwin-amd64
   ```
   *(On macOS, Gatekeeper will prompt for unsigned binaries under **System Settings → Privacy & Security**.)*
 

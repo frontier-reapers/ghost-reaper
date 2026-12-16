@@ -401,6 +401,62 @@ def _run_fight(
     return {"outcome": outcome, "kills": kills, "notes": notes}
 
 
+def _find_active_leap_ids(modules_payload: dict[str, Any], leap_id: str | int | None = None) -> list[Any]:
+    ids: list[Any] = []
+    for m in modules_payload.get("modules") or []:
+        if not isinstance(m, dict) or not m.get("active"):
+            continue
+        tname = str(m.get("type_name") or "").strip().lower()
+        mid = m.get("module_id")
+        if mid is not None and (tname == "leap" or (leap_id is not None and str(mid) == str(leap_id))):
+            ids.append(mid)
+    return ids
+
+
+def _release_active_leap(
+    *,
+    leap_id: str | int | None,
+    character: str | None,
+    program: str | None,
+    cli: str | None,
+    session: GhostSession | None = None,
+) -> bool:
+    """Deactivate any active Leap module (falling back to stop) and wait up to 2s for commit."""
+    released = False
+    try:
+        cur_mods = _c("list_modules", character=character, program=program, cli=cli, session=session)
+    except GameError:
+        cur_mods = {"modules": []}
+    active_ids = _find_active_leap_ids(cur_mods, leap_id=leap_id)
+    target_ids = active_ids or ([leap_id] if leap_id is not None else [])
+    for mid in target_ids:
+        try:
+            _c("deactivate_module", {"module_id": mid}, character=character, program=program, cli=cli, session=session)
+            released = True
+        except GameError:
+            try:
+                _c("stop", character=character, program=program, cli=cli, session=session)
+                released = True
+            except GameError:
+                pass
+    if not target_ids and not active_ids:
+        try:
+            _c("stop", character=character, program=program, cli=cli, session=session)
+            released = True
+        except GameError:
+            pass
+    wait_until = time.monotonic() + 2.0
+    while time.monotonic() < wait_until:
+        try:
+            cur_mods = _c("list_modules", character=character, program=program, cli=cli, session=session)
+            if not _find_active_leap_ids(cur_mods, leap_id=leap_id):
+                break
+        except GameError:
+            break
+        time.sleep(0.25)
+    return released
+
+
 def _run_evade(
     *,
     character: str | None,
@@ -420,6 +476,16 @@ def _run_evade(
     prio_id = str(prio["ball_id"]) if prio and prio.get("ball_id") else None
 
     try:
+        mod_snapshot = mods
+        if mod_snapshot is None:
+            try:
+                mod_snapshot = _c("list_modules", character=character, program=program, cli=cli, session=session)
+            except GameError:
+                mod_snapshot = {"modules": []}
+        if _find_active_leap_ids(mod_snapshot, leap_id=leap_id):
+            if _release_active_leap(leap_id=leap_id, character=character, program=program, cli=cli, session=session):
+                notes.append("released active Leap before evade")
+
         ship = _c("get_ship_state", character=character, program=program, cli=cli, session=session)
         pos = ship.get("position") or [0.0, 0.0, 0.0]
         away = [1.0, 0.0, 0.0]
@@ -434,14 +500,22 @@ def _run_evade(
                 pass
 
         escape_pt = [float(pos[0]) + away[0] * 120000.0, float(pos[1]) + away[1] * 120000.0, float(pos[2]) + away[2] * 120000.0]
-        _c("set_flight_input", ZERO_INPUT, character=character, program=program, cli=cli, session=session)
-        _c(
+
+        def _flight_with_leap_retry(cmd: str, args: dict[str, Any]) -> None:
+            try:
+                _c(cmd, args, character=character, program=program, cli=cli, session=session)
+            except GameError as exc:
+                if "leap is engaged" not in str(exc).lower():
+                    raise
+                if _release_active_leap(leap_id=leap_id, character=character, program=program, cli=cli, session=session):
+                    if "released active Leap before evade" not in notes:
+                        notes.append("released active Leap before evade")
+                _c(cmd, args, character=character, program=program, cli=cli, session=session)
+
+        _flight_with_leap_retry("set_flight_input", ZERO_INPUT)
+        _flight_with_leap_retry(
             "fly_to",
             {"x": escape_pt[0], "y": escape_pt[1], "z": escape_pt[2], "distance": 100.0, "go_around": False},
-            character=character,
-            program=program,
-            cli=cli,
-            session=session,
         )
         notes.append("aligned directly away from threat")
 

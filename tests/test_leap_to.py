@@ -174,3 +174,59 @@ def test_main_returns_exit_code_2_on_preflight_failure(
 
     assert rc == 2
     assert payload["abort_reason"].startswith("missing_leap_boosters:")
+
+
+def test_leap_to_sets_timeout_abort_reason_when_deadline_expires(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = {"t": 1000.0}
+
+    def fake_time() -> float:
+        return now["t"]
+
+    def fake_sleep(secs: float) -> None:
+        now["t"] += max(0.5, float(secs))
+
+    monkeypatch.setattr(leap_to.time, "time", fake_time)
+    monkeypatch.setattr(leap_to.time, "sleep", fake_sleep)
+
+    def fake_c(cmd: str, args: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        if cmd == "get_view":
+            return {"view": "inflight"}
+        if cmd == "get_direction":
+            return {"distance": 559886.9, "angle_off_nose": 0.0}
+        if cmd == "list_modules":
+            return {
+                "ship_powered": True,
+                "modules": [
+                    {"module_id": 10, "type_name": "Leap", "online": True, "active": False},
+                    {"module_id": 11, "type_name": "Leap Booster", "online": True, "active": False},
+                ],
+            }
+        if cmd == "get_ship_state":
+            return {"speed": 0.0, "max_speed": 77.7}
+        if cmd == "list_ships":
+            return {"ships": []}
+        if cmd == "get_temperature":
+            return {"external": 150.0, "internal": 200.0, "overheat_at": 500.0, "state": "nominal"}
+        if cmd == "get_vitals":
+            return {"capacitor": 90.0, "fuel": 478.2, "fuel_capacity": 499.5}
+        if cmd == "get_flight_input":
+            return {"guided": {"flight": True}}
+        return {}
+
+    monkeypatch.setattr(leap_to, "_c", fake_c)
+
+    res = leap_to.leap_to(
+        character="Scetrov",
+        program="ghost-reaper",
+        ball_id="9223372036846203427",
+        xyz=None,
+        stop_distance=5000.0,
+        final_distance=1000.0,
+        max_seconds=3,
+        cap_floor_gj=75.0,
+        cap_resume_gj=105.0,
+    )
+
+    assert res["abort_reason"] is not None
+    assert str(res["abort_reason"]).startswith("timeout:")
+    assert "559887 m remaining" in str(res["abort_reason"])

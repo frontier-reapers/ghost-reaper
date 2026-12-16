@@ -427,6 +427,8 @@ def leap_to(
                 pass
 
     final_dist, _ = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
+    if abort_reason is None and time.time() >= deadline and final_dist > final_distance + 100.0:
+        abort_reason = f"timeout: exceeded max_seconds ({max_seconds}s) with {final_dist:.0f} m remaining"
     try:
         end_vitals = _c("get_vitals", character=character, program=program)
         last_fuel = float(end_vitals.get("fuel") or 0.0)

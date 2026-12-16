@@ -41,6 +41,14 @@ func TestHelperProcess(t *testing.T) {
 	case "agy_steer_wait":
 		fmt.Println(`{"event":"init","init":{"model":"steer-test"}}`)
 		time.Sleep(30 * time.Second)
+	case "agy_steer_tokens_t1":
+		fmt.Println(`{"event":"init","conversation_id":"conv-steer-tok-1","init":{"cwd":"."}}`)
+		fmt.Println(`{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","duration_seconds":0.5,"usage":{"input_tokens":1000,"output_tokens":100,"cache_read_tokens":5000,"thinking_tokens":50}}}`)
+		time.Sleep(30 * time.Second)
+	case "agy_steer_tokens_t2":
+		fmt.Println(`{"event":"init","conversation_id":"conv-steer-tok-1","init":{"cwd":"."}}`)
+		fmt.Println(`{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","duration_seconds":0.5,"usage":{"input_tokens":400,"output_tokens":60,"cache_read_tokens":2000,"thinking_tokens":20}}}`)
+		fmt.Println(`{"event":"result","result":{"status":"SUCCESS","response":"Done after steer","usage":{"input_tokens":1400,"output_tokens":160,"cache_read_tokens":7000,"thinking_tokens":70}}}`)
 	case "sleep":
 		fmt.Println(`{"type":"init","model":"sleep-model"}`)
 		time.Sleep(30 * time.Second)
@@ -1456,5 +1464,124 @@ func TestSteerCharacterInterruptsRunsReflexAndResumesPreservingRalph(t *testing.
 	defer pmu.Unlock()
 	if len(seenPrompts) < 2 || !strings.Contains(seenPrompts[1], "defend.py destroyed 1 Mycena") {
 		t.Fatalf("expected resumed turn 2 prompt to carry reflex output, got %+v", seenPrompts)
+	}
+}
+
+func TestAgyNativeResumeSteerTokenDeduplication(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	logDir := filepath.Join(t.TempDir(), "run-logs")
+	mgr := NewManager(t.TempDir(), logDir, nil)
+	mgr.ralphRestartDelay = 0
+	mgr.resolveFn = func(spec RunnerSpec) (string, string, bool) {
+		if spec.ID == "agy" {
+			return exe, "test-1.0", true
+		}
+		return "", "", false
+	}
+	mgr.cmdFn = func(spec RunnerSpec, binPath, prompt string, opts RunOptions, cwd string) *exec.Cmd {
+		cmd := exec.Command(exe, "-test.run=TestHelperProcess", "--", prompt)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GHOST_REAPER_TEST_HELPER=agy_steer_tokens_t1")
+		configureCmd(cmd)
+		return cmd
+	}
+	mgr.resumeCmdFn = func(spec RunnerSpec, binPath, sessionID, prompt string, opts RunOptions, cwd string) *exec.Cmd {
+		cmd := exec.Command(exe, "-test.run=TestHelperProcess", "--", prompt)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GHOST_REAPER_TEST_HELPER=agy_steer_tokens_t2")
+		configureCmd(cmd)
+		return cmd
+	}
+
+	var mu sync.Mutex
+	var recs []TokenUsageRecord
+	mgr.SetTokenUsageCallback(func(rec TokenUsageRecord) {
+		mu.Lock()
+		recs = append(recs, rec)
+		mu.Unlock()
+	})
+
+	run, err := mgr.StartRun(StartRequest{
+		RunnerID:        "agy",
+		Prompt:          "Mine {{character}}",
+		CharacterName:   "Pilot01",
+		SkipPermissions: true,
+		RalphLoop:       false,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	t.Cleanup(func() { _, _ = mgr.StopRun(run.ID) })
+
+	// Wait until turn 1 step usage is recorded before steering.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cur, ok := mgr.GetRun(run.ID); ok && cur.TokensIn == 1000 && cur.SessionID == "conv-steer-tok-1" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cur, ok := mgr.GetRun(run.ID)
+	if !ok || cur.TokensIn != 1000 {
+		t.Fatalf("expected turn 1 TokensIn=1000 before steer, got %+v", cur)
+	}
+
+	if _, err := mgr.SteerCharacter(SteerRequest{
+		CharacterName: "Pilot01",
+		HighestTier:   "yellow",
+		Summary:       "YELLOW: heat(yellow)",
+		Prompt:        "Move to shade",
+	}); err != nil {
+		t.Fatalf("SteerCharacter: %v", err)
+	}
+
+	finalRun := waitRunDone(t, mgr, run.ID, 1)
+	if finalRun.TokensIn != 1400 || finalRun.TokensOut != 160 || finalRun.TokensCached != 7000 || finalRun.TokensThinking != 70 {
+		t.Fatalf("expected deduplicated cumulative tokens 1400/160/7000/70, got %d/%d/%d/%d",
+			finalRun.TokensIn, finalRun.TokensOut, finalRun.TokensCached, finalRun.TokensThinking)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var sumIn, sumOut, sumCached, sumThink int64
+	for _, r := range recs {
+		sumIn += r.TokensIn
+		sumOut += r.TokensOut
+		sumCached += r.TokensCached
+		sumThink += r.TokensThinking
+	}
+	if sumIn != 1400 || sumOut != 160 || sumCached != 7000 || sumThink != 70 {
+		t.Fatalf("expected TokenUsageCallback deltas to sum to 1400/160/7000/70, got %d/%d/%d/%d", sumIn, sumOut, sumCached, sumThink)
+	}
+}
+
+func TestManagerRalphLoopStopsWhenClientDisconnected(t *testing.T) {
+	mgr := newTestManager(t, "stream")
+	mgr.ralphRestartDelay = 10 * time.Millisecond
+	mgr.SetClientConnectedCheck(func(charName string) bool {
+		return !strings.EqualFold(charName, "Pilot01")
+	})
+
+	run, err := mgr.StartRun(StartRequest{
+		RunnerID:      "agy",
+		Prompt:        "Patrol {{character}}",
+		CharacterName: "Pilot01",
+		RalphLoop:     true,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+
+	finalRun := waitRunDone(t, mgr, run.ID, 1)
+	if finalRun.RalphRestarts != 0 {
+		t.Fatalf("expected 0 RalphRestarts when client disconnected, got %d", finalRun.RalphRestarts)
+	}
+	if finalRun.RalphLoopActive {
+		t.Fatalf("expected RalphLoopActive false when client disconnected, got %+v", finalRun)
+	}
+	if !strings.Contains(strings.ToLower(finalRun.RalphStopReason), "disconnected") {
+		t.Fatalf("expected RalphStopReason to mention disconnected, got %q", finalRun.RalphStopReason)
 	}
 }

@@ -209,11 +209,12 @@ func (rs *runState) cancelRalphLocked(reason string) {
 
 // Manager detects installed CLI runners, manages subprocess lifecycles, and streams NDJSON events.
 type Manager struct {
-	defaultCwd   string
-	logDir       string
-	publish      func(map[string]any)
-	onTokenUsage func(TokenUsageRecord)
-	mcpProvider  func() ([]MCPServerConfig, error)
+	defaultCwd        string
+	logDir            string
+	publish           func(map[string]any)
+	onTokenUsage      func(TokenUsageRecord)
+	mcpProvider       func() ([]MCPServerConfig, error)
+	clientConnectedFn func(charName string) bool
 
 	mu            sync.Mutex
 	closing       bool
@@ -247,6 +248,20 @@ func (m *Manager) SetMCPServersProvider(fn func() ([]MCPServerConfig, error)) {
 	m.mu.Lock()
 	m.mcpProvider = fn
 	m.mu.Unlock()
+}
+
+// SetClientConnectedCheck registers a predicate reporting whether the game client for charName is currently connected.
+func (m *Manager) SetClientConnectedCheck(fn func(charName string) bool) {
+	m.mu.Lock()
+	m.clientConnectedFn = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) getClientConnectedCheck() func(charName string) bool {
+	m.mu.Lock()
+	fn := m.clientConnectedFn
+	m.mu.Unlock()
+	return fn
 }
 
 // SetExtraEnv configures environment variable overrides (KEY=VALUE) injected into all runner subprocesses.
@@ -1036,6 +1051,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 
 		window, maxStops, restartDelay := m.ralphConfig()
 		closing := m.isClosing()
+		clientCheck := m.getClientConnectedCheck()
 
 		rs.mu.Lock()
 		wasStopped := rs.stopManually || closing
@@ -1185,10 +1201,12 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 								rs.summary.CommandPreview = cmdPreview
 								rs.summary.TurnCount++
 								rs.turnStartIdx = len(rs.events)
-								rs.turnIn = 0
-								rs.turnOut = 0
-								rs.turnCached = 0
-								rs.turnThinking = 0
+								if !(usedNativeResume && spec.ID == "agy") {
+									rs.turnIn = 0
+									rs.turnOut = 0
+									rs.turnCached = 0
+									rs.turnThinking = 0
+								}
 								turnNum := rs.summary.TurnCount
 								rs.mu.Unlock()
 
@@ -1251,41 +1269,47 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 		}
 
 		if !skipRalph && !wasStopped && !turnInterrupted && turnPermDenied == "" && rs.summary.RalphLoopActive {
-			now := m.now()
-			pruned := rs.ralphStopTimes[:0]
-			for _, t := range rs.ralphStopTimes {
-				if now.Sub(t) <= window {
-					pruned = append(pruned, t)
-				}
-			}
-			pruned = append(pruned, now)
-			rs.ralphStopTimes = pruned
-			ralphStopsInWindow = len(pruned)
-
-			if ralphStopsInWindow >= maxStops {
-				ralphTermReason = fmt.Sprintf(
-					"Terminated: agent stopped %d times within %s",
-					ralphStopsInWindow,
-					formatDurationShort(window),
-				)
+			if clientCheck != nil && strings.TrimSpace(rs.summary.CharacterName) != "" && !clientCheck(rs.summary.CharacterName) {
+				ralphTermReason = fmt.Sprintf("Terminated: game client for %s is disconnected", rs.summary.CharacterName)
 				rs.cancelRalphLocked(ralphTermReason)
 				terminatedByRalph = true
 			} else {
-				shouldRestart = true
-				nextRestartNum = rs.summary.RalphRestarts + 1
-				restartReason = classifyRalphRestartReason(status, exitCode, rs.lastTurnText)
-				rs.summary.RalphLastReason = restartReason
-				reasons := append(rs.summary.RalphRestartReasons, restartReason)
-				if len(reasons) > 10 {
-					reasons = reasons[len(reasons)-10:]
+				now := m.now()
+				pruned := rs.ralphStopTimes[:0]
+				for _, t := range rs.ralphStopTimes {
+					if now.Sub(t) <= window {
+						pruned = append(pruned, t)
+					}
 				}
-				rs.summary.RalphRestartReasons = reasons
-				rs.lastTurnText = ""
-				origPrompt = rs.summary.Prompt
-				cwd = rs.summary.WorkingDir
-				binPath = rs.ralphBinPath
-				opts = rs.ralphOpts
-				cancelCh = rs.ralphCancelCh
+				pruned = append(pruned, now)
+				rs.ralphStopTimes = pruned
+				ralphStopsInWindow = len(pruned)
+
+				if ralphStopsInWindow >= maxStops {
+					ralphTermReason = fmt.Sprintf(
+						"Terminated: agent stopped %d times within %s",
+						ralphStopsInWindow,
+						formatDurationShort(window),
+					)
+					rs.cancelRalphLocked(ralphTermReason)
+					terminatedByRalph = true
+				} else {
+					shouldRestart = true
+					nextRestartNum = rs.summary.RalphRestarts + 1
+					restartReason = classifyRalphRestartReason(status, exitCode, rs.lastTurnText)
+					rs.summary.RalphLastReason = restartReason
+					reasons := append(rs.summary.RalphRestartReasons, restartReason)
+					if len(reasons) > 10 {
+						reasons = reasons[len(reasons)-10:]
+					}
+					rs.summary.RalphRestartReasons = reasons
+					rs.lastTurnText = ""
+					origPrompt = rs.summary.Prompt
+					cwd = rs.summary.WorkingDir
+					binPath = rs.ralphBinPath
+					opts = rs.ralphOpts
+					cancelCh = rs.ralphCancelCh
+				}
 			}
 		}
 
@@ -1579,8 +1603,16 @@ func (m *Manager) recordEventEffects(rs *runState, ev StreamEvent) {
 
 	rs.mu.Lock()
 	runID = rs.summary.ID
-	if ev.SessionID != "" && rs.summary.SessionID == "" {
-		rs.summary.SessionID = ev.SessionID
+	if ev.SessionID != "" {
+		if rs.summary.SessionID == "" {
+			rs.summary.SessionID = ev.SessionID
+		} else if ev.SessionID != rs.summary.SessionID {
+			rs.summary.SessionID = ev.SessionID
+			rs.turnIn = 0
+			rs.turnOut = 0
+			rs.turnCached = 0
+			rs.turnThinking = 0
+		}
 	}
 	if ev.Model != "" && rs.summary.Model == "" {
 		rs.summary.Model = ev.Model
@@ -1842,10 +1874,12 @@ func (m *Manager) ReplyRun(id string, req ReplyRequest) (*RunSummary, error) {
 	rs.stopManually = false
 	rs.cmd = cmd
 	rs.mcpCleanup = prepMCP.Cleanup
-	rs.turnIn = 0
-	rs.turnOut = 0
-	rs.turnCached = 0
-	rs.turnThinking = 0
+	if !(usedNativeResume && spec.ID == "agy") {
+		rs.turnIn = 0
+		rs.turnOut = 0
+		rs.turnCached = 0
+		rs.turnThinking = 0
+	}
 	rs.summary.TurnCount++
 	rs.summary.Status = "running"
 	rs.summary.SkipPermissions = skip

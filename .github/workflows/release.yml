@@ -92,13 +92,7 @@ jobs:
             cgo: "0"
             extra_ldflags: "-H=windowsgui"
             output: ghost-reaper-windows-amd64.exe
-          - os: macos-latest
-            goos: darwin
-            goarch: arm64
-            cgo: "1"
-            extra_ldflags: ""
-            output: ghost-reaper-darwin-arm64
-          - os: macos-latest
+          - os: macos-15-intel
             goos: darwin
             goarch: amd64
             cgo: "1"

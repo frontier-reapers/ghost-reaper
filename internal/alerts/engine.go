@@ -13,15 +13,17 @@ import (
 )
 
 const (
-	defaultAckTTL       = 180 * time.Second
-	maxAckTTL           = 600 * time.Second
-	steerDebounceWindow = 45 * time.Second
-	sunlightSustainDur  = 10 * time.Second
-	shellClearHystDur   = 6 * time.Second
-	combatClearHystDur  = 10 * time.Second
-	fuelClearHystDur    = 6 * time.Second
-	overloadClearHyst   = 6 * time.Second
-	eventLatchTTL       = 25 * time.Second
+	defaultAckTTL        = 180 * time.Second
+	maxAckTTL            = 600 * time.Second
+	steerDebounceWindow  = 45 * time.Second
+	sunlightSustainDur   = 10 * time.Second
+	strainSustainDur     = 10 * time.Second
+	strainImmediateGrace = 0.15
+	shellClearHystDur    = 6 * time.Second
+	combatClearHystDur   = 10 * time.Second
+	fuelClearHystDur     = 6 * time.Second
+	overloadClearHyst    = 6 * time.Second
+	eventLatchTTL        = 25 * time.Second
 )
 
 type steerStamp struct {
@@ -47,6 +49,7 @@ type charTracker struct {
 	prevHullDamage float64
 	hasPrevHull    bool
 	prevShipID     string
+	prevSystemID   string
 	acks           map[string]AckLease
 	lastSteered    map[string]steerStamp
 	autoSteer      bool
@@ -284,7 +287,12 @@ func (e *Engine) HandleLiveEvent(charID, charName string, ev LiveEvent) {
 		}
 		if hazard := hazardForShellEffect(eff); hazard != "" {
 			delete(ct.latched, hazard)
+			delete(ct.hotSince, hazard)
 		}
+
+	case "jumped":
+		delete(ct.latched, HazardStrain)
+		delete(ct.hotSince, HazardStrain)
 
 	case "shell_injured":
 		cause := strings.ToLower(strings.TrimSpace(strVal(ev.Payload["cause"])))
@@ -543,6 +551,18 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 		ct.prevHullDamage = 0
 	}
 
+	sysID := strVal(snap["solar_system_id"])
+	if sysID == "" && ship != nil {
+		sysID = strVal(ship["solar_system_id"])
+	}
+	if sysID != "" && sysID != ct.prevSystemID {
+		if ct.prevSystemID != "" {
+			delete(ct.latched, HazardStrain)
+			delete(ct.hotSince, HazardStrain)
+		}
+		ct.prevSystemID = sysID
+	}
+
 	// CLIENT HUNG (non-steerable dashboard alert)
 	hungCand := candidateAlert{hazard: HazardClientHung, steerable: false, canClear: true, source: source}
 	if hung, _ := snap["client_hung"].(bool); hung {
@@ -700,6 +720,21 @@ func (e *Engine) evalShellEffectLocked(ct *charTracker, hazard, label, effectKey
 	}
 
 	latched, hasLatched := ct.latched[hazard]
+	if hazard == HazardStrain {
+		if source == "telemetry" && shell != nil && !armed && !triggered && hasLatched && latched.tier == TierYellow {
+			delete(ct.latched, HazardStrain)
+			delete(ct.hotSince, HazardStrain)
+			hasLatched = false
+		}
+		if armed || (hasLatched && latched.tier == TierYellow) {
+			if _, ok := ct.hotSince[HazardStrain]; !ok {
+				ct.hotSince[HazardStrain] = now
+			}
+		} else {
+			delete(ct.hotSince, HazardStrain)
+		}
+	}
+
 	switch {
 	case triggered || (hasLatched && latched.tier == TierBlack) || (armed && vitality < 50.0):
 		cand.tier = TierBlack
@@ -709,6 +744,16 @@ func (e *Engine) evalShellEffectLocked(ct *charTracker, hazard, label, effectKey
 		cand.tier = TierRed
 		cand.title = label + " High"
 		cand.detail = fmt.Sprintf("effect=%s armed=%v grace=%.2f", effectKey, armed, grace)
+	case hazard == HazardStrain:
+		sustained := false
+		if since, ok := ct.hotSince[HazardStrain]; ok {
+			sustained = now.Sub(since) >= strainSustainDur
+		}
+		if (armed && grace >= strainImmediateGrace) || ((armed || (hasLatched && latched.tier == TierYellow)) && sustained) {
+			cand.tier = TierYellow
+			cand.title = label + " Armed"
+			cand.detail = fmt.Sprintf("effect=%s armed=%v grace=%.2f", effectKey, armed, grace)
+		}
 	case armed || hasLatched:
 		cand.tier = TierYellow
 		cand.title = label + " Armed"
@@ -836,6 +881,9 @@ func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsW
 		cand.detail = formatCombatDetail(attackingCount, targetingCount, closeHostiles, deltaHull, hullHP-hullDmg, hullHP, armed, threatNames)
 	}
 
+	if cand.tier != TierNone && hasLatched && attackingCount == 0 && targetingCount == 0 && closeHostiles == 0 && deltaHull == 0 && latched.detail != "" {
+		cand.detail += " (" + latched.detail + ")"
+	}
 	if underActiveThreat {
 		cand.canClear = false
 	}

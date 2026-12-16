@@ -164,6 +164,121 @@ def _wait_module_count(
     return _c("list_modules", character=character, program=program, server=server, cli=cli).get("modules", [])
 
 
+def _wait_exterior_install(
+    type_id: int,
+    before_ids: set[Any],
+    item_id: Any,
+    prev_qty: int,
+    *,
+    character: str | None,
+    program: str | None,
+    server: str | None,
+    cli: str | None,
+    timeout: float = 15.0,
+) -> list[dict[str, Any]]:
+    """Wait until a newly installed module appears in list_modules and cargo reflects consumption."""
+    deadline = time.time() + timeout
+    last_mods: list[dict[str, Any]] = []
+    while time.time() < deadline:
+        last_mods = _c("list_modules", character=character, program=program, server=server, cli=cli).get("modules", [])
+        mod_added = any(m.get("type_id") == type_id and m.get("module_id") not in before_ids for m in last_mods)
+        if mod_added:
+            cargo = _c("list_cargo", character=character, program=program, server=server, cli=cli).get("items", [])
+            matching = [it for it in cargo if str(it.get("item_id")) == str(item_id)]
+            cur_qty = sum(int(it.get("quantity") or 0) for it in matching)
+            if cur_qty < prev_qty or not matching:
+                return last_mods
+        time.sleep(0.8)
+    return last_mods or _c("list_modules", character=character, program=program, server=server, cli=cli).get("modules", [])
+
+
+def _relocate_exterior_module(
+    mod: dict[str, Any],
+    target_section_id: Any,
+    target_facing: str,
+    *,
+    character: str | None,
+    program: str | None,
+    server: str | None,
+    cli: str | None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str | None]:
+    """Uninstall an exterior module, reinstall on (target_section_id, target_facing), and online it."""
+    mod_id = mod["module_id"]
+    type_id = int(mod["type_id"])
+    _c("uninstall_module", {"module_id": mod_id}, character=character, program=program, server=server, cli=cli)
+    _wait_module_removed(mod_id, character=character, program=program, server=server, cli=cli)
+    modules = _c("list_modules", character=character, program=program, server=server, cli=cli).get("modules", [])
+    cargo_now = _c("list_cargo", character=character, program=program, server=server, cli=cli).get("items", [])
+    in_cargo = [it for it in cargo_now if str(it.get("item_id")) == str(mod_id)] or [
+        it for it in cargo_now if it.get("type_id") == type_id
+    ]
+    if not in_cargo:
+        return None, modules, "uninstalled module not found in cargo"
+    cargo_item = in_cargo[0]
+    cid = cargo_item["item_id"]
+    prev_qty = int(cargo_item.get("quantity") or 1)
+    occupied = _occupied_exterior_keys(modules)
+    cands = _find_exterior_spots(
+        cid,
+        target_section_id,
+        target_facing,
+        occupied,
+        character=character,
+        program=program,
+        server=server,
+        cli=cli,
+    )
+    if not cands:
+        return None, modules, f"no free {target_facing} spot on section {target_section_id}"
+    sp = cands[0]
+    before_ids = {m.get("module_id") for m in modules}
+    _c(
+        "install_exterior_module",
+        {
+            "item_id": cid,
+            "section_id": sp["section_id"],
+            "x": sp["x"],
+            "y": sp["y"],
+            "level": sp["level"],
+            "facing": sp["facing"],
+            "quarter_turns": sp.get("quarter_turns", 0),
+        },
+        character=character,
+        program=program,
+        server=server,
+        cli=cli,
+    )
+    modules = _wait_exterior_install(
+        type_id,
+        before_ids,
+        cid,
+        prev_qty,
+        character=character,
+        program=program,
+        server=server,
+        cli=cli,
+    )
+    new_mod = next((m for m in modules if m.get("type_id") == type_id and m.get("module_id") not in before_ids), None)
+    if new_mod is None:
+        new_mod = next((m for m in modules if str(m.get("module_id")) == str(cid)), None)
+    if new_mod is not None:
+        try:
+            _c(
+                "set_module_online",
+                {"module_id": new_mod["module_id"], "online": True},
+                character=character,
+                program=program,
+                server=server,
+                cli=cli,
+            )
+        except GameError as exc:
+            _log(f"Could not online relocated {new_mod.get('type_name')} ({new_mod.get('module_id')}): {exc}")
+        time.sleep(1.0)
+        modules = _c("list_modules", character=character, program=program, server=server, cli=cli).get("modules", [])
+        new_mod = next((m for m in modules if str(m.get("module_id")) == str(new_mod["module_id"])), new_mod)
+    return new_mod, modules, None
+
+
 def _wait_module_removed(
     module_id: Any,
     *,
@@ -282,67 +397,42 @@ def fit_creche_leap(
         modules = _wait_module_count(TYPE_LEAP, 1, character=character, program=program, server=server, cli=cli)
         actions.append(f"installed_leap:{leap_item_id}")
 
-    # 2. Relocate misaligned offline Thrusters (or Leap Boosters) onto ship-aft facing
+    # 2. Relocate misaligned offline Thrusters onto ship-aft facing
     if fix_thrusters and misaligned_thrusters:
         for tm in misaligned_thrusters:
-            _c("uninstall_module", {"module_id": tm["module_id"]}, character=character, program=program, server=server, cli=cli)
-            _wait_module_removed(tm["module_id"], character=character, program=program, server=server, cli=cli)
-            modules = _c("list_modules", character=character, program=program, server=server, cli=cli).get("modules", [])
-            cargo_now = _c("list_cargo", character=character, program=program, server=server, cli=cli).get("items", [])
-            thr_cargo = [it for it in cargo_now if it.get("type_id") == TYPE_THRUSTER]
-            if not thr_cargo:
-                break
-            tid = thr_cargo[0]["item_id"]
-            occupied = _occupied_exterior_keys(modules)
-            cands = _find_exterior_spots(
-                tid,
+            new_mod, modules, err = _relocate_exterior_module(
+                tm,
                 prop_sec_id,
                 chosen_facing,
-                occupied,
                 character=character,
                 program=program,
                 server=server,
                 cli=cli,
             )
-            if not cands:
-                return 2, {"status": "no_thruster_aft_spot", "abort_reason": f"No free {chosen_facing} spot for Thruster"}
-            sp = cands[0]
-            before_cnt = sum(1 for m in modules if m.get("type_id") == TYPE_THRUSTER)
-            _c(
-                "install_exterior_module",
-                {
-                    "item_id": tid,
-                    "section_id": sp["section_id"],
-                    "x": sp["x"],
-                    "y": sp["y"],
-                    "level": sp["level"],
-                    "facing": sp["facing"],
-                    "quarter_turns": sp.get("quarter_turns", 0),
-                },
-                character=character,
-                program=program,
-                server=server,
-                cli=cli,
-            )
-            modules = _wait_module_count(
-                TYPE_THRUSTER,
-                before_cnt + 1,
-                character=character,
-                program=program,
-                server=server,
-                cli=cli,
-            )
-            actions.append(f"relocated_thruster:{tid}->{chosen_facing}")
+            if err:
+                if "no free" in err:
+                    return 2, {"status": "no_thruster_aft_spot", "abort_reason": f"No free {chosen_facing} spot for Thruster"}
+                break
+            if new_mod is not None:
+                actions.append(f"relocated_thruster:{new_mod['module_id']}->{chosen_facing}")
 
     # 3. Fit missing Leap Boosters on ship-aft facing
     existing_boosters = [m for m in modules if m.get("type_id") == TYPE_LEAP_BOOSTER]
     to_fit = max(0, target_boosters - len(existing_boosters))
+    used_single_booster_ids: set[Any] = set()
     for _ in range(to_fit):
         cargo_now = _c("list_cargo", character=character, program=program, server=server, cli=cli).get("items", [])
-        b_cargo = [it for it in cargo_now if it.get("type_id") == TYPE_LEAP_BOOSTER]
+        b_cargo = [
+            it
+            for it in cargo_now
+            if it.get("type_id") == TYPE_LEAP_BOOSTER
+            and int(it.get("quantity") or 1) > 0
+            and it.get("item_id") not in used_single_booster_ids
+        ]
         if not b_cargo:
             break
         bid = b_cargo[0]["item_id"]
+        prev_qty = int(b_cargo[0].get("quantity") or 1)
         occupied = _occupied_exterior_keys(modules)
         cands = _find_exterior_spots(
             bid,
@@ -357,7 +447,7 @@ def fit_creche_leap(
         if not cands:
             return 2, {"status": "no_booster_aft_spot", "abort_reason": f"No free {chosen_facing} spot for Leap Booster"}
         sp = cands[0]
-        before_cnt = sum(1 for m in modules if m.get("type_id") == TYPE_LEAP_BOOSTER)
+        before_ids = {m.get("module_id") for m in modules}
         _c(
             "install_exterior_module",
             {
@@ -374,9 +464,13 @@ def fit_creche_leap(
             server=server,
             cli=cli,
         )
-        modules = _wait_module_count(
+        if prev_qty <= 1:
+            used_single_booster_ids.add(bid)
+        modules = _wait_exterior_install(
             TYPE_LEAP_BOOSTER,
-            before_cnt + 1,
+            before_ids,
+            bid,
+            prev_qty,
             character=character,
             program=program,
             server=server,
@@ -401,8 +495,81 @@ def fit_creche_leap(
                 _log(f"Could not online {m['type_name']} ({m['module_id']}): {exc}")
 
     time.sleep(1.5)
-    final_mods = _c("list_modules", character=character, program=program, server=server, cli=cli).get("modules", [])
+    final_mods_resp = _c("list_modules", character=character, program=program, server=server, cli=cli)
+    final_mods = final_mods_resp.get("modules", [])
     final_vitals = _c("get_vitals", character=character, program=program, server=server, cli=cli)
+
+    # 5. Rotated-merge facing fallback: if propulsion modules on chosen_facing refused to stay online
+    # despite available power headroom, probe candidate facings (and root y-) with one module.
+    probe_types = (TYPE_LEAP_BOOSTER, TYPE_THRUSTER) if fix_thrusters else (TYPE_LEAP_BOOSTER,)
+    offline_on_prop = [
+        m
+        for m in final_mods
+        if m.get("type_id") in probe_types
+        and not m.get("online")
+        and (m.get("placement") or {}).get("section_id") == prop_sec_id
+    ]
+    power_headroom = float(final_vitals.get("power_output") or 0.0) - float(final_vitals.get("power_load") or 0.0)
+    if (
+        aft_facing is None
+        and offline_on_prop
+        and final_mods_resp.get("ship_powered") is not False
+        and power_headroom >= 0.01
+    ):
+        root_sec = next((s for s in sections if s.get("root")), None)
+        candidates: list[tuple[Any, str]] = [
+            (prop_sec_id, f)
+            for f in ("x-", "y-", "down", "x+", "y+", "up")
+            if f != chosen_facing
+        ]
+        if root_sec and root_sec.get("section_id") != prop_sec_id:
+            candidates.append((root_sec["section_id"], "y-"))
+
+        probe_mod = offline_on_prop[0]
+        verified_target: tuple[Any, str] | None = None
+        for cand_sec, cand_facing in candidates:
+            relocated, final_mods, err = _relocate_exterior_module(
+                probe_mod,
+                cand_sec,
+                cand_facing,
+                character=character,
+                program=program,
+                server=server,
+                cli=cli,
+            )
+            if err or relocated is None:
+                continue
+            probe_mod = relocated
+            actions.append(f"probed_facing:{probe_mod['module_id']}->{cand_sec}:{cand_facing}:online={bool(probe_mod.get('online'))}")
+            if probe_mod.get("online"):
+                verified_target = (cand_sec, cand_facing)
+                break
+
+        if verified_target is not None:
+            prop_sec_id, chosen_facing = verified_target
+            remaining_offline = [
+                m
+                for m in final_mods
+                if m.get("type_id") in probe_types
+                and not m.get("online")
+                and str(m.get("module_id")) != str(probe_mod.get("module_id"))
+            ]
+            for rem in remaining_offline:
+                relocated, final_mods, err = _relocate_exterior_module(
+                    rem,
+                    prop_sec_id,
+                    chosen_facing,
+                    character=character,
+                    program=program,
+                    server=server,
+                    cli=cli,
+                )
+                if not err and relocated is not None:
+                    actions.append(f"relocated_aft:{relocated['module_id']}->{prop_sec_id}:{chosen_facing}")
+
+        final_mods = _c("list_modules", character=character, program=program, server=server, cli=cli).get("modules", [])
+        final_vitals = _c("get_vitals", character=character, program=program, server=server, cli=cli)
+
     final_state = _c("get_ship_state", character=character, program=program, server=server, cli=cli)
 
     leap_online = any(m.get("type_id") == TYPE_LEAP and m.get("online") for m in final_mods)

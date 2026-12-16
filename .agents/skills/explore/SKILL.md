@@ -85,7 +85,9 @@ Target minimums to become Cast-capable with a fresh mining lens:
 ## 5. Fitting, Linking, Casting & System Exploration Loop
 
 ### Fitting & Linking
-1. Query `list_exterior_spots(item_id=<CVC_OR_LANTERN_ITEM_ID>)` and call `install_exterior_module(item_id, section_id, x, y, level, facing, quarter_turns)`.
+1. **`Cast Vector Controller` (`Torchlighter`, `99222`) is an INTERIOR module**, whereas **`Lantern` (`Cast Torch`, `99221`) is an EXTERIOR module**:
+   - Fit `Cast Vector Controller` with `list_fit_spots(item_id=<CVC_ITEM_ID>)` → `install_module(...)`.
+   - Fit each `Lantern` with `list_exterior_spots(item_id=<LANTERN_ITEM_ID>)` → `install_exterior_module(...)`.
 2. Check section load limits via `list_sections()` (`load_t / limit_t`, max `15` exterior modules).
 3. `install_exterior_module` is asynchronous (`pending: true`) — poll `list_modules()` until each module appears fitted before calling `link_modules` or `set_module_online`.
 4. Link each `Lantern` (`Cast Torch`) to the `Cast Vector Controller`, link any `Directional Scanner` (`95322`) to `Gravity Sensor`, bring them online, and verify with `list_module_links()`.
@@ -94,8 +96,8 @@ Target minimums to become Cast-capable with a fresh mining lens:
 1. **Cast Safety Gate:** Call `list_cast_targets()`, filter out star landmarks (`- S1`, `- S2`, `Sun` even when labeled `"kind": "site"`), and verify `get_cast_quote(target_id)` shows:
    - `arrival >= 1.0` (`arrival == 0.0` burns fuel and strands you in place!)
    - `fuel_short == false` and round-trip fuel margin (`>= 35%` per `fuel` skill)
-   - `temperature_k < heat_limit_k`
-2. **Plot & Commit:** `cast_plot` → wait until aligned → `cast_commit()`. (If aborted or needing `Leap`/`fly_to`, call `cast_abort()` first so flight commands are not suppressed.)
+   - `temperature_k < heat_limit_k` — **IMPORTANT:** `get_cast_quote().temperature_k` reports **ship/cast-charge heat only, NOT destination solar temperature**. Also compare the target's distance against the system star(s) in `list_cast_targets` / `list_landmarks`: sites within a few Gm of a star (e.g., `Tallyport` orbiting near the primary star) can land in `> 650 K` sunlight despite a cold cast quote, so always run `get_temperature()` immediately on arrival and be ready to Cast out.
+2. **Plot & Commit:** `cast_plot` → wait until aligned → `cast_commit()`. Note that `cast_commit()` immediately enters flight suppression (`suppressed` error if calling `stop()`/`set_flight_input` right after); if aborted or needing `Leap`/`fly_to`, call `cast_abort()` first so flight commands are not suppressed.
 3. **Per-System Exploration Routine:**
    - Jump Stargate (`jump_gate`) or Cast to Stargates/sites.
    - Run `sync_galactic_intel.py` to record the system, celestials, gates, and star-map neighborhood.
