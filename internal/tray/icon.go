@@ -9,59 +9,34 @@ import (
 	"runtime"
 )
 
-// BuildIcon generates a sharp zero-border Reapers Arsenal tactical icon (32x32).
+type chilliRect struct{ x, y, w, h int }
+
+// chilli mirrors dashboard/static/logo.svg (16x16 grid), drawn at 2x scale.
+var chilliLayers = []struct {
+	c     color.RGBA
+	rects []chilliRect
+}{
+	{color.RGBA{0x6e, 0xa8, 0x6d, 0xff}, []chilliRect{{13, 1, 2, 1}, {12, 2, 1, 2}}},
+	{color.RGBA{0x3d, 0x75, 0x45, 0xff}, []chilliRect{{10, 3, 2, 1}, {13, 3, 1, 1}, {9, 4, 2, 1}, {12, 4, 2, 1}}},
+	{color.RGBA{0xff, 0x47, 0x00, 0xff}, []chilliRect{{11, 4, 1, 1}, {9, 5, 5, 1}, {8, 6, 7, 2}, {7, 8, 7, 1}, {6, 9, 8, 1}, {5, 10, 8, 1}, {4, 11, 8, 1}, {2, 12, 9, 1}, {1, 13, 8, 1}, {2, 14, 4, 1}}},
+	{color.RGBA{0xc4, 0x36, 0x00, 0xff}, []chilliRect{{14, 6, 1, 2}, {13, 8, 1, 2}, {12, 10, 1, 1}, {10, 11, 2, 1}, {8, 12, 3, 1}, {6, 13, 3, 1}, {4, 14, 2, 1}}},
+	{color.RGBA{0xff, 0x62, 0x26, 0xff}, []chilliRect{{10, 5, 1, 1}, {9, 6, 1, 2}, {8, 8, 1, 1}}},
+}
+
+// BuildIcon generates the Ghost Reaper chilli icon (32x32, transparent background).
 // Returns ICO-wrapped PNG on Windows and raw PNG on macOS/Linux.
 func BuildIcon() []byte {
 	const size = 32
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
-
-	canvas := color.RGBA{0x11, 0x15, 0x18, 0xff}     // #111518
-	darkOrange := color.RGBA{0x2d, 0x0e, 0x04, 0xff} // #2d0e04
-	orange := color.RGBA{0xff, 0x47, 0x00, 0xff}     // #ff4700
-	ivory := color.RGBA{0xfa, 0xfa, 0xe5, 0xff}      // #fafae5
-
-	// Fill canvas
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			img.SetRGBA(x, y, canvas)
-		}
-	}
-	// Outer dark-orange tactical frame (2px border)
-	for y := 2; y < size-2; y++ {
-		for x := 2; x < size-2; x++ {
-			if x < 5 || x >= size-5 || y < 5 || y >= size-5 {
-				img.SetRGBA(x, y, darkOrange)
+	for _, l := range chilliLayers {
+		for _, r := range l.rects {
+			for y := r.y * 2; y < (r.y+r.h)*2; y++ {
+				for x := r.x * 2; x < (r.x+r.w)*2; x++ {
+					img.SetRGBA(x, y, l.c)
+				}
 			}
 		}
 	}
-	// 1px primary orange perimeter accent
-	for i := 1; i < size-1; i++ {
-		img.SetRGBA(i, 1, orange)
-		img.SetRGBA(i, size-2, orange)
-		img.SetRGBA(1, i, orange)
-		img.SetRGBA(size-2, i, orange)
-	}
-	// Center orange geometric diamond + ivory core
-	cx, cy := size/2, size/2
-	for y := 6; y < size-6; y++ {
-		for x := 6; x < size-6; x++ {
-			dx := x - cx
-			if dx < 0 {
-				dx = -dx
-			}
-			dy := y - cy
-			if dy < 0 {
-				dy = -dy
-			}
-			dist := dx + dy
-			if dist <= 3 {
-				img.SetRGBA(x, y, ivory)
-			} else if dist <= 8 {
-				img.SetRGBA(x, y, orange)
-			}
-		}
-	}
-
 	var pngBuf bytes.Buffer
 	_ = png.Encode(&pngBuf, img)
 	pngBytes := pngBuf.Bytes()
