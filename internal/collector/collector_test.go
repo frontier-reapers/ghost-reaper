@@ -8,10 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"ghost-reaper/internal/alerts"
+	"ghost-reaper/internal/db"
 )
 
 func TestResolveCLIEnvAndPrecedence(t *testing.T) {
@@ -343,7 +345,7 @@ func TestCollectCharacterHungClientSyncZeroHz(t *testing.T) {
 	cache.syncWindow = []syncSamplePoint{{at: time.Now(), ok: 10, durationMs: 1000, transport: "mcp"}}
 	c.mu.Unlock()
 
-	snap := c.collectCharacter(map[string]any{
+	snap, _ := c.collectCharacter(map[string]any{
 		"character_id":   "101",
 		"character_name": "Pilot01",
 		"heartbeat":      1050.0,
@@ -362,5 +364,288 @@ func TestCollectCharacterHungClientSyncZeroHz(t *testing.T) {
 	c.mu.Unlock()
 	if winLen != 0 {
 		t.Fatalf("expected syncWindow cleared on hung client, got len=%d", winLen)
+	}
+}
+
+func TestCollectorBackoffAndCircuitBreaker(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "collector.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	var nowMu sync.Mutex
+	curTime := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		curTime = curTime.Add(d)
+		nowMu.Unlock()
+	}
+
+	var listCalls atomic.Int32
+	var listErr error = errors.New("ghostprotocol list failed: pipe error")
+	var clients []map[string]any
+
+	c := New(store, `C:\nonexistent\ghostprotocol.exe`, "ghost-reaper", 5*time.Second, nil)
+	c.mu.Lock()
+	c.now = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curTime
+	}
+	c.listClientsFn = func() ([]map[string]any, error) {
+		listCalls.Add(1)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return clients, nil
+	}
+	c.mu.Unlock()
+
+	expectedBackoffs := []time.Duration{
+		5 * time.Second,
+		10 * time.Second,
+		20 * time.Second,
+		40 * time.Second,
+	}
+
+	for i, wantWait := range expectedBackoffs {
+		res := c.PollOnce()
+		if res["ok"] != false || res["circuit_open"] != false {
+			t.Fatalf("failure %d: unexpected poll result %+v", i+1, res)
+		}
+		if res["consecutive_failures"] != i+1 {
+			t.Fatalf("failure %d: expected consecutive_failures=%d, got %v", i+1, i+1, res["consecutive_failures"])
+		}
+		if res["backoff_seconds"] != int(wantWait/time.Second) {
+			t.Fatalf("failure %d: expected backoff_seconds=%d, got %v", i+1, int(wantWait/time.Second), res["backoff_seconds"])
+		}
+
+		// Calling PollOnce before nextRetryAt must not spawn listClientsFn.
+		advance(wantWait - time.Second)
+		callsBefore := listCalls.Load()
+		skipped := c.PollOnce()
+		if skipped["backing_off"] != true || listCalls.Load() != callsBefore {
+			t.Fatalf("failure %d: expected PollOnce during backoff to skip CLI call, got %+v (calls %d -> %d)", i+1, skipped, callsBefore, listCalls.Load())
+		}
+		advance(time.Second)
+	}
+
+	// 5th consecutive failure opens the circuit breaker.
+	res5 := c.PollOnce()
+	if res5["circuit_open"] != true || res5["consecutive_failures"] != 5 {
+		t.Fatalf("expected circuit_open=true on 5th failure, got %+v", res5)
+	}
+
+	st := c.Status()
+	if st["circuit_open"] != true || st["consecutive_failures"] != 5 || st["max_failures"] != 5 {
+		t.Fatalf("unexpected status with open circuit: %+v", st)
+	}
+	if st["circuit_error"] == nil || st["next_retry_at"] != nil {
+		t.Fatalf("expected circuit_error set and next_retry_at nil, got %+v", st)
+	}
+
+	// Even hours later, PollOnce stays parked while circuit is open.
+	advance(2 * time.Hour)
+	callsWhenOpen := listCalls.Load()
+	blocked := c.PollOnce()
+	if blocked["circuit_open"] != true || listCalls.Load() != callsWhenOpen {
+		t.Fatalf("expected PollOnce to stay blocked while circuit is open, got %+v", blocked)
+	}
+
+	// Rearm resets circuit state; subsequent healthy PollOnce resets counters.
+	listErr = nil
+	clients = nil
+	rearmSt := c.Rearm()
+	if rearmSt["circuit_open"] != false || rearmSt["consecutive_failures"] != 0 {
+		t.Fatalf("expected Rearm to clear circuit state, got %+v", rearmSt)
+	}
+	okRes := c.PollOnce()
+	if okRes["ok"] != true {
+		t.Fatalf("expected PollOnce after Rearm to succeed, got %+v", okRes)
+	}
+	if listCalls.Load() != callsWhenOpen+1 {
+		t.Fatalf("expected exactly 1 listClients call after Rearm, got %d -> %d", callsWhenOpen, listCalls.Load())
+	}
+
+	// Verify PollNow also re-arms an open circuit synchronously.
+	listErr = errors.New("broken again")
+	for i := 0; i < 5; i++ {
+		_ = c.PollOnce()
+		advance(time.Minute)
+	}
+	if c.Status()["circuit_open"] != true {
+		t.Fatalf("expected circuit open before PollNow test")
+	}
+	listErr = nil
+	manualRes := c.PollNow()
+	if manualRes["ok"] != true || c.Status()["circuit_open"] != false || c.Status()["consecutive_failures"] != 0 {
+		t.Fatalf("expected PollNow to re-arm and succeed, got res=%+v status=%+v", manualRes, c.Status())
+	}
+}
+
+func TestCollectorTransportAndNotPairedShortCircuit(t *testing.T) {
+	if !isCLITransportFailure(context.DeadlineExceeded, nil, nil, "") {
+		t.Fatalf("expected DeadlineExceeded to classify as transport failure")
+	}
+	if !isCLITransportFailure(nil, errors.New("exit status 1"), nil, "Access is denied / DLL missing") {
+		t.Fatalf("expected non-JSON exit error to classify as transport failure")
+	}
+	if !isCLITransportFailure(nil, errors.New("exit status 1"), map[string]any{
+		"data": map[string]any{"code": "pipe_error"},
+	}, "pipe broken") {
+		t.Fatalf("expected pipe_error JSON to classify as transport failure")
+	}
+	if isCLITransportFailure(nil, errors.New("exit status 1"), map[string]any{
+		"error": map[string]any{"message": "NotInSpace"},
+	}, "NotInSpace") {
+		t.Fatalf("expected valid JSON command refusal not to classify as transport failure")
+	}
+	if isCLITransportFailure(nil, errors.New("exit status 1"), nil, "character is not_paired with program") {
+		t.Fatalf("expected not_paired error not to classify as transport failure")
+	}
+
+	// Transport failure short-circuits after 2 consecutive failures in collectCharacter.
+	c := New(nil, `C:\nonexistent\ghostprotocol.exe`, "ghost-reaper", 5*time.Second, nil)
+	var cmdCalls atomic.Int32
+	c.mu.Lock()
+	c.listClientsFn = func() ([]map[string]any, error) {
+		return []map[string]any{{"character_id": "101", "character_name": "Pilot01"}}, nil
+	}
+	c.callCommandFn = func(character, program, command string, arguments map[string]any) (map[string]any, rpcCallMetric, error) {
+		cmdCalls.Add(1)
+		return nil, rpcCallMetric{Duration: 5 * time.Millisecond, Transport: "cli", TransportErr: true}, errors.New("cli crashed")
+	}
+	c.mu.Unlock()
+
+	res := c.PollOnce()
+	if res["ok"] != false || res["consecutive_failures"] != 1 {
+		t.Fatalf("expected poll failure on total character transport failure, got %+v", res)
+	}
+	if got := cmdCalls.Load(); got != 2 {
+		t.Fatalf("expected short-circuit after 2 transport calls, got %d calls", got)
+	}
+
+	// not_paired short-circuits after 1 call and does NOT trip collector failure backoff.
+	c2 := New(nil, `C:\nonexistent\ghostprotocol.exe`, "ghost-reaper", 5*time.Second, nil)
+	var cmdCalls2 atomic.Int32
+	c2.mu.Lock()
+	c2.listClientsFn = func() ([]map[string]any, error) {
+		return []map[string]any{{"character_id": "101", "character_name": "Pilot01"}}, nil
+	}
+	c2.callCommandFn = func(character, program, command string, arguments map[string]any) (map[string]any, rpcCallMetric, error) {
+		cmdCalls2.Add(1)
+		return nil, rpcCallMetric{Duration: 2 * time.Millisecond, Transport: "cli", TransportErr: false}, errors.New("not_paired")
+	}
+	c2.mu.Unlock()
+
+	res2 := c2.PollOnce()
+	if res2["ok"] != true {
+		t.Fatalf("expected not_paired not to trip collector failure backoff, got %+v", res2)
+	}
+	if got := cmdCalls2.Load(); got != 1 {
+		t.Fatalf("expected not_paired short-circuit after 1 call, got %d calls", got)
+	}
+	if st2 := c2.Status(); st2["consecutive_failures"] != 0 || st2["circuit_open"] != false {
+		t.Fatalf("expected 0 consecutive failures for not_paired, got %+v", st2)
+	}
+}
+
+func TestCollectorEventFailHelperProcess(t *testing.T) {
+	if os.Getenv("GHOST_REAPER_EVENT_FAIL_HELPER") != "1" {
+		return
+	}
+	os.Exit(1)
+}
+
+func TestCollectorEventStreamCircuitBreaker(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	c := New(nil, exe, "ghost-reaper", time.Second, nil)
+	var spawns atomic.Int32
+	c.SetAlertHooks(nil, func(charID, charName string, ev alerts.LiveEvent) {})
+	c.mu.Lock()
+	c.eventBackoffInitial = 10 * time.Millisecond
+	c.eventBackoffMax = 40 * time.Millisecond
+	c.eventMaxFailures = 3
+	c.eventHealthyWindow = 30 * time.Second
+	c.eventCmdFn = func(ctx context.Context, charName, program string, events []string) *exec.Cmd {
+		spawns.Add(1)
+		cmd := exec.CommandContext(ctx, exe, "-test.run=TestCollectorEventFailHelperProcess")
+		cmd.Env = append(os.Environ(), "GHOST_REAPER_EVENT_FAIL_HELPER=1")
+		return cmd
+	}
+	c.running = true
+	c.stopCh = make(chan struct{})
+	c.stopCtx, c.stopCancel = context.WithCancel(context.Background())
+	c.mu.Unlock()
+	defer c.Stop()
+
+	c.ensureEventStream("101", "Pilot01", "ghost-reaper")
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := c.Status(); st["event_streams_tripped"] == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if st := c.Status(); st["event_streams_tripped"] != 1 {
+		t.Fatalf("expected event_streams_tripped=1 after 3 rapid failures, got %+v", st)
+	}
+	if got := spawns.Load(); got != 3 {
+		t.Fatalf("expected exactly 3 event stream spawns before tripping, got %d", got)
+	}
+
+	// Subsequent ensureEventStream calls must not respawn a tripped stream.
+	c.ensureEventStream("101", "Pilot01", "ghost-reaper")
+	time.Sleep(40 * time.Millisecond)
+	if got := spawns.Load(); got != 3 {
+		t.Fatalf("expected no respawn while stream is tripped, got %d", got)
+	}
+
+	// Rearm clears tripped event stream entries.
+	rearmSt := c.Rearm()
+	if rearmSt["event_streams_tripped"] != 0 {
+		t.Fatalf("expected Rearm to clear event_streams_tripped, got %+v", rearmSt)
+	}
+}
+
+func TestMCPPoolExponentialCooldownAndReset(t *testing.T) {
+	pool := newMCPPool()
+	base := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	wantCooldowns := []time.Duration{
+		30 * time.Second,
+		60 * time.Second,
+		120 * time.Second,
+		240 * time.Second,
+		300 * time.Second,
+		300 * time.Second,
+	}
+
+	now := base
+	pool.mu.Lock()
+	for i, want := range wantCooldowns {
+		pool.recordFailureLocked(now)
+		pool.recordFailureLocked(now.Add(time.Second))
+		got := pool.disabledUntil.Sub(now.Add(time.Second))
+		if got != want {
+			pool.mu.Unlock()
+			t.Fatalf("trip %d: expected cooldown %v, got %v", i+1, want, got)
+		}
+		now = pool.disabledUntil.Add(time.Second)
+	}
+	pool.mu.Unlock()
+
+	pool.ResetBackoff()
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	if !pool.disabledUntil.IsZero() || pool.consecutiveTrips != 0 || len(pool.failures) != 0 {
+		t.Fatalf("expected ResetBackoff to clear MCP cooldown state, got disabledUntil=%v trips=%d failures=%d",
+			pool.disabledUntil, pool.consecutiveTrips, len(pool.failures))
 	}
 }

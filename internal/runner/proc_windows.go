@@ -5,13 +5,12 @@ package runner
 import (
 	"os/exec"
 	"strconv"
-	"syscall"
+
+	"ghost-reaper/internal/procutil"
 )
 
 func configureCmd(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow: true,
-	}
+	procutil.HideWindow(cmd)
 }
 
 func killProcessTree(cmd *exec.Cmd) {
@@ -20,7 +19,7 @@ func killProcessTree(cmd *exec.Cmd) {
 	}
 	pid := cmd.Process.Pid
 	tk := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
-	tk.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	procutil.HideWindow(tk)
 	if err := tk.Run(); err != nil {
 		_ = cmd.Process.Kill()
 	}

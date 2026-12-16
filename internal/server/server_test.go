@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"ghost-reaper/internal/alerts"
 	"ghost-reaper/internal/collector"
@@ -1417,9 +1418,67 @@ func TestSyncFrequencyOverviewAndStatisticsAPI(t *testing.T) {
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/static/app.js", nil))
 	appJS := rec.Body.String()
-	for _, marker := range []string{"fmtHz", "char-sync-tag", "SYNC FREQ", "Sync Frequency (1m Buckets)"} {
+	for _, marker := range []string{"fmtHz", "char-sync-tag", "SYNC FREQ", "Sync Frequency (1m Buckets)", "/api/collector/rearm", "RE-ARM COLLECTOR"} {
 		if !strings.Contains(appJS, marker) {
 			t.Fatalf("expected %q in embedded /static/app.js", marker)
 		}
+	}
+}
+
+func TestCollectorRearmEndpoint(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "rearm.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	// Without collector
+	srvNoCol := New(store, nil, NewBroker(), runner.NewManager(t.TempDir(), t.TempDir(), nil))
+	srvNoCol.SetAllowedPort(8787)
+
+	rec := httptest.NewRecorder()
+	srvNoCol.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/api/collector/rearm", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/collector/rearm expected 405, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	srvNoCol.ServeHTTP(rec, newLocalRequest(http.MethodPost, "/api/collector/rearm", bytes.NewBufferString("{}")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/collector/rearm (nil collector) expected 200, got %d", rec.Code)
+	}
+	var disabledResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &disabledResp); err != nil {
+		t.Fatalf("decode disabled rearm response: %v", err)
+	}
+	if disabledResp["ok"] != false || disabledResp["error"] != "collector disabled" {
+		t.Fatalf("unexpected disabled rearm response: %+v", disabledResp)
+	}
+
+	// With real collector pointing at nonexistent CLI
+	col := collector.New(store, filepath.Join(t.TempDir(), "missing-ghostprotocol.exe"), "ghost-reaper", time.Second, nil)
+	col.SetBackoffConfig(1, time.Second, time.Second)
+	_ = col.PollOnce()
+	if st := col.Status(); st["circuit_open"] != true {
+		t.Fatalf("expected circuit_open=true after failing poll, got %+v", st)
+	}
+
+	srv := New(store, col, NewBroker(), runner.NewManager(t.TempDir(), t.TempDir(), nil))
+	srv.SetAllowedPort(8787)
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodPost, "/api/collector/rearm", bytes.NewBufferString("{}")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/collector/rearm expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var rearmResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rearmResp); err != nil {
+		t.Fatalf("decode rearm response: %v", err)
+	}
+	if rearmResp["ok"] != true {
+		t.Fatalf("expected ok=true in rearm response, got %+v", rearmResp)
+	}
+	if _, ok := rearmResp["collector"].(map[string]any); !ok {
+		t.Fatalf("expected collector status map in rearm response, got %+v", rearmResp)
 	}
 }

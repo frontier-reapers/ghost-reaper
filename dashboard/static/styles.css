@@ -432,6 +432,11 @@ body {
   background: var(--danger-bg);
   border-color: var(--danger);
   color: var(--ivory);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
 }
 
 .banner-info {

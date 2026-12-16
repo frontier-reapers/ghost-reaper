@@ -70,28 +70,45 @@ func (c *Collector) handleLiveEventInvalidation(charID, evName string) {
 	}
 }
 
+const (
+	defaultEventStreamBackoffInitial = 5 * time.Second
+	defaultEventStreamBackoffMax     = 60 * time.Second
+	defaultEventStreamMaxFailures    = 5
+	defaultEventStreamHealthyWindow  = 30 * time.Second
+)
+
 type eventStreamEntry struct {
 	charName string
 	program  string
 	cancel   context.CancelFunc
+	tripped  bool
+	lastErr  string
 }
 
 func (c *Collector) ensureEventStream(charID, charName, program string) {
 	c.mu.Lock()
-	if !c.running || c.onAlertEvent == nil || c.stopCtx == nil {
+	if !c.running || c.onAlertEvent == nil || c.stopCtx == nil || c.circuitOpen {
 		c.mu.Unlock()
 		return
 	}
-	if _, err := os.Stat(c.cliPath); err != nil {
-		c.mu.Unlock()
-		return
+	if c.eventCmdFn == nil {
+		if _, err := os.Stat(c.cliPath); err != nil {
+			c.mu.Unlock()
+			return
+		}
 	}
 	if existing, ok := c.eventStreams[charID]; ok {
+		if existing.tripped {
+			c.mu.Unlock()
+			return
+		}
 		if existing.charName == charName && existing.program == program {
 			c.mu.Unlock()
 			return
 		}
-		existing.cancel()
+		if existing.cancel != nil {
+			existing.cancel()
+		}
 		delete(c.eventStreams, charID)
 	}
 	ctx, cancel := context.WithCancel(c.stopCtx)
@@ -121,12 +138,47 @@ func (c *Collector) stopEventStream(charID string) {
 	}
 }
 
+func (c *Collector) stopAllEventStreams() {
+	c.mu.Lock()
+	var toCancel []context.CancelFunc
+	for cid, entry := range c.eventStreams {
+		if entry.cancel != nil {
+			toCancel = append(toCancel, entry.cancel)
+		}
+		delete(c.eventStreams, cid)
+	}
+	c.mu.Unlock()
+	for _, cancel := range toCancel {
+		cancel()
+	}
+}
+
+func (c *Collector) clearTrippedEventStreamsLocked() {
+	for cid, entry := range c.eventStreams {
+		if entry.tripped {
+			delete(c.eventStreams, cid)
+		}
+	}
+}
+
+func (c *Collector) trippedEventStreamCountLocked() int {
+	n := 0
+	for _, entry := range c.eventStreams {
+		if entry.tripped {
+			n++
+		}
+	}
+	return n
+}
+
 func (c *Collector) pruneInactiveEventStreams(activePaired map[string]bool) {
 	c.mu.Lock()
 	var toCancel []context.CancelFunc
 	for cid, entry := range c.eventStreams {
 		if !activePaired[cid] {
-			toCancel = append(toCancel, entry.cancel)
+			if entry.cancel != nil {
+				toCancel = append(toCancel, entry.cancel)
+			}
 			delete(c.eventStreams, cid)
 		}
 	}
@@ -139,8 +191,31 @@ func (c *Collector) pruneInactiveEventStreams(activePaired map[string]bool) {
 }
 
 func (c *Collector) runEventStreamLoop(ctx context.Context, charID, charName, program string) {
+	c.mu.Lock()
+	initial := c.eventBackoffInitial
+	maxD := c.eventBackoffMax
+	maxFail := c.eventMaxFailures
+	healthyWin := c.eventHealthyWindow
+	c.mu.Unlock()
+
+	if initial <= 0 {
+		initial = defaultEventStreamBackoffInitial
+	}
+	if maxD <= 0 {
+		maxD = defaultEventStreamBackoffMax
+	}
+	if maxD < initial {
+		maxD = initial
+	}
+	if maxFail <= 0 {
+		maxFail = defaultEventStreamMaxFailures
+	}
+	if healthyWin <= 0 {
+		healthyWin = defaultEventStreamHealthyWindow
+	}
+
 	curProgram := program
-	backoff := 2 * time.Second
+	consecutiveFailures := 0
 	for {
 		if ctx.Err() != nil {
 			return
@@ -152,31 +227,51 @@ func (c *Collector) runEventStreamLoop(ctx context.Context, charID, charName, pr
 			}
 		}
 		startedAt := time.Now()
-		fallback, _ := c.streamEventsOnce(ctx, charID, charName, curProgram)
+		fallback, receivedEvent, runErr := c.streamEventsOnce(ctx, charID, charName, curProgram)
 		if ctx.Err() != nil {
 			return
 		}
 		if fallback != "" && curProgram == "" {
 			curProgram = fallback
 			c.updateEventStreamProgram(charID, charName, curProgram)
-			backoff = 2 * time.Second
+			consecutiveFailures = 0
 			continue
 		}
-		if time.Since(startedAt) > 30*time.Second {
-			backoff = 2 * time.Second
+		if receivedEvent || time.Since(startedAt) >= healthyWin {
+			consecutiveFailures = 0
+		} else {
+			consecutiveFailures++
 		}
-		timer := time.NewTimer(backoff)
+		if consecutiveFailures >= maxFail {
+			errMsg := "event stream exited repeatedly"
+			if runErr != nil {
+				errMsg = runErr.Error()
+			}
+			c.mu.Lock()
+			if entry, ok := c.eventStreams[charID]; ok && entry.charName == charName {
+				entry.tripped = true
+				entry.cancel = nil
+				entry.lastErr = errMsg
+				c.eventStreams[charID] = entry
+			}
+			onUpdate := c.onUpdate
+			c.mu.Unlock()
+			if onUpdate != nil {
+				onUpdate(map[string]any{
+					"type":      "collector_update",
+					"collector": c.Status(),
+				})
+			}
+			return
+		}
+
+		delay := computeBackoffDuration(consecutiveFailures, initial, maxD)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
-		}
-		if backoff < 10*time.Second {
-			backoff *= 2
-			if backoff > 10*time.Second {
-				backoff = 10 * time.Second
-			}
 		}
 	}
 }
@@ -212,7 +307,7 @@ func (c *Collector) buildEventStreamCmd(ctx context.Context, charName, program s
 	return cmd
 }
 
-func (c *Collector) streamEventsOnce(ctx context.Context, charID, charName, program string) (string, error) {
+func (c *Collector) streamEventsOnce(ctx context.Context, charID, charName, program string) (string, bool, error) {
 	cmd := c.buildEventStreamCmd(ctx, charName, program, monitoredGameEvents)
 	var stderr bytes.Buffer
 	if cmd.Stderr == nil {
@@ -220,14 +315,15 @@ func (c *Collector) streamEventsOnce(ctx context.Context, charID, charName, prog
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if err := cmd.Start(); err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	var nonEventOut strings.Builder
 	const maxNonEventBytes = 4096
+	receivedEvent := false
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 16*1024), 1024*1024)
@@ -249,6 +345,7 @@ func (c *Collector) streamEventsOnce(ctx context.Context, charID, charName, prog
 			}
 			continue
 		}
+		receivedEvent = true
 		c.handleLiveEventInvalidation(charID, ev.Event)
 		if isAlertGameEvent(ev.Event) {
 			c.mu.Lock()
@@ -265,14 +362,14 @@ func (c *Collector) streamEventsOnce(ctx context.Context, charID, charName, prog
 		for _, candidate := range []string{stderr.String(), nonEventOut.String()} {
 			if fallback := resolveSeveralProgramsFallback(candidate); fallback != "" {
 				c.rememberResolvedProgram(charName, fallback)
-				return fallback, waitErr
+				return fallback, receivedEvent, waitErr
 			}
 		}
 	}
 	if scanErr != nil && !errors.Is(scanErr, os.ErrClosed) {
-		return "", scanErr
+		return "", receivedEvent, scanErr
 	}
-	return "", waitErr
+	return "", receivedEvent, waitErr
 }
 
 func parseLiveEventLine(line string) (alerts.LiveEvent, bool) {

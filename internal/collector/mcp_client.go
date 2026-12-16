@@ -421,16 +421,26 @@ func (s *mcpSession) Close() {
 
 type mcpPool struct {
 	mu                  sync.Mutex
+	now                 func() time.Time
 	sessions            map[string]*mcpSession
 	failures            []time.Time
+	consecutiveTrips    int
 	disabledUntil       time.Time
 	permanentlyDisabled bool
 }
 
 func newMCPPool() *mcpPool {
 	return &mcpPool{
+		now:      time.Now,
 		sessions: map[string]*mcpSession{},
 	}
+}
+
+func (p *mcpPool) nowTime() time.Time {
+	if p != nil && p.now != nil {
+		return p.now()
+	}
+	return time.Now()
 }
 
 func (p *mcpPool) CallCommand(ctx context.Context, cliPath, program, character, command string, arguments map[string]any) (map[string]any, time.Duration, error) {
@@ -438,12 +448,13 @@ func (p *mcpPool) CallCommand(ctx context.Context, cliPath, program, character, 
 		return nil, 0, errMCPUnavailable
 	}
 
+	now := p.nowTime()
 	p.mu.Lock()
 	if p.permanentlyDisabled {
 		p.mu.Unlock()
 		return nil, 0, errMCPUnavailable
 	}
-	if !p.disabledUntil.IsZero() && time.Now().Before(p.disabledUntil) {
+	if !p.disabledUntil.IsZero() && now.Before(p.disabledUntil) {
 		p.mu.Unlock()
 		return nil, 0, errMCPUnavailable
 	}
@@ -463,7 +474,7 @@ func (p *mcpPool) CallCommand(ctx context.Context, cliPath, program, character, 
 			if strings.Contains(err.Error(), "mcp unsupported:") {
 				p.permanentlyDisabled = true
 			} else {
-				p.recordFailureLocked(time.Now())
+				p.recordFailureLocked(p.nowTime())
 			}
 			p.mu.Unlock()
 			return nil, 0, fmt.Errorf("%w: %v", errMCPUnavailable, err)
@@ -490,10 +501,17 @@ func (p *mcpPool) CallCommand(ctx context.Context, cliPath, program, character, 
 		if cur := p.sessions[program]; cur == sess {
 			delete(p.sessions, program)
 		}
-		p.recordFailureLocked(time.Now())
+		p.recordFailureLocked(p.nowTime())
 		p.mu.Unlock()
 		sess.Close()
 		return nil, rtt, err
+	}
+	if err == nil {
+		p.mu.Lock()
+		p.consecutiveTrips = 0
+		p.failures = nil
+		p.disabledUntil = time.Time{}
+		p.mu.Unlock()
 	}
 	return res, rtt, err
 }
@@ -509,9 +527,23 @@ func (p *mcpPool) recordFailureLocked(now time.Time) {
 	kept = append(kept, now)
 	p.failures = kept
 	if len(p.failures) >= 2 {
-		p.disabledUntil = now.Add(2 * time.Minute)
+		p.consecutiveTrips++
+		cooldown := computeBackoffDuration(p.consecutiveTrips, 30*time.Second, 5*time.Minute)
+		p.disabledUntil = now.Add(cooldown)
 		p.failures = nil
 	}
+}
+
+// ResetBackoff clears transient MCP cooldown state without clearing permanentlyDisabled.
+func (p *mcpPool) ResetBackoff() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.failures = nil
+	p.disabledUntil = time.Time{}
+	p.consecutiveTrips = 0
+	p.mu.Unlock()
 }
 
 func (p *mcpPool) PruneInactive(activePrograms map[string]bool) {

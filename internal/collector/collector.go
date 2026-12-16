@@ -25,6 +25,10 @@ import (
 const (
 	DefaultProgram    = "ghost-reaper"
 	DefaultPairScopes = "observe,nav,cargo,player,ship,combat,fleet,industry,build,character,social,ui,wallet"
+
+	DefaultMaxConsecutiveFailures = 5
+	DefaultBackoffInitial         = 5 * time.Second
+	DefaultBackoffMax             = 60 * time.Second
 )
 
 // RequiredPairScopes returns the canonical list of ARMY OF ONE pairing scopes
@@ -301,14 +305,34 @@ type Collector struct {
 	pollInterval time.Duration
 	onUpdate     func(map[string]any)
 
-	mu            sync.Mutex
+	pollMu sync.Mutex
+	mu     sync.Mutex
+	now    func() time.Time
+
 	running       bool
 	stopCh        chan struct{}
 	stopCtx       context.Context
 	stopCancel    context.CancelFunc
+	wakeCh        chan struct{}
+	forceWakePoll bool
 	wg            sync.WaitGroup
+
 	lastPollAt          string
 	lastError           string
+	maxFailures         int
+	backoffInitial      time.Duration
+	backoffMax          time.Duration
+	consecutiveFailures int
+	nextRetryAt         time.Time
+	backoffSeconds      int
+	circuitOpen         bool
+	circuitError        string
+
+	eventBackoffInitial time.Duration
+	eventBackoffMax     time.Duration
+	eventMaxFailures    int
+	eventHealthyWindow  time.Duration
+
 	prevConnected       map[string]bool
 	prevSystems         map[string]string
 	prevAlerts          map[string]map[string]bool
@@ -325,6 +349,8 @@ type Collector struct {
 	onAlertSnapshot     func(charID, charName string, snapshot map[string]any)
 	onAlertEvent        func(charID, charName string, ev alerts.LiveEvent)
 	eventCmdFn          func(ctx context.Context, charName, program string, events []string) *exec.Cmd
+	listClientsFn       func() ([]map[string]any, error)
+	callCommandFn       func(character, program, command string, arguments map[string]any) (map[string]any, rpcCallMetric, error)
 }
 
 func New(
@@ -349,6 +375,15 @@ func New(
 		program:             program,
 		pollInterval:        pollInterval,
 		onUpdate:            onUpdate,
+		now:                 time.Now,
+		wakeCh:              make(chan struct{}, 1),
+		maxFailures:         DefaultMaxConsecutiveFailures,
+		backoffInitial:      DefaultBackoffInitial,
+		backoffMax:          DefaultBackoffMax,
+		eventBackoffInitial: defaultEventStreamBackoffInitial,
+		eventBackoffMax:     defaultEventStreamBackoffMax,
+		eventMaxFailures:    defaultEventStreamMaxFailures,
+		eventHealthyWindow:  defaultEventStreamHealthyWindow,
 		prevConnected:       map[string]bool{},
 		prevSystems:         map[string]string{},
 		prevAlerts:          map[string]map[string]bool{},
@@ -394,27 +429,200 @@ func (c *Collector) SetTransportMode(mode string) {
 	c.mu.Unlock()
 }
 
+// SetBackoffConfig overrides the exponential backoff and circuit-breaker thresholds.
+func (c *Collector) SetBackoffConfig(maxFailures int, initial, max time.Duration) {
+	c.mu.Lock()
+	if maxFailures > 0 {
+		c.maxFailures = maxFailures
+	}
+	if initial > 0 {
+		c.backoffInitial = initial
+	}
+	if max > 0 {
+		c.backoffMax = max
+	}
+	if c.backoffMax > 0 && c.backoffMax < c.backoffInitial {
+		c.backoffMax = c.backoffInitial
+	}
+	c.mu.Unlock()
+}
+
+func (c *Collector) nowTimeLocked() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *Collector) nowTime() time.Time {
+	c.mu.Lock()
+	fn := c.now
+	c.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
+}
+
+func computeBackoffDuration(failures int, initial, max time.Duration) time.Duration {
+	if initial <= 0 {
+		initial = DefaultBackoffInitial
+	}
+	if max < initial {
+		max = initial
+	}
+	if failures <= 1 {
+		return initial
+	}
+	d := initial
+	for i := 1; i < failures; i++ {
+		if d >= max/2 {
+			return max
+		}
+		d *= 2
+	}
+	if d > max {
+		return max
+	}
+	return d
+}
+
+func ceilSeconds(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	secs := int((d + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	return secs
+}
+
+func (c *Collector) resetBackoffLocked() {
+	c.circuitOpen = false
+	c.circuitError = ""
+	c.consecutiveFailures = 0
+	c.nextRetryAt = time.Time{}
+	c.backoffSeconds = 0
+}
+
+func (c *Collector) recordSuccessLocked() {
+	c.resetBackoffLocked()
+	c.lastError = ""
+}
+
+func (c *Collector) recordFailureLocked(errMsg string) (trippedNow bool, failures int, backoffSec int) {
+	wasOpen := c.circuitOpen
+	c.lastError = errMsg
+	c.consecutiveFailures++
+	maxF := c.maxFailures
+	if maxF <= 0 {
+		maxF = DefaultMaxConsecutiveFailures
+	}
+	if c.consecutiveFailures >= maxF {
+		c.circuitOpen = true
+		c.circuitError = errMsg
+		c.nextRetryAt = time.Time{}
+		c.backoffSeconds = 0
+		return !wasOpen, c.consecutiveFailures, 0
+	}
+	initial := c.backoffInitial
+	if initial <= 0 {
+		initial = DefaultBackoffInitial
+	}
+	maxD := c.backoffMax
+	if maxD <= 0 {
+		maxD = DefaultBackoffMax
+	}
+	delay := computeBackoffDuration(c.consecutiveFailures, initial, maxD)
+	nowFn := c.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	c.nextRetryAt = nowFn().Add(delay)
+	c.backoffSeconds = ceilSeconds(delay)
+	return false, c.consecutiveFailures, c.backoffSeconds
+}
+
+func (c *Collector) signalWake(pollImmediately bool) {
+	c.mu.Lock()
+	if pollImmediately {
+		c.forceWakePoll = true
+	}
+	ch := c.wakeCh
+	c.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Rearm resets the collector circuit breaker, backoff state, MCP cooldowns, and
+// tripped event streams, then wakes the background collector loop.
+func (c *Collector) Rearm() map[string]any {
+	c.mu.Lock()
+	c.resetBackoffLocked()
+	c.lastError = ""
+	c.clearTrippedEventStreamsLocked()
+	pool := c.mcpPool
+	onUpdate := c.onUpdate
+	c.mu.Unlock()
+
+	if pool != nil {
+		pool.ResetBackoff()
+	}
+	c.signalWake(true)
+
+	st := c.Status()
+	if onUpdate != nil {
+		onUpdate(map[string]any{
+			"type":      "collector_update",
+			"collector": st,
+		})
+	}
+	return st
+}
+
 func (c *Collector) Status() map[string]any {
 	c.mu.Lock()
-	var lastPoll, lastErr any
+	var lastPoll, lastErr, nextRetry, circuitErr any
 	if c.lastPollAt != "" {
 		lastPoll = c.lastPollAt
 	}
 	if c.lastError != "" {
 		lastErr = c.lastError
 	}
+	if !c.nextRetryAt.IsZero() {
+		nextRetry = c.nextRetryAt.UTC().Format(time.RFC3339)
+	}
+	if c.circuitError != "" {
+		circuitErr = c.circuitError
+	}
 	mode := c.transportMode
 	if mode == "" {
 		mode = "auto"
 	}
+	maxF := c.maxFailures
+	if maxF <= 0 {
+		maxF = DefaultMaxConsecutiveFailures
+	}
 	out := map[string]any{
-		"running":         c.running,
-		"cli_path":        c.cliPath,
-		"poll_interval_s": c.pollInterval.Seconds(),
-		"last_poll_at":    lastPoll,
-		"last_error":      lastErr,
-		"transport_mode":  mode,
-		"last_poll_ms":    c.lastPollDurationMs,
+		"running":               c.running,
+		"cli_path":              c.cliPath,
+		"poll_interval_s":       c.pollInterval.Seconds(),
+		"last_poll_at":          lastPoll,
+		"last_error":            lastErr,
+		"transport_mode":        mode,
+		"last_poll_ms":          c.lastPollDurationMs,
+		"consecutive_failures":  c.consecutiveFailures,
+		"max_failures":          maxF,
+		"backoff_seconds":       c.backoffSeconds,
+		"next_retry_at":         nextRetry,
+		"circuit_open":          c.circuitOpen,
+		"circuit_error":         circuitErr,
+		"event_streams_tripped": c.trippedEventStreamCountLocked(),
 	}
 	if c.lastTransport != "" {
 		out["transport"] = c.lastTransport
@@ -451,22 +659,79 @@ func (c *Collector) Start() {
 	c.running = true
 	c.stopCh = make(chan struct{})
 	c.stopCtx, c.stopCancel = context.WithCancel(context.Background())
+	if c.wakeCh == nil {
+		c.wakeCh = make(chan struct{}, 1)
+	}
+	stopCh := c.stopCh
+	wakeCh := c.wakeCh
 	c.wg.Add(1)
 	c.mu.Unlock()
 
 	go func() {
 		defer c.wg.Done()
 		for {
-			start := time.Now()
+			start := c.nowTime()
 			c.PollOnce()
-			wait := c.pollInterval - time.Since(start)
-			if wait < 250*time.Millisecond {
-				wait = 250 * time.Millisecond
+
+			c.mu.Lock()
+			circuitOpen := c.circuitOpen
+			nextRetry := c.nextRetryAt
+			pollInt := c.pollInterval
+			backoffInit := c.backoffInitial
+			c.mu.Unlock()
+
+			if circuitOpen {
+				select {
+				case <-stopCh:
+					return
+				case <-wakeCh:
+					c.mu.Lock()
+					force := c.forceWakePoll
+					c.forceWakePoll = false
+					c.mu.Unlock()
+					if force {
+						continue
+					}
+					// If woken without force (e.g., after PollNow), wait one normal interval.
+					c.mu.Lock()
+					nextRetry = c.nextRetryAt
+					pollInt = c.pollInterval
+					c.mu.Unlock()
+				}
 			}
+
+			var wait time.Duration
+			if !nextRetry.IsZero() {
+				wait = nextRetry.Sub(c.nowTime())
+				minWait := 250 * time.Millisecond
+				if backoffInit > 0 && backoffInit < minWait {
+					minWait = 10 * time.Millisecond
+				}
+				if wait < minWait {
+					wait = minWait
+				}
+			} else {
+				wait = pollInt - c.nowTime().Sub(start)
+				if wait < 250*time.Millisecond {
+					wait = 250 * time.Millisecond
+				}
+			}
+
+			timer := time.NewTimer(wait)
 			select {
-			case <-c.stopCh:
+			case <-stopCh:
+				timer.Stop()
 				return
-			case <-time.After(wait):
+			case <-wakeCh:
+				timer.Stop()
+				c.mu.Lock()
+				force := c.forceWakePoll
+				c.forceWakePoll = false
+				c.mu.Unlock()
+				if force {
+					continue
+				}
+			case <-timer.C:
 			}
 		}
 	}()
@@ -490,6 +755,86 @@ func (c *Collector) Stop() {
 	if c.mcpPool != nil {
 		c.mcpPool.CloseAll()
 	}
+}
+
+func (c *Collector) getClients() ([]map[string]any, error) {
+	c.mu.Lock()
+	fn := c.listClientsFn
+	c.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return c.listClients()
+}
+
+func isNotPairedError(msg string) bool {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "not_paired") ||
+		strings.Contains(low, "not paired") ||
+		strings.Contains(low, "unpaired") ||
+		strings.Contains(low, "no pairing")
+}
+
+func isGameProtocolRefusal(msg string) bool {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	if low == "" {
+		return false
+	}
+	for _, pat := range []string{
+		"not_paired",
+		"not paired",
+		"unpaired",
+		"no pairing",
+		"severalprograms",
+		"unknown character",
+		"no client",
+		"insufficient",
+		"refused",
+		"pairing denied",
+		"user denied",
+		"scope denied",
+		"authorization denied",
+		"request denied",
+		"unknown command",
+		"not in space",
+		"notinspace",
+		"invalid argument",
+		"cooldown",
+		"throttled",
+	} {
+		if strings.Contains(low, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCLITransportFailure(ctxErr, runErr error, parsed map[string]any, errMsg string) bool {
+	if ctxErr != nil {
+		return true
+	}
+	if parsed != nil {
+		if e, ok := parsed["error"].(map[string]any); ok {
+			if data, ok := e["data"].(map[string]any); ok {
+				if code, _ := data["code"].(string); code == "pipe_error" {
+					return true
+				}
+			}
+		}
+		if data, ok := parsed["data"].(map[string]any); ok {
+			if code, _ := data["code"].(string); code == "pipe_error" {
+				return true
+			}
+		}
+		return false
+	}
+	if runErr != nil {
+		return !isGameProtocolRefusal(errMsg)
+	}
+	return false
 }
 
 func (c *Collector) listClients() ([]map[string]any, error) {
@@ -572,6 +917,12 @@ func (c *Collector) callCommandWithMeta(character, program, command string, argu
 	base := c.baseContext()
 	if err := base.Err(); err != nil {
 		return nil, rpcCallMetric{}, err
+	}
+	c.mu.Lock()
+	fn := c.callCommandFn
+	c.mu.Unlock()
+	if fn != nil {
+		return fn(character, program, command, arguments)
 	}
 	ctx, cancel := context.WithTimeout(base, 15*time.Second)
 	defer cancel()
@@ -674,7 +1025,11 @@ func (c *Collector) callCommandWithMeta(character, program, command string, argu
 				return c.callCommandWithMeta(character, fallback, command, arguments)
 			}
 		}
-		return nil, rpcCallMetric{Duration: cliRTT, Transport: "cli", TransportErr: ctx.Err() != nil}, fmt.Errorf("%s", msg)
+		return nil, rpcCallMetric{
+			Duration:     cliRTT,
+			Transport:    "cli",
+			TransportErr: isCLITransportFailure(ctx.Err(), runErr, parsed, msg),
+		}, fmt.Errorf("%s", msg)
 	}
 	if parsed != nil {
 		if e, ok := parsed["error"]; ok && e != nil {
@@ -692,33 +1047,98 @@ func (c *Collector) callCommandWithMeta(character, program, command string, argu
 
 // PollOnce runs a single synchronous telemetry pass using tiered cadences.
 func (c *Collector) PollOnce() map[string]any {
-	return c.poll(false)
+	return c.poll(false, false)
 }
 
-// PollNow runs a single synchronous full telemetry pass, bypassing tier caches.
+// PollNow runs a single synchronous full telemetry pass, bypassing tier caches
+// and resetting any active backoff or tripped circuit breaker.
 func (c *Collector) PollNow() map[string]any {
-	return c.poll(true)
+	return c.poll(true, true)
 }
 
-func (c *Collector) poll(forceFull bool) map[string]any {
-	pollStart := time.Now()
-	clients, err := c.listClients()
-	if err != nil {
+func (c *Collector) poll(forceFull, isManual bool) map[string]any {
+	c.pollMu.Lock()
+	defer c.pollMu.Unlock()
+
+	if isManual {
 		c.mu.Lock()
-		c.lastError = err.Error()
-		c.lastPollAt = db.UTCNow()
-		c.lastPollDurationMs = time.Since(pollStart).Milliseconds()
+		c.resetBackoffLocked()
+		c.lastError = ""
+		c.clearTrippedEventStreamsLocked()
+		pool := c.mcpPool
 		c.mu.Unlock()
-		return map[string]any{"ok": false, "error": err.Error(), "connected": 0}
+		if pool != nil {
+			pool.ResetBackoff()
+		}
+		defer c.signalWake(false)
+	} else {
+		c.mu.Lock()
+		circuitOpen := c.circuitOpen
+		circuitErr := c.circuitError
+		nextRetry := c.nextRetryAt
+		lastErr := c.lastError
+		c.mu.Unlock()
+		if circuitOpen {
+			return map[string]any{
+				"ok":           false,
+				"circuit_open": true,
+				"error":        circuitErr,
+				"connected":    0,
+			}
+		}
+		if !nextRetry.IsZero() && c.nowTime().Before(nextRetry) {
+			return map[string]any{
+				"ok":            false,
+				"backing_off":   true,
+				"next_retry_at": nextRetry.UTC().Format(time.RFC3339),
+				"error":         lastErr,
+				"connected":     0,
+			}
+		}
 	}
 
-	c.mu.Lock()
-	c.lastError = ""
-	c.mu.Unlock()
+	pollStart := c.nowTime()
+	clients, err := c.getClients()
+	if err != nil {
+		if c.baseContext().Err() != nil {
+			return map[string]any{"ok": false, "error": err.Error(), "cancelled": true}
+		}
+		c.mu.Lock()
+		c.lastPollAt = db.UTCNow()
+		c.lastPollDurationMs = c.nowTimeLocked().Sub(pollStart).Milliseconds()
+		tripped, fails, backoffSec := c.recordFailureLocked(err.Error())
+		circuitOpen := c.circuitOpen
+		onUpdate := c.onUpdate
+		c.mu.Unlock()
+		if tripped {
+			c.stopAllEventStreams()
+			if c.mcpPool != nil {
+				c.mcpPool.CloseAll()
+			}
+		}
+		if onUpdate != nil {
+			onUpdate(map[string]any{
+				"type":      "collector_update",
+				"collector": c.Status(),
+			})
+		}
+		return map[string]any{
+			"ok":                   false,
+			"error":                err.Error(),
+			"connected":            0,
+			"circuit_open":         circuitOpen,
+			"consecutive_failures": fails,
+			"backoff_seconds":      backoffSec,
+		}
+	}
 
 	activeIDs := map[string]bool{}
 	activeStreams := map[string]bool{}
 	activePrograms := map[string]bool{}
+	eligibleChars := 0
+	transportFailedChars := 0
+	firstTransportErr := ""
+
 	for _, client := range clients {
 		if err := c.baseContext().Err(); err != nil {
 			return map[string]any{"ok": false, "error": err.Error(), "cancelled": true}
@@ -734,8 +1154,22 @@ func (c *Collector) poll(forceFull bool) map[string]any {
 		}
 		activeIDs[charID] = true
 
-		snapshot := c.collectCharacter(client, charID, charName, forceFull)
-		_ = c.db.UpsertCharacterState(snapshot)
+		snapshot, outcome := c.collectCharacter(client, charID, charName, forceFull)
+		disconn, _ := snapshot["pairing_disconnected"].(bool)
+		hung, _ := snapshot["client_hung"].(bool)
+		if !disconn && !hung && !outcome.notPaired {
+			eligibleChars++
+			if outcome.transportFailed && outcome.reqOK == 0 {
+				transportFailedChars++
+				if firstTransportErr == "" {
+					firstTransportErr = outcome.transportErr
+				}
+			}
+		}
+
+		if c.db != nil {
+			_ = c.db.UpsertCharacterState(snapshot)
+		}
 
 		c.mu.Lock()
 		snapHook := c.onAlertSnapshot
@@ -743,7 +1177,7 @@ func (c *Collector) poll(forceFull bool) map[string]any {
 		if snapHook != nil {
 			snapHook(charID, charName, snapshot)
 		}
-		if disconn, _ := snapshot["pairing_disconnected"].(bool); !disconn {
+		if !disconn && !outcome.transportFailed && !outcome.notPaired {
 			if prog, ok := c.effectiveProgramFor(charID, charName); ok {
 				activeStreams[charID] = true
 				activePrograms[prog] = true
@@ -751,8 +1185,10 @@ func (c *Collector) poll(forceFull bool) map[string]any {
 			}
 		}
 
-		if sysMap, ok := snapshot["system"].(map[string]any); ok && sysMap["solar_system_id"] != nil {
-			_ = c.db.UpsertSystem(sysMap, charName)
+		if c.db != nil {
+			if sysMap, ok := snapshot["system"].(map[string]any); ok && sysMap["solar_system_id"] != nil {
+				_ = c.db.UpsertSystem(sysMap, charName)
+			}
 		}
 
 		curSysID := ""
@@ -769,36 +1205,37 @@ func (c *Collector) poll(forceFull bool) map[string]any {
 
 		shipPos := extractPosition(snapshot["ship"])
 		orbID, orbName := "", ""
-		if curSysID != "" && shipPos != nil {
+		if c.db != nil && curSysID != "" && shipPos != nil {
 			orbID, orbName, _ = c.db.ResolveNearestOrbital(curSysID, shipPos[0], shipPos[1], shipPos[2])
 		}
 
-		if myStructs, ok := snapshot["my_structures"].(map[string]any); ok {
-			if rawList, ok := myStructs["structures"].([]any); ok && len(rawList) > 0 {
-				var structs []map[string]any
-				for _, item := range rawList {
-					if sm, ok := item.(map[string]any); ok {
-						if orbID != "" {
-							if _, hasOrb := sm["orbital_id"]; !hasOrb {
-								sm["orbital_id"] = orbID
+		if c.db != nil {
+			if myStructs, ok := snapshot["my_structures"].(map[string]any); ok {
+				if rawList, ok := myStructs["structures"].([]any); ok && len(rawList) > 0 {
+					var structs []map[string]any
+					for _, item := range rawList {
+						if sm, ok := item.(map[string]any); ok {
+							if orbID != "" {
+								if _, hasOrb := sm["orbital_id"]; !hasOrb {
+									sm["orbital_id"] = orbID
+								}
+								if _, hasOrbName := sm["orbital_name"]; !hasOrbName && orbName != "" {
+									sm["orbital_name"] = orbName
+								}
 							}
-							if _, hasOrbName := sm["orbital_name"]; !hasOrbName && orbName != "" {
-								sm["orbital_name"] = orbName
-							}
+							structs = append(structs, sm)
 						}
-						structs = append(structs, sm)
 					}
+					_ = c.db.UpsertStructures(structs, charName, true, curSysID, curSysName)
 				}
-				_ = c.db.UpsertStructures(structs, charName, true, curSysID, curSysName)
 			}
+			c.ingestSnapshotIntel(charName, curSysID, curSysName, orbID, orbName, snapshot)
+			c.emitTransitionEvents(charID, charName, snapshot)
+			c.recordTelemetryEvent(charID, charName, snapshot)
+			_ = c.db.IngestTelemetryTick(charID, charName, snapshot, time.Now())
 		}
 
-		c.ingestSnapshotIntel(charName, curSysID, curSysName, orbID, orbName, snapshot)
-		c.emitTransitionEvents(charID, charName, snapshot)
-		c.recordTelemetryEvent(charID, charName, snapshot)
-
-		_ = c.db.IngestTelemetryTick(charID, charName, snapshot, time.Now())
-		if curSysID != "" {
+		if curSysID != "" && !outcome.transportFailed && !outcome.notPaired {
 			c.mu.Lock()
 			alreadySurveyed := c.statsSurveyedSystem[charID] == curSysID
 			lastScan := c.lastIntelScan[charID]
@@ -822,9 +1259,11 @@ func (c *Collector) poll(forceFull bool) map[string]any {
 		return map[string]any{"ok": false, "error": err.Error(), "cancelled": true}
 	}
 
-	if disconnected, err := c.db.MarkDisconnectedExcept(activeIDs); err == nil {
-		for _, name := range disconnected {
-			_ = c.db.RecordEvent("client_disconnected", "warn", fmt.Sprintf("%s disconnected from local client list", name), "", name, nil)
+	if c.db != nil {
+		if disconnected, err := c.db.MarkDisconnectedExcept(activeIDs); err == nil {
+			for _, name := range disconnected {
+				_ = c.db.RecordEvent("client_disconnected", "warn", fmt.Sprintf("%s disconnected from local client list", name), "", name, nil)
+			}
 		}
 	}
 	c.pruneInactiveEventStreams(activeStreams)
@@ -832,6 +1271,13 @@ func (c *Collector) poll(forceFull bool) map[string]any {
 		c.mcpPool.PruneInactive(activePrograms)
 	}
 
+	var (
+		trippedNow   bool
+		fails        int
+		backoffSec   int
+		circuitOpen  bool
+		hadTransport bool
+	)
 	c.mu.Lock()
 	for cid := range c.charCache {
 		if !activeIDs[cid] {
@@ -840,16 +1286,46 @@ func (c *Collector) poll(forceFull bool) map[string]any {
 	}
 	c.prevConnected = activeIDs
 	c.lastPollAt = db.UTCNow()
-	c.lastPollDurationMs = time.Since(pollStart).Milliseconds()
+	c.lastPollDurationMs = c.nowTimeLocked().Sub(pollStart).Milliseconds()
 	pollAt := c.lastPollAt
+	if eligibleChars > 0 && transportFailedChars == eligibleChars {
+		hadTransport = true
+		trippedNow, fails, backoffSec = c.recordFailureLocked(firstTransportErr)
+		circuitOpen = c.circuitOpen
+	} else {
+		c.recordSuccessLocked()
+	}
+	onUpdate := c.onUpdate
 	c.mu.Unlock()
 
-	if c.onUpdate != nil {
-		c.onUpdate(map[string]any{
+	if trippedNow {
+		c.stopAllEventStreams()
+		if c.mcpPool != nil {
+			c.mcpPool.CloseAll()
+		}
+	}
+	if onUpdate != nil {
+		if hadTransport {
+			onUpdate(map[string]any{
+				"type":      "collector_update",
+				"collector": c.Status(),
+			})
+		}
+		onUpdate(map[string]any{
 			"type":            "telemetry_update",
 			"at":              pollAt,
 			"connected_count": len(activeIDs),
 		})
+	}
+	if hadTransport {
+		return map[string]any{
+			"ok":                   false,
+			"error":                firstTransportErr,
+			"connected":            len(activeIDs),
+			"circuit_open":         circuitOpen,
+			"consecutive_failures": fails,
+			"backoff_seconds":      backoffSec,
+		}
 	}
 	return map[string]any{"ok": true, "connected": len(activeIDs)}
 }
@@ -989,7 +1465,14 @@ func computeSyncSnapshot(cache *charTelemetryCache, now time.Time, reqOK, reqFai
 	}
 }
 
-func (c *Collector) collectCharacter(client map[string]any, charID, charName string, forceFull bool) map[string]any {
+type charCollectOutcome struct {
+	reqOK           int
+	transportFailed bool
+	transportErr    string
+	notPaired       bool
+}
+
+func (c *Collector) collectCharacter(client map[string]any, charID, charName string, forceFull bool) (map[string]any, charCollectOutcome) {
 	errs := map[string]string{}
 	snapshot := map[string]any{
 		"character_id":   charID,
@@ -1019,11 +1502,11 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 	if !ok {
 		errs["pairing"] = "disconnected"
 		snapshot["pairing_disconnected"] = true
-		return snapshot
+		return snapshot, charCollectOutcome{}
 	}
 
 	cache := c.getOrCreateCharCache(charID)
-	now := time.Now()
+	now := c.nowTime()
 
 	if IsClientHung(client["heartbeat"], client["game_tick_at"]) {
 		snapshot["client_hung"] = true
@@ -1046,7 +1529,7 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 			"hung":            true,
 			"sampled_at":      db.UTCNow(),
 		}
-		return snapshot
+		return snapshot, charCollectOutcome{}
 	}
 
 	dueKeys := map[string]bool{}
@@ -1077,10 +1560,14 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 	c.mu.Unlock()
 
 	var (
-		reqOK     int
-		reqFailed int
-		totalDur  time.Duration
-		transport string
+		reqOK                    int
+		reqFailed                int
+		totalDur                 time.Duration
+		transport                string
+		consecutiveTransportErrs int
+		lastTransportErr         string
+		shortCircuitTransport    bool
+		notPaired                bool
 	)
 	recordMetric := func(m rpcCallMetric) {
 		if m.Transport != "" {
@@ -1095,7 +1582,7 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 		}
 	}
 
-	runCmd := func(tc telemetryCmd) (map[string]any, error) {
+	runCmd := func(tc telemetryCmd) (map[string]any, rpcCallMetric, error) {
 		res, m, err := c.callCommandWithMeta(charName, effectiveProgram, tc.name, map[string]any{})
 		if err != nil {
 			if effectiveProgram == "" {
@@ -1113,7 +1600,7 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 			}
 		}
 		recordMetric(m)
-		return res, err
+		return res, m, err
 	}
 
 	// Pass 1: fast-tier commands (interval == 0).
@@ -1124,15 +1611,30 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 		if c.baseContext().Err() != nil {
 			break
 		}
-		res, err := runCmd(tc)
+		res, m, err := runCmd(tc)
 		c.mu.Lock()
 		cache.lastFetched[tc.key] = now
 		if err != nil {
 			delete(cache.values, tc.key)
 			c.mu.Unlock()
 			errs[tc.key] = err.Error()
+			if isNotPairedError(err.Error()) {
+				notPaired = true
+				break
+			}
+			if m.TransportErr {
+				consecutiveTransportErrs++
+				lastTransportErr = err.Error()
+				if consecutiveTransportErrs >= 2 {
+					shortCircuitTransport = true
+					break
+				}
+			} else {
+				consecutiveTransportErrs = 0
+			}
 			continue
 		}
+		consecutiveTransportErrs = 0
 		cache.values[tc.key] = res
 		c.mu.Unlock()
 		snapshot[tc.key] = res
@@ -1174,85 +1676,104 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 	modulesFetched := false
 
 	// Pass 2: medium & slow tier commands (fetch if due, otherwise carry forward cached values).
-	for _, tc := range telemetryCommands {
-		if tc.interval == 0 {
-			continue
-		}
-		if c.baseContext().Err() != nil {
-			break
-		}
-		c.mu.Lock()
-		lastAt, hasFetched := cache.lastFetched[tc.key]
-		cachedVal, hasCached := cache.values[tc.key]
-		c.mu.Unlock()
-
-		isDue := forceFull || dueKeys[tc.key] || !hasFetched || now.Sub(lastAt) >= tc.interval
-		if !isDue {
-			if hasCached {
-				snapshot[tc.key] = cachedVal
+	if !shortCircuitTransport && !notPaired {
+		for _, tc := range telemetryCommands {
+			if tc.interval == 0 {
+				continue
 			}
-			continue
-		}
-
-		res, err := runCmd(tc)
-		c.mu.Lock()
-		cache.lastFetched[tc.key] = now
-		if err != nil {
-			delete(cache.values, tc.key)
+			if c.baseContext().Err() != nil {
+				break
+			}
+			c.mu.Lock()
+			lastAt, hasFetched := cache.lastFetched[tc.key]
+			cachedVal, hasCached := cache.values[tc.key]
 			c.mu.Unlock()
-			errs[tc.key] = err.Error()
-			continue
-		}
-		cache.values[tc.key] = res
-		c.mu.Unlock()
-		snapshot[tc.key] = res
-		if tc.key == "modules" {
-			modulesFetched = true
+
+			isDue := forceFull || dueKeys[tc.key] || !hasFetched || now.Sub(lastAt) >= tc.interval
+			if !isDue {
+				if hasCached {
+					snapshot[tc.key] = cachedVal
+				}
+				continue
+			}
+
+			res, m, err := runCmd(tc)
+			c.mu.Lock()
+			cache.lastFetched[tc.key] = now
+			if err != nil {
+				delete(cache.values, tc.key)
+				c.mu.Unlock()
+				errs[tc.key] = err.Error()
+				if isNotPairedError(err.Error()) {
+					notPaired = true
+					break
+				}
+				if m.TransportErr {
+					consecutiveTransportErrs++
+					lastTransportErr = err.Error()
+					if consecutiveTransportErrs >= 2 {
+						shortCircuitTransport = true
+						break
+					}
+				} else {
+					consecutiveTransportErrs = 0
+				}
+				continue
+			}
+			consecutiveTransportErrs = 0
+			cache.values[tc.key] = res
+			c.mu.Unlock()
+			snapshot[tc.key] = res
+			if tc.key == "modules" {
+				modulesFetched = true
+			}
 		}
 	}
 
-	if modsMap, ok := snapshot["modules"].(map[string]any); ok {
-		if modsList, ok := modsMap["modules"].([]any); ok {
-			c.mu.Lock()
-			cachedNest, hasCachedNest := cache.values["nest"]
-			_, hasFetchedNest := cache.lastFetched["nest"]
-			nestDue := forceFull || modulesFetched || dueKeys["nest"] || !hasFetchedNest
-			c.mu.Unlock()
+	if !shortCircuitTransport && !notPaired {
+		if modsMap, ok := snapshot["modules"].(map[string]any); ok {
+			if modsList, ok := modsMap["modules"].([]any); ok {
+				c.mu.Lock()
+				cachedNest, hasCachedNest := cache.values["nest"]
+				_, hasFetchedNest := cache.lastFetched["nest"]
+				nestDue := forceFull || modulesFetched || dueKeys["nest"] || !hasFetchedNest
+				c.mu.Unlock()
 
-			if !nestDue {
-				if hasCachedNest {
-					snapshot["nest"] = cachedNest
-				}
-			} else {
-				var nests []map[string]any
-				for _, rawMod := range modsList {
-					mod, ok := rawMod.(map[string]any)
-					if !ok {
-						continue
+				if !nestDue {
+					if hasCachedNest {
+						snapshot["nest"] = cachedNest
 					}
-					tname, _ := mod["type_name"].(string)
-					low := strings.ToLower(tname)
-					if (strings.Contains(low, "nest") || strings.Contains(low, "shell stable")) && mod["module_id"] != nil {
-						nestRes, m, err := c.callCommandWithMeta(charName, effectiveProgram, "list_nest", map[string]any{"module_id": mod["module_id"]})
-						recordMetric(m)
-						if err == nil && nestRes != nil {
-							nests = append(nests, map[string]any{
-								"module_id": mod["module_id"],
-								"type_name": tname,
-								"data":      nestRes,
-							})
+				} else {
+					var nests []map[string]any
+					for _, rawMod := range modsList {
+						mod, ok := rawMod.(map[string]any)
+						if !ok {
+							continue
+						}
+						tname, _ := mod["type_name"].(string)
+						low := strings.ToLower(tname)
+						if (strings.Contains(low, "nest") || strings.Contains(low, "shell stable")) && mod["module_id"] != nil {
+							nestRes, m, err := c.callCommandWithMeta(charName, effectiveProgram, "list_nest", map[string]any{"module_id": mod["module_id"]})
+							recordMetric(m)
+							if err == nil && nestRes != nil {
+								nests = append(nests, map[string]any{
+									"module_id": mod["module_id"],
+									"type_name": tname,
+									"data":      nestRes,
+								})
+							}
 						}
 					}
+					c.mu.Lock()
+					cache.lastFetched["nest"] = now
+					if len(nests) > 0 {
+						cache.values["nest"] = nests
+						snapshot["nest"] = nests
+					} else {
+						delete(cache.values, "nest")
+					}
+					c.mu.Unlock()
 				}
-				c.mu.Lock()
-				cache.lastFetched["nest"] = now
-				if len(nests) > 0 {
-					cache.values["nest"] = nests
-					snapshot["nest"] = nests
-				} else {
-					delete(cache.values, "nest")
-				}
-				c.mu.Unlock()
 			}
 		}
 	}
@@ -1262,7 +1783,12 @@ func (c *Collector) collectCharacter(client map[string]any, charID, charName str
 	if syncSnap != nil {
 		snapshot["sync"] = syncSnap
 	}
-	return snapshot
+	return snapshot, charCollectOutcome{
+		reqOK:           reqOK,
+		transportFailed: shortCircuitTransport,
+		transportErr:    lastTransportErr,
+		notPaired:       notPaired,
+	}
 }
 
 func extractPosition(obj any) *[3]float64 {

@@ -351,6 +351,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/intel/summary", s.handleIntelSummary)
 	s.mux.HandleFunc("/api/intel/", s.handleIntel)
 	s.mux.HandleFunc("/api/poll", s.handlePoll)
+	s.mux.HandleFunc("/api/collector/rearm", s.handleCollectorRearm)
 	s.mux.HandleFunc("/api/pair", s.handlePair)
 	s.mux.HandleFunc("/api/unpair", s.handleUnpair)
 	s.mux.HandleFunc("/api/stream", s.handleStream)
@@ -698,6 +699,24 @@ func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.Collector.PollNow())
+}
+
+func (s *Server) handleCollectorRearm(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.Collector == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "collector disabled"})
+		return
+	}
+	s.Collector.Rearm()
+	pollRes := s.Collector.PollNow()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"collector": s.Collector.Status(),
+		"poll":      pollRes,
+	})
 }
 
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {

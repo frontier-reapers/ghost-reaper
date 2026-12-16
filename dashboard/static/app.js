@@ -897,8 +897,54 @@ function renderOverview() {
   document.getElementById("lastPoll").textContent = `LAST POLL: ${fmtUtc(collector.last_poll_at)}`;
 
   const banner = document.getElementById("collectorErrorBanner");
-  if (collector.last_error) {
-    banner.textContent = `COLLECTOR WARNING: ${collector.last_error}`;
+  banner.textContent = "";
+  const appendRearmButton = (label) => {
+    const actions = document.createElement("div");
+    actions.className = "banner-actions";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-primary btn-xs";
+    btn.textContent = label;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "RE-ARMING...";
+      try {
+        await fetchJSON("/api/collector/rearm", { method: "POST" });
+        await loadOverview();
+        showToast("COLLECTOR RE-ARMED");
+      } catch (err) {
+        showToast(`RE-ARM FAILED: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = label;
+      }
+    });
+    actions.appendChild(btn);
+    banner.appendChild(actions);
+  };
+
+  if (collector.circuit_open) {
+    const msgSpan = document.createElement("span");
+    const fails = collector.consecutive_failures || collector.max_failures || 5;
+    const errText = collector.circuit_error || collector.last_error || "GhostProtocol CLI unavailable";
+    msgSpan.textContent = `COLLECTOR PAUSED (CIRCUIT BREAKER OPEN after ${fails} failures): ${errText}`;
+    banner.appendChild(msgSpan);
+    appendRearmButton("RE-ARM COLLECTOR");
+    banner.classList.remove("hidden");
+  } else if (collector.last_error) {
+    const msgSpan = document.createElement("span");
+    if ((collector.backoff_seconds || 0) > 0 && (collector.consecutive_failures || 0) > 0) {
+      msgSpan.textContent = `COLLECTOR WARNING (retrying in ${collector.backoff_seconds}s, failure ${collector.consecutive_failures}/${collector.max_failures || 5}): ${collector.last_error}`;
+    } else {
+      msgSpan.textContent = `COLLECTOR WARNING: ${collector.last_error}`;
+    }
+    banner.appendChild(msgSpan);
+    banner.classList.remove("hidden");
+  } else if ((collector.event_streams_tripped || 0) > 0) {
+    const msgSpan = document.createElement("span");
+    msgSpan.textContent = `COLLECTOR NOTICE: Live event stream paused after repeated crashes (${collector.event_streams_tripped} character(s)) — polling continues.`;
+    banner.appendChild(msgSpan);
+    appendRearmButton("RE-ARM");
     banner.classList.remove("hidden");
   } else {
     banner.classList.add("hidden");
@@ -6049,6 +6095,10 @@ function connectSSE() {
           renderCharacters(state.overview.characters || [], state.overview.pairings || []);
         }
         scheduleSSERefresh("overview", loadOverview, 400);
+        return;
+      }
+      if (msg.type === "collector_update") {
+        scheduleSSERefresh("overview", loadOverview, 150);
         return;
       }
       if (msg.type === "telemetry_update") {
