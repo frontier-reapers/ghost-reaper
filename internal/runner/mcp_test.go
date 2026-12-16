@@ -260,6 +260,7 @@ command = "echo"
 			filepath.Join(".agents", "mcp_config.json"),
 			filepath.Join(".agents", "plugins", "ghost-reaper-mcps", "plugin.json"),
 			filepath.Join(".agents", "plugins", "ghost-reaper-mcps", "mcp_config.json"),
+			filepath.Join(".agents", "plugins", "ghost-reaper-mcps", "rules", "AGENTS.md"),
 		} {
 			if _, err := os.Stat(filepath.Join(tmpAgy, rel)); err != nil {
 				t.Fatalf("expected %s to exist: %v", rel, err)
@@ -463,5 +464,147 @@ func TestManagerMCPInjectionLifecycle(t *testing.T) {
 	}
 	if _, err := os.Stat(capturedDirs[1]); !os.IsNotExist(err) {
 		t.Fatalf("expected turn 2 temp dir %s to be cleaned up", capturedDirs[1])
+	}
+}
+
+func TestBuildManagedEVEMCPServer(t *testing.T) {
+	if _, ok := BuildManagedEVEMCPServer("", "ghost-reaper", "stillness", "Scetrov"); ok {
+		t.Fatalf("expected empty cliPath to return ok=false")
+	}
+
+	srv, ok := BuildManagedEVEMCPServer(`C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`, "", "stillness", "Scetrov")
+	if !ok {
+		t.Fatalf("expected ok=true for valid cliPath")
+	}
+	if srv.Name != ManagedEVEMCPName || srv.Transport != "stdio" {
+		t.Fatalf("unexpected managed server metadata: %+v", srv)
+	}
+	if !reflect.DeepEqual(srv.Args, []string{"--program", "ghost-reaper", "mcp"}) {
+		t.Fatalf("expected default ghost-reaper args, got %+v", srv.Args)
+	}
+	if !strings.Contains(srv.Description, "program: ghost-reaper") || !strings.Contains(srv.Description, "server: stillness") || !strings.Contains(srv.Description, "character: Scetrov") {
+		t.Fatalf("unexpected managed description: %q", srv.Description)
+	}
+
+	explicit, ok := BuildManagedEVEMCPServer("/usr/local/bin/ghostprotocol", "custom-prog", "liminality", "")
+	if !ok || !reflect.DeepEqual(explicit.Args, []string{"--program", "custom-prog", "mcp"}) {
+		t.Fatalf("expected custom-prog args, got ok=%v srv=%+v", ok, explicit)
+	}
+}
+
+func TestPrepareMCPForAgyAuthoritativeRulesAndProgramEnv(t *testing.T) {
+	eveSrv, ok := BuildManagedEVEMCPServer(`C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`, "paired-prog", "stillness", "Scetrov")
+	if !ok {
+		t.Fatal("BuildManagedEVEMCPServer failed")
+	}
+	prep, err := prepareMCPForRunnerWithContext("agy", []MCPServerConfig{eveSrv}, "Scetrov")
+	if err != nil {
+		t.Fatalf("prepareMCPForRunnerWithContext(agy): %v", err)
+	}
+	defer prep.Cleanup()
+
+	if !reflect.DeepEqual(prep.ProgramEnv, []string{"GHOSTPROTOCOL_PROGRAM=paired-prog", "ARMYOFONE_PROGRAM=paired-prog"}) {
+		t.Fatalf("unexpected ProgramEnv: %+v", prep.ProgramEnv)
+	}
+	if len(prep.ExtraArgs) != 2 || prep.ExtraArgs[0] != "--add-dir" {
+		t.Fatalf("unexpected ExtraArgs: %+v", prep.ExtraArgs)
+	}
+	rulesBytes, err := os.ReadFile(filepath.Join(prep.ExtraArgs[1], ".agents", "plugins", "ghost-reaper-mcps", "rules", "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read agy rules/AGENTS.md: %v", err)
+	}
+	rules := string(rulesBytes)
+	for _, needle := range []string{
+		"ghost-reaper-mcps_eve-frontier",
+		"Bound paired program: `paired-prog`",
+		"Target character: `Scetrov`",
+		"use_character(character=\"Scetrov\")",
+		"NEVER** use a globally configured `eve-frontier`",
+	} {
+		if !strings.Contains(rules, needle) {
+			t.Fatalf("expected %q in agy rules:\n%s", needle, rules)
+		}
+	}
+}
+
+func TestCharacterMCPServersProviderAndProgramEnv(t *testing.T) {
+	mgr := newTestManager(t, "decision_turn1")
+
+	var seenChars []string
+	var startOpts RunOptions
+	var resumeOpts RunOptions
+
+	mgr.SetCharacterMCPServersProvider(func(charName string) ([]MCPServerConfig, error) {
+		seenChars = append(seenChars, charName)
+		srv, _ := BuildManagedEVEMCPServer("ghostprotocol.exe", "prog-"+charName, "stillness", charName)
+		return []MCPServerConfig{srv}, nil
+	})
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.cmdFn = func(spec RunnerSpec, binPath, prompt string, opts RunOptions, cwd string) *exec.Cmd {
+		startOpts = opts
+		cmd := exec.Command(exe, "-test.run=TestHelperProcess", "--", prompt)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GHOST_REAPER_TEST_HELPER=decision_turn1")
+		configureCmd(cmd)
+		return cmd
+	}
+	mgr.resumeCmdFn = func(spec RunnerSpec, binPath, sessionID, prompt string, opts RunOptions, cwd string) *exec.Cmd {
+		resumeOpts = opts
+		cmd := exec.Command(exe, "-test.run=TestHelperProcess", "--", sessionID, prompt)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GHOST_REAPER_TEST_HELPER=decision_turn2")
+		configureCmd(cmd)
+		return cmd
+	}
+
+	run, err := mgr.StartRun(StartRequest{
+		RunnerID:      "agy",
+		Prompt:        "Check ship",
+		CharacterName: "Pilot01",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, ok := mgr.GetRun(run.ID)
+		if ok && cur.Status == "completed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if _, err := mgr.ReplyRun(run.ID, ReplyRequest{Message: "Yes"}); err != nil {
+		t.Fatalf("ReplyRun: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, ok := mgr.GetRun(run.ID)
+		if ok && cur.Status == "completed" && cur.TurnCount == 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if !reflect.DeepEqual(seenChars, []string{"Pilot01", "Pilot01"}) {
+		t.Fatalf("expected character name passed on StartRun and ReplyRun, got %+v", seenChars)
+	}
+	hasProgEnv := func(env []string, want string) bool {
+		for _, kv := range env {
+			if kv == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasProgEnv(startOpts.ExtraEnv, "GHOSTPROTOCOL_PROGRAM=prog-Pilot01") {
+		t.Fatalf("expected GHOSTPROTOCOL_PROGRAM=prog-Pilot01 in StartRun ExtraEnv, got %+v", startOpts.ExtraEnv)
+	}
+	if !hasProgEnv(resumeOpts.ExtraEnv, "GHOSTPROTOCOL_PROGRAM=prog-Pilot01") {
+		t.Fatalf("expected GHOSTPROTOCOL_PROGRAM=prog-Pilot01 in ReplyRun ExtraEnv, got %+v", resumeOpts.ExtraEnv)
 	}
 }

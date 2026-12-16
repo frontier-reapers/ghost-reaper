@@ -428,8 +428,9 @@ func TestMCPServersAPIAndSecurity(t *testing.T) {
 
 	srv := New(store, nil, NewBroker(), runner.NewManager(t.TempDir(), t.TempDir(), nil))
 	srv.SetAllowedPort(8787)
+	srv.SetEVEConfig("stillness", `C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`)
 
-	// Initially empty
+	// Initially empty user MCPs, but managed eve-frontier is exposed and enabled.
 	req := newLocalRequest(http.MethodGet, "/api/mcps", nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
@@ -437,13 +438,17 @@ func TestMCPServersAPIAndSecurity(t *testing.T) {
 		t.Fatalf("GET /api/mcps expected 200, got %d", rec.Code)
 	}
 	var listResp struct {
-		MCPs []db.MCPServer `json:"mcps"`
+		MCPs    []db.MCPServer   `json:"mcps"`
+		Managed []map[string]any `json:"managed"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode empty mcps: %v", err)
 	}
 	if len(listResp.MCPs) != 0 {
 		t.Fatalf("expected 0 mcps, got %d", len(listResp.MCPs))
+	}
+	if len(listResp.Managed) != 1 || listResp.Managed[0]["name"] != "eve-frontier" || listResp.Managed[0]["enabled"] != true || listResp.Managed[0]["overridden"] != false {
+		t.Fatalf("expected 1 active managed eve-frontier entry, got %+v", listResp.Managed)
 	}
 
 	// Reject non-loopback Origin & RemoteAddr on POST /api/mcps
@@ -511,7 +516,7 @@ func TestMCPServersAPIAndSecurity(t *testing.T) {
 		t.Fatalf("expected POST /api/mcps to mask secrets, got %s", rec.Body.String())
 	}
 
-	// GET /api/mcps must never return plaintext credentials
+	// GET /api/mcps must never return plaintext credentials, and managed entry reflects user override
 	req = newLocalRequest(http.MethodGet, "/api/mcps", nil)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
@@ -520,6 +525,15 @@ func TestMCPServersAPIAndSecurity(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "Bearer abc") || strings.Contains(rec.Body.String(), "topsecret") || strings.Contains(rec.Body.String(), `"TEST":"1"`) {
 		t.Fatalf("GET /api/mcps leaked plaintext secret: %s", rec.Body.String())
+	}
+	var afterCreateResp struct {
+		Managed []map[string]any `json:"managed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &afterCreateResp); err != nil {
+		t.Fatalf("decode mcps after create: %v", err)
+	}
+	if len(afterCreateResp.Managed) != 1 || afterCreateResp.Managed[0]["overridden"] != true || afterCreateResp.Managed[0]["enabled"] != false {
+		t.Fatalf("expected managed eve-frontier marked overridden after user created eve-frontier, got %+v", afterCreateResp.Managed)
 	}
 
 	// PUT cross-origin rejected

@@ -187,7 +187,7 @@ var catalog = []RunnerSpec{
 		SupportsSkipPermissions: true,
 		SkipPermissionsFlag:     "--dangerously-skip-permissions",
 		PermissionNote:          "Auto-approves all tool permission requests without prompting.",
-		MCPNote:                 "Injected via --add-dir workspace .agents/mcp_config.json & plugin bundle (alongside global agy MCPs).",
+		MCPNote:                 "Injected via --add-dir workspace .agents/mcp_config.json & plugin bundle (ghost-reaper-mcps_* with authoritative routing rules alongside global agy MCPs).",
 		SupportsModel:           true,
 		ModelFlag:               "--model",
 		SupportsThinking:        true,

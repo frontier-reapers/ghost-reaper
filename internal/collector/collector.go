@@ -1866,6 +1866,82 @@ func (c *Collector) effectiveProgramFor(charID, charName string) (string, bool) 
 	return effectiveProgram, true
 }
 
+// ResolveProgramForCharacter determines the Ghost Protocol paired program name
+// to bind for charName:
+//  1. Active "paired" row matching charName (case-insensitive) in pairings table
+//  2. Explicit program override (e.g. --program / GHOSTPROTOCOL_PROGRAM)
+//  3. When charName is empty, the most recently updated "paired" row in pairings
+//  4. DefaultProgram ("ghost-reaper")
+func ResolveProgramForCharacter(store *db.MemoryDB, explicitProgram, charName string) string {
+	targetChar := strings.TrimSpace(charName)
+	explicit := strings.TrimSpace(explicitProgram)
+	var latestPaired string
+
+	if store != nil {
+		if pairings, err := store.ListPairings(); err == nil {
+			for _, p := range pairings {
+				status, _ := p["status"].(string)
+				if status != "paired" {
+					continue
+				}
+				prog, _ := p["program_name"].(string)
+				prog = strings.TrimSpace(prog)
+				if prog == "" {
+					continue
+				}
+				if latestPaired == "" {
+					latestPaired = prog
+				}
+				if targetChar != "" {
+					cname, _ := p["character_name"].(string)
+					if strings.EqualFold(strings.TrimSpace(cname), targetChar) {
+						return prog
+					}
+				}
+			}
+		}
+	}
+
+	if explicit != "" {
+		return explicit
+	}
+	if targetChar == "" && latestPaired != "" {
+		return latestPaired
+	}
+	return DefaultProgram
+}
+
+// ProgramForCharacter resolves the Ghost Protocol program name for charName,
+// checking persisted pairings, cached runtime resolution, collector config, and DefaultProgram.
+func (c *Collector) ProgramForCharacter(charName string) string {
+	if c == nil {
+		return DefaultProgram
+	}
+	targetChar := strings.TrimSpace(charName)
+	if c.db != nil && targetChar != "" {
+		if pairings, err := c.db.ListPairings(); err == nil {
+			for _, p := range pairings {
+				status, _ := p["status"].(string)
+				if status != "paired" {
+					continue
+				}
+				cname, _ := p["character_name"].(string)
+				prog, _ := p["program_name"].(string)
+				prog = strings.TrimSpace(prog)
+				if prog != "" && strings.EqualFold(strings.TrimSpace(cname), targetChar) {
+					return prog
+				}
+			}
+		}
+	}
+	if targetChar != "" {
+		if cached := strings.TrimSpace(c.getResolvedProgram(targetChar)); cached != "" {
+			return cached
+		}
+	}
+	return ResolveProgramForCharacter(c.db, c.program, targetChar)
+}
+
 func (c *Collector) ingestSnapshotIntel(charName, sysID, sysName, orbID, orbName string, snapshot map[string]any) {
 	if sysID == "" {
 		return

@@ -272,6 +272,7 @@ func TestNormalizeUpdateFocusAndMCPActivity(t *testing.T) {
 		want string
 	}{
 		{"call_mcp_tool", map[string]any{"ServerName": "eve-frontier", "ToolName": "start_mining"}, "Mining asteroid"},
+		{"call_mcp_tool", map[string]any{"ServerName": "ghost-reaper-mcps_eve-frontier", "ToolName": "start_mining"}, "Mining asteroid"},
 		{"call_mcp_tool", map[string]any{"ServerName": "eve-frontier", "ToolName": "call_command", "Arguments": map[string]any{"name": "cast_plot"}}, "Plotting Cast jump"},
 		{"call_mcp_tool", map[string]any{"ServerName": "eve-frontier", "ToolName": "fly_to"}, "Navigating in space"},
 		{"call_mcp_tool", map[string]any{"ServerName": "eve-frontier", "ToolName": "start_job"}, "Running industry job"},

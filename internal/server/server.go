@@ -112,6 +112,8 @@ type Server struct {
 	updater         *updater.Updater
 	eveServer       string
 	cliPath         string
+	eveProgram      string
+	eveCLIReady     bool
 	arsenal         *arsenalConnection
 	skillsWorkspace string
 }
@@ -166,7 +168,63 @@ func (s *Server) SetEVEConfig(eveServer, cliPath string) {
 	s.metaMu.Lock()
 	s.eveServer = strings.ToLower(strings.TrimSpace(eveServer))
 	s.cliPath = strings.TrimSpace(cliPath)
+	s.eveCLIReady = s.cliPath != ""
 	s.metaMu.Unlock()
+}
+
+// SetEVEProgram records the active Ghost Protocol program override and whether the CLI binary is available.
+func (s *Server) SetEVEProgram(program string, cliReady bool) {
+	s.metaMu.Lock()
+	s.eveProgram = strings.TrimSpace(program)
+	s.eveCLIReady = cliReady
+	s.metaMu.Unlock()
+}
+
+func (s *Server) managedMCPServers(userList []db.MCPServer) []map[string]any {
+	s.metaMu.RLock()
+	eveSrv := s.eveServer
+	cliPath := s.cliPath
+	eveProg := s.eveProgram
+	cliReady := s.eveCLIReady
+	s.metaMu.RUnlock()
+
+	if !cliReady || cliPath == "" {
+		return []map[string]any{}
+	}
+
+	overridden := false
+	for _, u := range userList {
+		if strings.EqualFold(strings.TrimSpace(u.Name), runner.ManagedEVEMCPName) {
+			overridden = true
+			break
+		}
+	}
+
+	prog := ""
+	if s.Collector != nil {
+		prog = s.Collector.ProgramForCharacter("")
+	} else {
+		prog = collector.ResolveProgramForCharacter(s.DB, eveProg, "")
+	}
+
+	managed, ok := runner.BuildManagedEVEMCPServer(cliPath, prog, eveSrv, "")
+	if !ok {
+		return []map[string]any{}
+	}
+
+	return []map[string]any{
+		{
+			"name":        managed.Name,
+			"transport":   managed.Transport,
+			"command":     managed.Command,
+			"args":        managed.Args,
+			"description": managed.Description,
+			"program":     prog,
+			"managed":     true,
+			"overridden":  overridden,
+			"enabled":     !overridden,
+		},
+	}
 }
 
 func (s *Server) eveConfig() (string, string) {
@@ -1208,7 +1266,10 @@ func (s *Server) handleMCPs(w http.ResponseWriter, r *http.Request) {
 		for _, srv := range list {
 			redacted = append(redacted, srv.Redacted())
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"mcps": redacted})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"mcps":    redacted,
+			"managed": s.managedMCPServers(list),
+		})
 	case http.MethodPost:
 		body, err := readJSONBody(r)
 		if err != nil {

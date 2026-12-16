@@ -25,14 +25,140 @@ type MCPServerConfig struct {
 	Description string            `json:"description,omitempty"`
 }
 
+const (
+	// ManagedEVEMCPName is the canonical MCP server name for Ghost Reaper's managed EVE Frontier binding.
+	ManagedEVEMCPName = "eve-frontier"
+	agyMCPPluginName  = "ghost-reaper-mcps"
+)
+
 // PreparedMCP holds CLI arguments, environment variables, redacted preview flags,
 // and temporary resource cleanup for injecting MCP servers into a runner invocation.
 type PreparedMCP struct {
 	ExtraArgs    []string
 	ExtraEnv     []string
+	ProgramEnv   []string
 	RedactedArgs []string
 	ServerNames  []string
 	cleanupFn    func()
+}
+
+// BuildManagedEVEMCPServer builds Ghost Reaper's authoritative stdio MCP config
+// for EVE Frontier Ghost Protocol using cliPath and program (defaulting to "ghost-reaper").
+func BuildManagedEVEMCPServer(cliPath, program, eveServer, characterName string) (MCPServerConfig, bool) {
+	trimmedCLI := strings.TrimSpace(cliPath)
+	if trimmedCLI == "" {
+		return MCPServerConfig{}, false
+	}
+	prog := strings.TrimSpace(program)
+	if prog == "" {
+		prog = "ghost-reaper"
+	}
+	var details []string
+	details = append(details, "program: "+prog)
+	if srv := strings.ToLower(strings.TrimSpace(eveServer)); srv != "" {
+		details = append(details, "server: "+srv)
+	}
+	if ch := strings.TrimSpace(characterName); ch != "" {
+		details = append(details, "character: "+ch)
+	}
+	return MCPServerConfig{
+		Name:        ManagedEVEMCPName,
+		Transport:   "stdio",
+		Command:     trimmedCLI,
+		Args:        []string{"--program", prog, "mcp"},
+		Description: fmt.Sprintf("Ghost Reaper managed EVE Frontier Ghost Protocol MCP (%s)", strings.Join(details, ", ")),
+	}, true
+}
+
+func extractEVEProgramFromServers(servers []MCPServerConfig) string {
+	for _, s := range servers {
+		if !strings.EqualFold(strings.TrimSpace(s.Name), ManagedEVEMCPName) {
+			continue
+		}
+		tr := strings.ToLower(strings.TrimSpace(s.Transport))
+		if tr != "" && tr != "stdio" {
+			continue
+		}
+		for i := 0; i < len(s.Args); i++ {
+			arg := strings.TrimSpace(s.Args[i])
+			if arg == "--program" && i+1 < len(s.Args) {
+				if val := strings.TrimSpace(s.Args[i+1]); val != "" {
+					return val
+				}
+			} else if strings.HasPrefix(arg, "--program=") {
+				if val := strings.TrimSpace(strings.TrimPrefix(arg, "--program=")); val != "" {
+					return val
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func buildAgyMCPRules(sorted []MCPServerConfig, characterName string) string {
+	var b strings.Builder
+	b.WriteString("# Ghost Reaper Session MCP Routing\n\n")
+	b.WriteString("Ghost Reaper has automatically configured and injected authoritative MCP server(s) for this session under the `")
+	b.WriteString(agyMCPPluginName)
+	b.WriteString("` plugin namespace (`")
+	b.WriteString(agyMCPPluginName)
+	b.WriteString("_<server-name>`):\n\n")
+
+	var eveServer *MCPServerConfig
+	for i := range sorted {
+		s := &sorted[i]
+		b.WriteString("- `")
+		b.WriteString(agyMCPPluginName)
+		b.WriteString("_")
+		b.WriteString(s.Name)
+		b.WriteString("`")
+		if desc := strings.TrimSpace(s.Description); desc != "" {
+			b.WriteString(" — ")
+			b.WriteString(desc)
+		}
+		b.WriteString("\n")
+		if eveServer == nil && strings.EqualFold(strings.TrimSpace(s.Name), ManagedEVEMCPName) {
+			eveServer = s
+		}
+	}
+
+	if eveServer != nil {
+		prog := extractEVEProgramFromServers([]MCPServerConfig{*eveServer})
+		b.WriteString("\n## Authoritative EVE Frontier MCP (`")
+		b.WriteString(agyMCPPluginName)
+		b.WriteString("_")
+		b.WriteString(eveServer.Name)
+		b.WriteString("`)\n\n")
+		b.WriteString("- **ALWAYS** use `")
+		b.WriteString(agyMCPPluginName)
+		b.WriteString("_")
+		b.WriteString(eveServer.Name)
+		b.WriteString("` for all EVE Frontier Ghost Protocol MCP tool calls.\n")
+		b.WriteString("- **NEVER** use a globally configured `eve-frontier` MCP server, which may be bound to a different or unpaired program or wrong server.\n")
+		if cmd := strings.TrimSpace(eveServer.Command); cmd != "" {
+			b.WriteString("- Bound CLI: `")
+			b.WriteString(cmd)
+			b.WriteString("`\n")
+		}
+		if prog != "" {
+			b.WriteString("- Bound paired program: `")
+			b.WriteString(prog)
+			b.WriteString("`\n")
+		}
+		if ch := strings.TrimSpace(characterName); ch != "" {
+			b.WriteString("- Target character: `")
+			b.WriteString(ch)
+			b.WriteString("` — select it with `use_character(character=\"")
+			b.WriteString(ch)
+			b.WriteString("\")` on `")
+			b.WriteString(agyMCPPluginName)
+			b.WriteString("_")
+			b.WriteString(eveServer.Name)
+			b.WriteString("` when multiple clients are running.\n")
+		}
+		b.WriteString("- Ghost Reaper already configures and binds this MCP server for the session; do not ask the operator to manually configure an `eve-frontier` MCP server.\n")
+	}
+	return b.String()
 }
 
 // Cleanup removes any temporary configuration files or directories created for a run.
@@ -137,6 +263,10 @@ func buildStdMCPServersMap(servers []MCPServerConfig, includeTypeForRemote bool,
 }
 
 func prepareMCPForRunner(runnerID string, servers []MCPServerConfig) (*PreparedMCP, error) {
+	return prepareMCPForRunnerWithContext(runnerID, servers, "")
+}
+
+func prepareMCPForRunnerWithContext(runnerID string, servers []MCPServerConfig, characterName string) (*PreparedMCP, error) {
 	if len(servers) == 0 {
 		return &PreparedMCP{}, nil
 	}
@@ -150,6 +280,20 @@ func prepareMCPForRunner(runnerID string, servers []MCPServerConfig) (*PreparedM
 	names := make([]string, 0, len(sorted))
 	for _, s := range sorted {
 		names = append(names, s.Name)
+	}
+
+	var programEnv []string
+	if prog := extractEVEProgramFromServers(sorted); prog != "" {
+		programEnv = []string{
+			"GHOSTPROTOCOL_PROGRAM=" + prog,
+			"ARMYOFONE_PROGRAM=" + prog,
+		}
+	}
+	withProgramEnv := func(prep *PreparedMCP) *PreparedMCP {
+		if prep != nil && len(programEnv) > 0 {
+			prep.ProgramEnv = programEnv
+		}
+		return prep
 	}
 
 	switch runnerID {
@@ -172,18 +316,26 @@ func prepareMCPForRunner(runnerID string, servers []MCPServerConfig) (*PreparedM
 			_ = os.RemoveAll(tmpDir)
 			return nil, err
 		}
-		return &PreparedMCP{
+		return withProgramEnv(&PreparedMCP{
 			ExtraArgs:    []string{"--mcp-config", cfgPath},
 			RedactedArgs: []string{"--mcp-config", "<ghost-reaper-mcps>"},
 			ServerNames:  names,
 			cleanupFn:    func() { _ = os.RemoveAll(tmpDir) },
-		}, nil
+		}), nil
 
 	case "codex":
-		return prepareCodexMCP(sorted, names)
+		prep, err := prepareCodexMCP(sorted, names)
+		if err != nil {
+			return nil, err
+		}
+		return withProgramEnv(prep), nil
 
 	case "pi":
-		return preparePiMCP(sorted, names)
+		prep, err := preparePiMCP(sorted, names)
+		if err != nil {
+			return nil, err
+		}
+		return withProgramEnv(prep), nil
 
 	case "agy":
 		tmpDir, err := os.MkdirTemp("", "ghost-reaper-agy-mcp-*")
@@ -192,8 +344,9 @@ func prepareMCPForRunner(runnerID string, servers []MCPServerConfig) (*PreparedM
 		}
 		_ = os.Chmod(tmpDir, 0o700)
 		agentsDir := filepath.Join(tmpDir, ".agents")
-		pluginDir := filepath.Join(agentsDir, "plugins", "ghost-reaper-mcps")
-		if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+		pluginDir := filepath.Join(agentsDir, "plugins", agyMCPPluginName)
+		rulesDir := filepath.Join(pluginDir, "rules")
+		if err := os.MkdirAll(rulesDir, 0o700); err != nil {
 			_ = os.RemoveAll(tmpDir)
 			return nil, err
 		}
@@ -205,7 +358,7 @@ func prepareMCPForRunner(runnerID string, servers []MCPServerConfig) (*PreparedM
 			_ = os.RemoveAll(tmpDir)
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(pluginDir, "plugin.json"), []byte(`{"name":"ghost-reaper-mcps"}`), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(pluginDir, "plugin.json"), []byte(`{"name":"`+agyMCPPluginName+`"}`), 0o600); err != nil {
 			_ = os.RemoveAll(tmpDir)
 			return nil, err
 		}
@@ -213,16 +366,20 @@ func prepareMCPForRunner(runnerID string, servers []MCPServerConfig) (*PreparedM
 			_ = os.RemoveAll(tmpDir)
 			return nil, err
 		}
+		if err := os.WriteFile(filepath.Join(rulesDir, "AGENTS.md"), []byte(buildAgyMCPRules(sorted, characterName)), 0o600); err != nil {
+			_ = os.RemoveAll(tmpDir)
+			return nil, err
+		}
 		if err := os.WriteFile(filepath.Join(agentsDir, "mcp_config.json"), data, 0o600); err != nil {
 			_ = os.RemoveAll(tmpDir)
 			return nil, err
 		}
-		return &PreparedMCP{
+		return withProgramEnv(&PreparedMCP{
 			ExtraArgs:    []string{"--add-dir", tmpDir},
 			RedactedArgs: []string{"--add-dir", "<ghost-reaper-agy-mcp>"},
 			ServerNames:  names,
 			cleanupFn:    func() { _ = os.RemoveAll(tmpDir) },
-		}, nil
+		}), nil
 
 	case "gemini":
 		tmpDir, err := os.MkdirTemp("", "ghost-reaper-gemini-mcp-*")
@@ -264,11 +421,11 @@ func prepareMCPForRunner(runnerID string, servers []MCPServerConfig) (*PreparedM
 			_ = os.RemoveAll(tmpDir)
 			return nil, err
 		}
-		return &PreparedMCP{
+		return withProgramEnv(&PreparedMCP{
 			ExtraEnv:    []string{"GEMINI_CLI_SYSTEM_SETTINGS_PATH=" + settingsPath},
 			ServerNames: names,
 			cleanupFn:   func() { _ = os.RemoveAll(tmpDir) },
-		}, nil
+		}), nil
 
 	case "opencode":
 		cfg := map[string]any{}
@@ -317,10 +474,10 @@ func prepareMCPForRunner(runnerID string, servers []MCPServerConfig) (*PreparedM
 		if err != nil {
 			return nil, err
 		}
-		return &PreparedMCP{
+		return withProgramEnv(&PreparedMCP{
 			ExtraEnv:    []string{"OPENCODE_CONFIG_CONTENT=" + string(data)},
 			ServerNames: names,
-		}, nil
+		}), nil
 
 	case "grok":
 		cfg := map[string]any{}
@@ -342,13 +499,13 @@ func prepareMCPForRunner(runnerID string, servers []MCPServerConfig) (*PreparedM
 		if err != nil {
 			return nil, err
 		}
-		return &PreparedMCP{
+		return withProgramEnv(&PreparedMCP{
 			ExtraEnv:    []string{"GROK_CONFIG=" + string(data)},
 			ServerNames: names,
-		}, nil
+		}), nil
 
 	default:
-		return &PreparedMCP{}, nil
+		return withProgramEnv(&PreparedMCP{}), nil
 	}
 }
 

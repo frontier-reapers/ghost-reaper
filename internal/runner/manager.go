@@ -214,6 +214,7 @@ type Manager struct {
 	publish           func(map[string]any)
 	onTokenUsage      func(TokenUsageRecord)
 	mcpProvider       func() ([]MCPServerConfig, error)
+	mcpCharProvider   func(characterName string) ([]MCPServerConfig, error)
 	clientConnectedFn func(charName string) bool
 
 	mu            sync.Mutex
@@ -247,6 +248,14 @@ func (m *Manager) SetTokenUsageCallback(fn func(TokenUsageRecord)) {
 func (m *Manager) SetMCPServersProvider(fn func() ([]MCPServerConfig, error)) {
 	m.mu.Lock()
 	m.mcpProvider = fn
+	m.mu.Unlock()
+}
+
+// SetCharacterMCPServersProvider registers a character-aware callback returning
+// enabled MCP server configs (including managed bindings) for newly started/resumed runs.
+func (m *Manager) SetCharacterMCPServersProvider(fn func(characterName string) ([]MCPServerConfig, error)) {
+	m.mu.Lock()
+	m.mcpCharProvider = fn
 	m.mu.Unlock()
 }
 
@@ -294,18 +303,38 @@ func (m *Manager) extraEnvCopy() []string {
 	return m.extraEnvCopyLocked()
 }
 
-func (m *Manager) prepareMCP(runnerID string) (*PreparedMCP, error) {
+func (m *Manager) prepareMCP(runnerID, charName string) (*PreparedMCP, error) {
 	m.mu.Lock()
+	charProvider := m.mcpCharProvider
 	provider := m.mcpProvider
 	m.mu.Unlock()
-	if provider == nil {
+
+	var (
+		servers []MCPServerConfig
+		err     error
+	)
+	if charProvider != nil {
+		servers, err = charProvider(charName)
+	} else if provider != nil {
+		servers, err = provider()
+	} else {
 		return &PreparedMCP{}, nil
 	}
-	servers, err := provider()
 	if err != nil {
 		return nil, err
 	}
-	return prepareMCPForRunner(runnerID, servers)
+	return prepareMCPForRunnerWithContext(runnerID, servers, charName)
+}
+
+func applyPreparedMCP(opts *RunOptions, prep *PreparedMCP) {
+	if opts == nil || prep == nil {
+		return
+	}
+	opts.MCPArgs = prep.ExtraArgs
+	opts.MCPEnv = prep.ExtraEnv
+	if len(prep.ProgramEnv) > 0 {
+		opts.ExtraEnv = mergeEnv(opts.ExtraEnv, prep.ProgramEnv)
+	}
 }
 
 // NewManager creates a runner Manager rooted at defaultCwd and writing run logs to logDir (if non-empty).
@@ -630,13 +659,12 @@ func (m *Manager) StartRun(req StartRequest) (*RunSummary, error) {
 		}
 	}()
 
-	prepMCP, err := m.prepareMCP(spec.ID)
+	prepMCP, err := m.prepareMCP(spec.ID, charName)
 	if err != nil {
 		return nil, fmt.Errorf("prepare mcp config: %w", err)
 	}
 	opts := baseOpts
-	opts.MCPArgs = prepMCP.ExtraArgs
-	opts.MCPEnv = prepMCP.ExtraEnv
+	applyPreparedMCP(&opts, prepMCP)
 
 	m.mu.Lock()
 	cmdBuilder := m.cmdFn
@@ -1065,6 +1093,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 			ralphTermReason    string
 			restartReason      string
 			origPrompt         string
+			ralphCharName      string
 			cwd                string
 			binPath            string
 			opts               RunOptions
@@ -1078,6 +1107,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 			resumeCh := rs.steerResumeCh
 			cancelCh := rs.ralphCancelCh
 			origPrompt := rs.summary.Prompt
+			charName := rs.summary.CharacterName
 			cwd := rs.summary.WorkingDir
 			binPath := rs.ralphBinPath
 			opts := rs.ralphOpts
@@ -1113,7 +1143,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 					status = "failed"
 					errMsg = fmt.Sprintf("unknown runner %q", runnerID)
 				} else {
-					prepMCP, prepErr := m.prepareMCP(runnerID)
+					prepMCP, prepErr := m.prepareMCP(runnerID, charName)
 					if prepErr != nil {
 						rs.mu.Lock()
 						rs.cancelRalphLocked(fmt.Sprintf("Steer resume MCP config failed: %v", prepErr))
@@ -1121,9 +1151,8 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 						errMsg = fmt.Sprintf("steer mcp config failed: %v", prepErr)
 					} else {
 						restartOpts := opts
-						restartOpts.MCPArgs = prepMCP.ExtraArgs
-						restartOpts.MCPEnv = prepMCP.ExtraEnv
 						restartOpts.ExtraEnv = m.extraEnvCopy()
+						applyPreparedMCP(&restartOpts, prepMCP)
 
 						promptArg := resumeMsg.Prompt
 						usedNativeResume := sessionID != "" && spec.BuildResumeArgs != nil
@@ -1305,6 +1334,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 					rs.summary.RalphRestartReasons = reasons
 					rs.lastTurnText = ""
 					origPrompt = rs.summary.Prompt
+					ralphCharName = rs.summary.CharacterName
 					cwd = rs.summary.WorkingDir
 					binPath = rs.ralphBinPath
 					opts = rs.ralphOpts
@@ -1372,7 +1402,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 					status = "failed"
 					errMsg = fmt.Sprintf("unknown runner %q", runnerID)
 				} else {
-					prepMCP, prepErr := m.prepareMCP(runnerID)
+					prepMCP, prepErr := m.prepareMCP(runnerID, ralphCharName)
 					if prepErr != nil {
 						rs.mu.Lock()
 						rs.cancelRalphLocked(fmt.Sprintf("Restart MCP config failed: %v", prepErr))
@@ -1380,9 +1410,8 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 						errMsg = fmt.Sprintf("ralph mcp config failed: %v", prepErr)
 					} else {
 						restartOpts := opts
-						restartOpts.MCPArgs = prepMCP.ExtraArgs
-						restartOpts.MCPEnv = prepMCP.ExtraEnv
 						restartOpts.ExtraEnv = m.extraEnvCopy()
+						applyPreparedMCP(&restartOpts, prepMCP)
 
 						m.mu.Lock()
 						cmdBuilder := m.cmdFn
@@ -1817,12 +1846,11 @@ func (m *Manager) ReplyRun(id string, req ReplyRequest) (*RunSummary, error) {
 		)
 	}
 
-	prepMCP, err := m.prepareMCP(spec.ID)
+	prepMCP, err := m.prepareMCP(spec.ID, charName)
 	if err != nil {
 		return nil, fmt.Errorf("prepare mcp config: %w", err)
 	}
-	opts.MCPArgs = prepMCP.ExtraArgs
-	opts.MCPEnv = prepMCP.ExtraEnv
+	applyPreparedMCP(&opts, prepMCP)
 
 	m.mu.Lock()
 	var cmd *exec.Cmd

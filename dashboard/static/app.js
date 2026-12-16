@@ -11,6 +11,7 @@ const state = {
   defaultCwd: "",
   prompts: [],
   mcps: [],
+  managedMcps: [],
   objectives: [],
   runs: [],
   selectedRunId: null,
@@ -5425,6 +5426,7 @@ async function loadMcps() {
   try {
     const data = await fetchJSON("/api/mcps");
     state.mcps = data.mcps || [];
+    state.managedMcps = data.managed || [];
     renderMcps();
     renderAgentMcpSummary();
   } catch (err) {
@@ -5450,11 +5452,25 @@ function renderAgentMcpSummary() {
   const noteEl = document.getElementById("agentMcpNote");
   if (!chipsEl || !noteEl) return;
 
+  const managedEnabled = state.managedMcps.filter((m) => m.enabled);
   const enabled = state.mcps.filter((m) => m.enabled);
+  const totalActive = managedEnabled.length + enabled.length;
+
   chipsEl.replaceChildren();
-  if (!enabled.length) {
+  if (!totalActive) {
     chipsEl.appendChild(el("span", { class: "muted small", text: "None configured/enabled in MCPS tab." }));
   } else {
+    for (const m of managedEnabled) {
+      const cmdLine = [m.command, ...(m.args || [])].filter(Boolean).join(" ");
+      const titleParts = [cmdLine, m.description].filter(Boolean).join(" — ");
+      chipsEl.appendChild(
+        el("span", {
+          class: "chip tech",
+          title: titleParts || m.name,
+          text: `${m.name} (AUTO · ${(m.transport || "stdio").toUpperCase()})`,
+        })
+      );
+    }
     for (const m of enabled) {
       chipsEl.appendChild(
         el("span", {
@@ -5467,10 +5483,10 @@ function renderAgentMcpSummary() {
   }
 
   const info = getSelectedRunnerInfo();
-  if (enabled.length && info && info.mcp_note) {
+  if (totalActive && info && info.mcp_note) {
     noteEl.textContent = info.mcp_note;
-  } else if (enabled.length) {
-    noteEl.textContent = `${enabled.length} enabled server${enabled.length === 1 ? "" : "s"} will be injected on launch & resume.`;
+  } else if (totalActive) {
+    noteEl.textContent = `${totalActive} active server${totalActive === 1 ? "" : "s"} will be injected on launch & resume.`;
   } else {
     noteEl.textContent = "Add servers in the MCPS tab to make them available to launched agents.";
   }
@@ -5483,14 +5499,34 @@ function renderMcps() {
   const searchEl = document.getElementById("mcpSearch");
   const statusEl = document.getElementById("mcpFilterStatus");
 
-  const enabledCount = state.mcps.filter((m) => m.enabled).length;
+  const enabledUserCount = state.mcps.filter((m) => m.enabled).length;
+  const enabledManagedCount = state.managedMcps.filter((m) => m.enabled).length;
+  const totalCount = state.mcps.length + state.managedMcps.length;
   if (navCount) {
-    navCount.textContent = `${enabledCount}/${state.mcps.length}`;
+    navCount.textContent = `${enabledUserCount + enabledManagedCount}/${totalCount}`;
   }
   if (!listEl || !emptyEl) return;
 
   const q = searchEl ? searchEl.value.trim().toLowerCase() : "";
   const statusFilter = statusEl ? statusEl.value : "all";
+
+  const filteredManaged = state.managedMcps.filter((m) => {
+    if (statusFilter === "enabled" && !m.enabled) return false;
+    if (statusFilter === "disabled" && m.enabled) return false;
+    if (!q) return true;
+    const hay = [
+      m.name,
+      m.transport,
+      m.command,
+      (m.args || []).join(" "),
+      m.program,
+      m.description,
+      "managed auto",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
 
   const filtered = state.mcps.filter((m) => {
     if (statusFilter === "enabled" && !m.enabled) return false;
@@ -5510,14 +5546,38 @@ function renderMcps() {
   });
 
   listEl.replaceChildren();
-  if (!filtered.length) {
-    emptyEl.textContent = state.mcps.length
+  if (!filteredManaged.length && !filtered.length) {
+    emptyEl.textContent = totalCount
       ? "No MCP servers match the current filter."
       : "No MCP servers configured yet. Add a local stdio command or remote HTTP/SSE MCP server on the left.";
     emptyEl.classList.remove("hidden");
     return;
   }
   emptyEl.classList.add("hidden");
+
+  for (const srv of filteredManaged) {
+    const endpoint = [srv.command, ...(srv.args || [])].filter(Boolean).join(" ");
+    const statusBadgeClass = srv.overridden ? "badge-muted" : "badge-ok";
+    const statusBadgeText = srv.overridden ? "OVERRIDDEN" : "AUTO-INJECTED";
+    const noteText = srv.overridden
+      ? "Overridden by a user-configured eve-frontier entry below. Delete that entry to restore Ghost Reaper automatic binding."
+      : "Automatically injected for every agent run with the character's paired Ghost Protocol program. Add a custom \"eve-frontier\" entry on the left to override.";
+
+    const card = el("article", { class: `mcp-card ${srv.enabled ? "" : "disabled"}`.trim() }, [
+      el("div", { class: "memory-card-top" }, [
+        el("h3", { class: "memory-title", text: srv.name }),
+        el("div", { class: "badge-row" }, [
+          el("span", { class: "badge badge-info", text: "MANAGED" }),
+          el("span", { class: "badge badge-info", text: (srv.transport || "stdio").toUpperCase() }),
+          el("span", { class: `badge ${statusBadgeClass}`, text: statusBadgeText }),
+        ]),
+      ]),
+      el("pre", { class: "mcp-endpoint tech", text: endpoint || "--" }),
+      srv.description ? el("p", { class: "memory-content", text: srv.description }) : null,
+      el("p", { class: "muted small", text: noteText }),
+    ]);
+    listEl.appendChild(card);
+  }
 
   for (const srv of filtered) {
     const endpoint =

@@ -649,3 +649,82 @@ func TestMCPPoolExponentialCooldownAndReset(t *testing.T) {
 			pool.disabledUntil, pool.consecutiveTrips, len(pool.failures))
 	}
 }
+
+func TestResolveProgramForCharacter(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "memory.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	// No pairings: explicit program wins; empty falls back to DefaultProgram.
+	if got := ResolveProgramForCharacter(store, "custom-prog", "Scetrov"); got != "custom-prog" {
+		t.Fatalf("expected explicit custom-prog, got %q", got)
+	}
+	if got := ResolveProgramForCharacter(store, "", "Scetrov"); got != DefaultProgram {
+		t.Fatalf("expected DefaultProgram %q, got %q", DefaultProgram, got)
+	}
+
+	now := "2026-12-16T18:00:00Z"
+	if _, err := store.UpsertPairing("101", "Scetrov", "paired-prog", DefaultPairScopes, "paired", &now, nil); err != nil {
+		t.Fatalf("upsert paired: %v", err)
+	}
+	if _, err := store.UpsertPairing("102", "DisconnectedPilot", "stale-prog", DefaultPairScopes, "disconnected", nil, nil); err != nil {
+		t.Fatalf("upsert disconnected: %v", err)
+	}
+
+	// Paired character row overrides explicitProgram and DefaultProgram (case-insensitive).
+	if got := ResolveProgramForCharacter(store, "explicit-prog", "scetrov"); got != "paired-prog" {
+		t.Fatalf("expected paired-prog for matched character, got %q", got)
+	}
+
+	// Disconnected character row is ignored and falls back to explicitProgram or DefaultProgram.
+	if got := ResolveProgramForCharacter(store, "explicit-prog", "DisconnectedPilot"); got != "explicit-prog" {
+		t.Fatalf("expected explicit-prog for disconnected character, got %q", got)
+	}
+	if got := ResolveProgramForCharacter(store, "", "DisconnectedPilot"); got != DefaultProgram {
+		t.Fatalf("expected DefaultProgram for disconnected character without explicit, got %q", got)
+	}
+
+	// Empty charName uses explicitProgram if set, else latest paired row, else DefaultProgram.
+	if got := ResolveProgramForCharacter(store, "explicit-prog", ""); got != "explicit-prog" {
+		t.Fatalf("expected explicit-prog for empty charName, got %q", got)
+	}
+	if got := ResolveProgramForCharacter(store, "", ""); got != "paired-prog" {
+		t.Fatalf("expected latest paired-prog for empty charName without explicit, got %q", got)
+	}
+}
+
+func TestCollectorProgramForCharacter(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "memory.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	now := "2026-12-16T18:00:00Z"
+	if _, err := store.UpsertPairing("101", "Scetrov", "db-paired", DefaultPairScopes, "paired", &now, nil); err != nil {
+		t.Fatalf("upsert pairing: %v", err)
+	}
+
+	c := New(store, "", "cfg-prog", 5*time.Second, nil)
+	c.rememberResolvedProgram("CachedPilot", "cached-prog")
+
+	if got := c.ProgramForCharacter("Scetrov"); got != "db-paired" {
+		t.Fatalf("expected db-paired, got %q", got)
+	}
+	if got := c.ProgramForCharacter("CachedPilot"); got != "cached-prog" {
+		t.Fatalf("expected cached-prog, got %q", got)
+	}
+	if got := c.ProgramForCharacter("UnknownPilot"); got != "cfg-prog" {
+		t.Fatalf("expected cfg-prog fallback, got %q", got)
+	}
+	if got := c.ProgramForCharacter(""); got != "cfg-prog" {
+		t.Fatalf("expected cfg-prog for empty charName, got %q", got)
+	}
+
+	cNoExplicit := New(store, "", "", 5*time.Second, nil)
+	if got := cNoExplicit.ProgramForCharacter(""); got != "db-paired" {
+		t.Fatalf("expected db-paired latest fallback for empty charName, got %q", got)
+	}
+}

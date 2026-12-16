@@ -331,6 +331,11 @@ func summarizeToolCall(toolName string, params any) string {
 	return ""
 }
 
+func isEVEFrontierMCPServer(serverName string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(serverName))
+	return trimmed == "" || trimmed == ManagedEVEMCPName || trimmed == agyMCPPluginName+"_"+ManagedEVEMCPName
+}
+
 // summarizeMCPActivity translates common eve-frontier MCP tool invocations into concise,
 // human-readable activity phrases suitable for fallback live runner status display.
 func summarizeMCPActivity(toolName string, params any) string {
@@ -342,7 +347,7 @@ func summarizeMCPActivity(toolName string, params any) string {
 	switch toolName {
 	case "call_mcp_tool":
 		srv := strField(pm, "ServerName")
-		if srv != "" && srv != "eve-frontier" {
+		if !isEVEFrontierMCPServer(srv) {
 			return ""
 		}
 		mcpTool = strField(pm, "ToolName")

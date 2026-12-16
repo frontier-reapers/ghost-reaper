@@ -101,6 +101,50 @@ func buildRunnerEVEEnv(effectiveServer, cliPath, effectiveProgram string, export
 	return env
 }
 
+func buildEffectiveMCPServers(
+	store *db.MemoryDB,
+	col *collector.Collector,
+	cliPath, eveServer, explicitProgram, charName string,
+) ([]runner.MCPServerConfig, error) {
+	list, err := store.ListMCPServers(false)
+	if err != nil {
+		return nil, err
+	}
+	hasUserEVEMCP := false
+	out := make([]runner.MCPServerConfig, 0, len(list)+1)
+	for _, s := range list {
+		if strings.EqualFold(strings.TrimSpace(s.Name), runner.ManagedEVEMCPName) {
+			hasUserEVEMCP = true
+		}
+		if !s.Enabled {
+			continue
+		}
+		out = append(out, runner.MCPServerConfig{
+			Name:        s.Name,
+			Transport:   s.Transport,
+			Command:     s.Command,
+			Args:        s.Args,
+			Cwd:         s.Cwd,
+			URL:         s.URL,
+			Env:         s.Env,
+			Headers:     s.Headers,
+			Description: s.Description,
+		})
+	}
+	if !hasUserEVEMCP && strings.TrimSpace(cliPath) != "" {
+		prog := ""
+		if col != nil {
+			prog = col.ProgramForCharacter(charName)
+		} else {
+			prog = collector.ResolveProgramForCharacter(store, explicitProgram, charName)
+		}
+		if managed, ok := runner.BuildManagedEVEMCPServer(cliPath, prog, eveServer, charName); ok {
+			out = append([]runner.MCPServerConfig{managed}, out...)
+		}
+	}
+	return out, nil
+}
+
 func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	host := fs.String("host", "127.0.0.1", "Bind host (loopback only: 127.0.0.1, ::1, or localhost)")
@@ -233,26 +277,17 @@ func runServe(args []string) int {
 			})
 		}
 	})
-	runnerMgr.SetMCPServersProvider(func() ([]runner.MCPServerConfig, error) {
-		list, err := store.ListMCPServers(true)
-		if err != nil {
-			return nil, err
+	runnerMgr.SetCharacterMCPServersProvider(func(charName string) ([]runner.MCPServerConfig, error) {
+		activeCLI := ""
+		if exportCLI {
+			activeCLI = resolvedCLI
+		} else {
+			info := collector.ResolveCLIInfo(effectiveServer)
+			if info.Exists {
+				activeCLI = info.Path
+			}
 		}
-		out := make([]runner.MCPServerConfig, 0, len(list))
-		for _, s := range list {
-			out = append(out, runner.MCPServerConfig{
-				Name:        s.Name,
-				Transport:   s.Transport,
-				Command:     s.Command,
-				Args:        s.Args,
-				Cwd:         s.Cwd,
-				URL:         s.URL,
-				Env:         s.Env,
-				Headers:     s.Headers,
-				Description: s.Description,
-			})
-		}
-		return out, nil
+		return buildEffectiveMCPServers(store, col, activeCLI, effectiveServer, effectiveProgram, charName)
 	})
 
 	upd := updater.New(updater.Config{
@@ -275,6 +310,7 @@ func runServe(args []string) int {
 	srv.SetVersion(version)
 	srv.SetUpdater(upd)
 	srv.SetEVEConfig(effectiveServer, resolvedCLI)
+	srv.SetEVEProgram(effectiveProgram, exportCLI)
 	cleanHost := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(*host), "["), "]")
 	addr := net.JoinHostPort(cleanHost, strconv.Itoa(*port))
 	ln, err := net.Listen("tcp", addr)
