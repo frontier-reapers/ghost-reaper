@@ -1497,3 +1497,28 @@ func TestCollectorRearmEndpoint(t *testing.T) {
 		t.Fatalf("expected collector status map in rearm response, got %+v", rearmResp)
 	}
 }
+
+func TestHandleRunsRejectsWorkingDirOutsideWorkspace(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "runs.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", workspace, err)
+	}
+	srv := New(store, nil, NewBroker(), runner.NewManager(workspace, "", nil))
+	srv.SetAllowedPort(8787)
+
+	req := newLocalRequest(http.MethodPost, "/api/runs", bytes.NewBufferString(`{"runner_id":"agy","prompt":"hi","working_dir":"../outside"}`))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for outside working_dir, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "working_dir") {
+		t.Fatalf("expected error response to mention working_dir, got %s", rec.Body.String())
+	}
+}

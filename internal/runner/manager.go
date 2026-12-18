@@ -564,6 +564,71 @@ func (m *Manager) releaseCharLocked(charName, runID string) {
 	}
 }
 
+// resolveWorkingDir confines requested working_dir to baseDir using canonical
+// prefix checks and os.OpenRoot containment to prevent path traversal and
+// symlink escapes.
+func resolveWorkingDir(baseDir, requested string) (string, error) {
+	base := strings.TrimSpace(baseDir)
+	if base == "" {
+		return "", fmt.Errorf("%w: workspace root is not configured", ErrInvalidRequest)
+	}
+	rootDir, err := filepath.Abs(base)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid workspace root: %v", ErrInvalidRequest, err)
+	}
+	rootDir = filepath.Clean(rootDir)
+
+	req := strings.TrimSpace(requested)
+	var candidate string
+	if req == "" {
+		candidate = rootDir
+	} else {
+		if strings.ContainsRune(req, 0) {
+			return "", fmt.Errorf("%w: invalid working_dir: contains NUL byte", ErrInvalidRequest)
+		}
+		if filepath.IsAbs(req) {
+			candidate = filepath.Clean(req)
+		} else {
+			if filepath.VolumeName(req) != "" {
+				return "", fmt.Errorf("%w: invalid working_dir: drive-relative path not allowed", ErrInvalidRequest)
+			}
+			candidate = filepath.Clean(filepath.Join(rootDir, req))
+		}
+	}
+
+	absCandidate, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid working_dir: %v", ErrInvalidRequest, err)
+	}
+	rel, err := filepath.Rel(rootDir, absCandidate)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%w: working_dir must be within workspace %s", ErrInvalidRequest, rootDir)
+	}
+
+	safePath := rootDir
+	if rel != "." {
+		safePath = filepath.Join(rootDir, rel)
+		rootPrefix := rootDir
+		if !strings.HasSuffix(rootPrefix, string(os.PathSeparator)) {
+			rootPrefix += string(os.PathSeparator)
+		}
+		if !strings.HasPrefix(safePath, rootPrefix) {
+			return "", fmt.Errorf("%w: working_dir must be within workspace %s", ErrInvalidRequest, rootDir)
+		}
+	}
+
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return "", fmt.Errorf("%w: workspace root does not exist or is not a directory: %s", ErrInvalidRequest, rootDir)
+	}
+	defer root.Close()
+	st, err := root.Stat(rel)
+	if err != nil || !st.IsDir() {
+		return "", fmt.Errorf("%w: working_dir does not exist or is not a directory: %s", ErrInvalidRequest, safePath)
+	}
+	return safePath, nil
+}
+
 // StartRun validates parameters, enforces the single-writer character guard, and starts the CLI subprocess.
 func (m *Manager) StartRun(req StartRequest) (*RunSummary, error) {
 	runnerID := strings.TrimSpace(req.RunnerID)
@@ -586,17 +651,9 @@ func (m *Manager) StartRun(req StartRequest) (*RunSummary, error) {
 		return nil, fmt.Errorf("%w: prompt contains {{character}} placeholder; select a character before launching", ErrInvalidRequest)
 	}
 
-	cwd := strings.TrimSpace(req.WorkingDir)
-	if cwd == "" {
-		cwd = m.defaultCwd
-	}
-	absCwd, err := filepath.Abs(cwd)
+	absCwd, err := resolveWorkingDir(m.defaultCwd, req.WorkingDir)
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid working_dir: %v", ErrInvalidRequest, err)
-	}
-	st, err := os.Stat(absCwd)
-	if err != nil || !st.IsDir() {
-		return nil, fmt.Errorf("%w: working_dir does not exist or is not a directory: %s", ErrInvalidRequest, absCwd)
+		return nil, err
 	}
 
 	// Detect binary & live capabilities (use cached detection or probe now)

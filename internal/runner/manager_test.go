@@ -1585,3 +1585,112 @@ func TestManagerRalphLoopStopsWhenClientDisconnected(t *testing.T) {
 		t.Fatalf("expected RalphStopReason to mention disconnected, got %q", finalRun.RalphStopReason)
 	}
 }
+
+func TestResolveWorkingDir(t *testing.T) {
+	parent := t.TempDir()
+	rootDir := filepath.Join(parent, "ws")
+	nestedDir := filepath.Join(rootDir, "sub", "nested")
+	outsideDir := filepath.Join(parent, "outside")
+	siblingDir := rootDir + "-sibling"
+	filePath := filepath.Join(rootDir, "file.txt")
+
+	for _, dir := range []string{nestedDir, outsideDir, siblingDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", dir, err)
+		}
+	}
+	if err := os.WriteFile(filePath, []byte("hello"), 0o644); err != nil {
+		t.Fatalf("WriteFile(%s): %v", filePath, err)
+	}
+
+	validCases := []struct {
+		name string
+		req  string
+		want string
+	}{
+		{name: "empty defaults to root", req: "", want: rootDir},
+		{name: "exact root accepted", req: rootDir, want: rootDir},
+		{name: "dot accepted", req: ".", want: rootDir},
+		{name: "relative subdir accepted", req: filepath.Join("sub", "nested"), want: nestedDir},
+		{name: "absolute subdir accepted", req: nestedDir, want: nestedDir},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveWorkingDir(rootDir, tc.req)
+			if err != nil {
+				t.Fatalf("resolveWorkingDir(%q) unexpected error: %v", tc.req, err)
+			}
+			if got != tc.want {
+				t.Fatalf("resolveWorkingDir(%q) = %q, want %q", tc.req, got, tc.want)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name string
+		req  string
+	}{
+		{name: "relative parent traversal", req: "../outside"},
+		{name: "nested traversal escape", req: "sub/../../outside"},
+		{name: "absolute outside dir", req: outsideDir},
+		{name: "sibling prefix dir", req: siblingDir},
+		{name: "nonexistent subdir", req: "does-not-exist"},
+		{name: "regular file not dir", req: "file.txt"},
+		{name: "nul byte rejected", req: "sub\x00nested"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveWorkingDir(rootDir, tc.req)
+			if !errors.Is(err, ErrInvalidRequest) {
+				t.Fatalf("resolveWorkingDir(%q) = (%q, %v), want ErrInvalidRequest", tc.req, got, err)
+			}
+		})
+	}
+
+	t.Run("symlink escape rejected", func(t *testing.T) {
+		escapeLink := filepath.Join(rootDir, "escape")
+		if err := os.Symlink(outsideDir, escapeLink); err != nil {
+			t.Skipf("os.Symlink unavailable: %v", err)
+		}
+		for _, req := range []string{"escape", escapeLink} {
+			got, err := resolveWorkingDir(rootDir, req)
+			if !errors.Is(err, ErrInvalidRequest) {
+				t.Fatalf("resolveWorkingDir(%q) = (%q, %v), want ErrInvalidRequest", req, got, err)
+			}
+		}
+	})
+}
+
+func TestStartRunWorkingDirConfinement(t *testing.T) {
+	mgr := newTestManager(t, "stream")
+	outsideDir := t.TempDir()
+
+	for _, badDir := range []string{"../outside", outsideDir} {
+		if _, err := mgr.StartRun(StartRequest{
+			RunnerID:      "agy",
+			Prompt:        "Check workspace",
+			CharacterName: "Pilot01",
+			WorkingDir:    badDir,
+		}); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("StartRun(WorkingDir=%q) err = %v, want ErrInvalidRequest", badDir, err)
+		}
+	}
+
+	workDir := filepath.Join(mgr.DefaultCwd(), "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", workDir, err)
+	}
+	run, err := mgr.StartRun(StartRequest{
+		RunnerID:      "agy",
+		Prompt:        "Check workspace",
+		CharacterName: "Pilot01",
+		WorkingDir:    "work",
+	})
+	if err != nil {
+		t.Fatalf("StartRun(WorkingDir=work) unexpected error: %v", err)
+	}
+	if run.WorkingDir != workDir {
+		t.Fatalf("run.WorkingDir = %q, want %q", run.WorkingDir, workDir)
+	}
+	_ = waitRunDone(t, mgr, run.ID, 1)
+}
