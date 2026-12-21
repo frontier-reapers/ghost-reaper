@@ -30,10 +30,16 @@ python3 .agents/skills/mining/scripts/mine_asteroid.py --character "<CHARACTER>"
 ## Verified Cycle 8 Refining Yields (`Emergency Processor`)
 
 - **`Pitch` → `Bitumen` (`recipe_id: 13`, per unit):** `498 kg Organics`, `156 kg Olivine`, `96 kg Water`, `54 kg Carbon`, `40 kg Iron sulfide`, `21 kg Carbon Dioxide`, `19 kg Light Volatiles`.
+- **`Prime Grist` → `Floe` (`23`, per unit):** `375 kg Water`, `154 kg Olivine`, `135 kg Organics` (loses `Adhesion`), `78 kg Light Volatiles`, `49 kg Pyroxene`, `39 kg Carbon Dioxide`, `17 kg Iron sulfide`.
+- **`Basalt` (`20`, per unit):** `1,545 kg Pyroxene`, `1,107 kg Feldspar`, `152 kg Silica`, `60 kg Ilmenite` *(highest `Glass Formation` yield per unit)*.
+- **`Shocked Spar` → `Pyroxenite` (`18`, per unit):** `2,070 kg Pyroxene`, `467 kg Nickel-iron`, `211 kg Iron sulfide`, `161 kg Feldspar`, `153 kg Olivine` *(recipe lists `98 kg Silica`, though live `Shocked Spar` drops yielded those 5 outputs — verify actual yields from `collect_output`)*.
+- **`Bone` → `Inkstone` (`12`, per unit):** `1,346 kg Olivine`, `437 kg Pyroxene`, `365 kg Chromite-spinel` (`Resonance`), `142 kg Iron sulfide`, `134 kg Serpentine`, `96 kg Feldspar` (`Resonance` + `Glass Formation`), `49 kg Carbon`.
+- **`Clinker` (`17`, per unit):** `1,376 kg Nickel-iron`, `1,104 kg Pyroxene`, `858 kg Olivine`, `230 kg Tetrataenite`, `223 kg Feldspar`, `168 kg Iron sulfide`, `112 kg Silica`, `84 kg Schreibersite`.
 - **`Shocked Ingot` → `Bloom` (`22`, per unit):** `6,664 kg Nickel-iron`, `293 kg Iron sulfide`, `287 kg Schreibersite`, `177 kg Tetrataenite`; **`Brimstone` (`19`, per unit):** `1,717 kg Iron sulfide`, `612 kg Pyroxene`, `510 kg Nickel-iron`, `292 kg Chromite-spinel`, `261 kg Olivine`, `163 kg Copper`.
 - **`Debris` (`158`, per 10 units):** `3 Control Frame`, `1,089.2 kg Organics`, `830.55 kg Silica`, `604.2 kg Nickel-iron`, `392 kg Copper`.
 - **`Mummified Corpse` (`270`, per unit):** `1 Phase-Stable Wrap`, `11 kg Organics`, `3 kg Water`.
 - **`Crude Matter` (`298` on `Emergency Printer`, not `Emergency Processor`, per 30 units):** `24,360 kg C-Fuel`, `24,360 kg C-Salt`, `24,360 kg Brine` (sole refining source of `C-Salt` and `Brine`; `Greenstone` `14` and `Evaporite` `27` yield `Salts`, not `C-Salt`).
+- **Batch cap & dual-input `NotEnoughMaterial` workaround:** `Emergency Processor` ore refining caps at `max_runs: 25` (`too_many_runs` above 25). For dual-input `Structural` + `Reinforcement` recipes (`Structural Plate` `69` and `Girder` `301`), auto-pick can fail with `DigitalChemistryInputError_NotEnoughMaterial` by assigning all `Nickel-iron` to slot 0 and picking a short leftover stack (e.g., `Tetrataenite` `< 471 kg`) for slot 1. Fix by either refining `Pyroxenite`/`Inkstone`/`Floe` (`Pyroxene` draws `~190 kg/run`, `Olivine` `~208 kg/run`) or passing `item_ids=[<one_NiFe_stack_id>]` so the remaining `Nickel-iron` stacks fill slot 1 (`~451 kg/run`, minor Strength trade-off).
 
 ## Cycle 8 Fuel Bays, Generators & Stellar Array
 

@@ -99,6 +99,9 @@ Avoid schema/argument retries by checking these exact parameter names:
 | `list_nearby` | `distance`, optional `group_ids` / `category_ids` | Passing `max_distance` |
 | `list_dock_hold` / `get_dock_services` | *(zero arguments while docked)* | Passing `ball_id` |
 | `load_charge` | `module_id`, `type_id` | Passing `item_id` instead of `type_id` |
-| `list_fit_spots` / `list_exterior_spots` | `item_id` | Passing `type_id` instead of cargo `item_id` |
+| `list_fit_spots` / `list_exterior_spots` | `item_id` (plus `tipped` on `list_fit_spots`) | Passing `type_id` instead of cargo `item_id`, or `tip` instead of `tipped` |
+| `fly_to` | `ball_id`, `distance` (or `ball_id=0, x, y, z`) | Passing `stop_distance` instead of `distance` |
+| `cast_plot` (open-space hop) | `target_id=0`, `distance`, `x`, `y`, `z` | Omitting `target_id=0` or passing coordinates as a list |
+| `memory.py update` | `--id <ID>` (plus fields) | Passing the ID positionally instead of `--id` |
 | `set_flight_input` | `pitch, yaw, roll, horizontal_strafe, vertical_strafe, brake` | Passing `forward` / `strafe` / `vertical` |
 | `look_around` | `directions: "six"` or `"all"` | Passing `"ahead"` |
