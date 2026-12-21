@@ -67,3 +67,25 @@ Stock at least **one full replacement kit** in storage before venturing into dee
    python .agents/skills/pilot/scripts/memory.py add --category intel --key "storage:<SYSTEM>:<LABEL>" --title "Spares cache in <SYSTEM>" --content "Location: <SYSTEM> (<SYSTEM_ID>), ball_id=<BALL_ID>, near <CAST_TARGET> pos=[x,y,z], shield/fuel status, stocked spares: ..." --character "<CHARACTER>"
    ```
 3. **Post-loss / post-respawn restock (`respawn` / `self-destruct` skills):** Query `python .agents/skills/pilot/scripts/memory.py list --category intel` for `storage:` entries, cast/fly to the depot, equip your replacement kit, and update the manifest before resuming objectives.
+
+## 5. Stash, Detach, Reset & Re-Merge Workflow (Building Larger Ships Across Resets)
+
+When a hull is heavily damaged, thermally trapped, or stuck on a bad state (e.g., `arrival: 0.0`) **while in cool shade (`2.7 K`) with `0` hostiles**, do **not** lose your hard-earned modules and cargo in a `self_destruct`:
+
+1. **Consolidate cargo onto a detachable section:**
+   - Use `list_sections()` and `list_cargo()` to pick a non-root section holding a `Cargo Hold` (`container_id`, `349.8 m³`).
+   - Move all high-value items from the root `Cargo Blister` into that `Cargo Hold` via `move_to_container(item_id, container_id, quantity=0)`.
+2. **Detach the section intact:**
+   - Record `get_ship_state().position` first.
+   - Call `detach_section(section_id=<SEC_ID>, connector_id=<CONN_ID>, confirm=true)`. All fitted modules and bay contents stay attached to the detached `Assembly`.
+   - Call `list_ships()` to capture the detached assembly's `ball_id` and name (e.g., `Assembly #9R-IR4W`, owned by you).
+3. **Log coordinates in `MemoryDB` and expedition log:**
+   - `python .agents/skills/pilot/scripts/memory.py add --category intel --key "storage:<SYSTEM>:<LABEL>" --title "..." --content "pos=[x,y,z], ball_id=..., inventory: ..."`
+4. **Reset cleanly:**
+   - `self_destruct(confirm=true)` → wait for `death_screen` → `sever_connection()` → `respawn_at(<SYSTEM_ID>, 0, 0)` (Crèche Public Spawn).
+   - Exit Crèche via `creche_exit.py` + `fit_creche_leap.py` (`Leap` + `2× Leap Booster` + `349.8 m³` fresh companion section).
+5. **Re-merge to build a larger ship (instead of just looting):**
+   - Return via `Slingshot` / `Leap` to the parked assembly's coordinates.
+   - Check the **`15` exterior module limit** (`list_sections().exterior_limit`). If the merged total exceeds `15` (e.g., `16 / 15`), uninstall a low-value exterior module (`Headlight`) first.
+   - Inspect ports via `dock_assembly.py --lane connect --inspect-ports` and merge inline (`--merge` or `merge_section()` once docked).
+   - Result: a fresh `100%` HP **3+ section ship** with stacked cargo (`~712 m³`), extra `Fuel Bay`s, extra `Capacitor`s, and all previous modules/materials preserved.

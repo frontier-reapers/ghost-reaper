@@ -104,3 +104,19 @@ Target minimums to become Cast-capable with a fresh mining lens:
    - Run `trilaterate.py snapshot` at non-coplanar vantage points (`solve` once `>= 4` measurements pass confidence gates).
    - Log orbital hazards (`dangerous`/`caution`/`safe`), `Rift`s, `Brimstone`/`Crude Matter` nodes, and `Access Dock`s via `intel.py`.
    - Keep `objectives.py` and `activity.py` updated at each milestone.
+
+### Interstellar Cast Gates & Multi-Torch Trade-offs
+1. **Stargate Islands:** `get_topology_snapshot` can confirm closed Stargate components (e.g., the 29-system `G.J7B.S31`–`F5K|221` island); escaping them requires an **interstellar Cast** (`get_cast_quote(target_id=<SYSTEM_ID>)`).
+2. **Interstellar Cast Ship Requirements (~16–20 ly baseline):**
+   - **Power (`wall_mw >= 9.9 MW`):** Starter `Emergency Generator`s (`recipe_id: 93`, `1.85 MW` — note `recipe_id: 93` `"Power Generator"` prints `Emergency Generator`, not an `18 MW` `D-Reactor`) are insufficient alone without `6+` units across extra sections or a `D-Reactor`.
+   - **Capacitor (`>= 327 MJ`):** Fit `3+` `Capacitor`s (`129`) — `2×` starter `Capacitor`s (`257 MJ`) fall short.
+   - **Fuel (`>= 6,502 kg` D-Fuel):** Fit `13–14×` `Fuel Bay`s (`85`); starter `4×` (`1,998 kg`) only supports in-system Casts.
+   - **Accuracy (`3×` `Cast Torch`):** `2×` torches yield `~26.2 ly` `landing_spread`; `3×` torches tighten spread `~94,600×` (`~2.62e12 m`), but double in-system `fuel_open_kg` (`66.5 kg → 133.2 kg`). **Offline the 3rd `Cast Torch`** via `set_module_online(module_id, false)` for routine in-system hops, and re-online it before interstellar Casts.
+3. **Thermal Generator Throttling:** Above `~600 K` internal temperature, `Emergency Generator` (`1.81 MW`) throttles to `~0.59 MW`, stalling capacitor recharge until cooled in `2.7 K` umbra.
+4. **Cargo vs. Fixed Interstellar Cast Costs (Observed):** Jettisoning `170.97 m³` of bulk ore/debris (`payload_kg: 3.13M → 2.76M kg`) reduced `wall_mw` (`12.31 → 11.32 MW`) and `fuel_travel_kg` (`7,610.6 → 6,503.5 kg`) on the `26.2 ly` hop `G.J7B.S31 → T.7TB.F61`, while `fuel_open_kg` (`8,849.7 kg`) and `charge_need` (`1,258.7 MJ`) stayed fixed.
+
+### Gate & Reapers Arsenal MCP Gotchas (Observed)
+- **NPC Stargates use `jump`, not `jump_gate`:** `jump_gate` is only for Smart Gates and fails with `not_a_gate` on NPC Stargates.
+- **`create_systems` → `submit_system_survey` ID format:** Newly registered systems require `<worldId>:<solarSystemId>` (bare numeric IDs return `not_found`).
+- **`submit_sitrep` `assemblyId`:** Client `ball_id`s are rejected with `invalid_assembly_id`; put them in `observedFact` / `evidenceNote`.
+- **White Dwarf spectral classes (`DA5`, `DC6`, `DC7`):** `reapers-arsenal` `submit_system_survey` rejects these values against its `spectralClass` enum; omit `spectralClass` (`partially_reported`) when submitting surveys for those systems.

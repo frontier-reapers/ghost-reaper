@@ -269,6 +269,7 @@ def mine_loop(
     cap_floor_gj: float,
     cap_resume_gj: float,
     fuel_floor: float = 50.0,
+    idle_expected_s: float = 20.0,
 ) -> dict[str, Any]:
     _ensure_inflight_and_settle(character=character, program=program)
 
@@ -297,6 +298,10 @@ def mine_loop(
     last_fuel_pct: float | None = None
     abort_reason: str | None = None
     deadline = time.time() + max_seconds
+    # Idle watchdog: no cargo gain / scoop within 3x the expected time-to-first-yield => idle_error.
+    idle_limit_s = 3.0 * idle_expected_s
+    last_activity = time.time()
+    last_qty_seen = start_qty
 
     try:
         while time.time() < deadline:
@@ -414,18 +419,32 @@ def mine_loop(
                 elif not bs.get("firing") and not bs.get("stopping"):
                     beam_held = False
 
-            scoops_count += _scoop_nearby_drops(
+            n_scooped = _scoop_nearby_drops(
                 target_ore=target_ore,
                 scooped_ids=scooped_ids,
                 character=character,
                 program=program,
             )
+            scoops_count += n_scooped
+            if n_scooped:
+                last_activity = time.time()
 
             cur_cargo = _c("list_cargo", character=character, program=program)
             cur_qty = _cargo_qty(cur_cargo, target_ore)
             gained = cur_qty - start_qty
+            if cur_qty > last_qty_seen:
+                last_activity = time.time()
+            last_qty_seen = cur_qty
             if gained >= target_qty:
                 print(f"[mine] Target reached: gained {gained:.1f} {target_ore} (total {cur_qty:.1f})", flush=True)
+                break
+
+            if idle_limit_s > 0 and gained < target_qty and time.time() - last_activity > idle_limit_s:
+                abort_reason = (
+                    f"idle_error: no {target_ore} gained or scooped in {time.time() - last_activity:.0f}s "
+                    f"(limit {idle_limit_s:.0f}s = 3x {idle_expected_s:.0f}s)"
+                )
+                print(f"[mine] {abort_reason}", flush=True)
                 break
 
             time.sleep(1.5)
@@ -482,6 +501,7 @@ def main() -> int:
     parser.add_argument("--cap-floor-gj", type=float, default=75.0, help="Pause mining below this capacitor GJ")
     parser.add_argument("--cap-resume-gj", type=float, default=130.0, help="Resume mining above this capacitor GJ")
     parser.add_argument("--fuel-floor", type=float, default=50.0, help="Abort mining if fuel drops to or below this kg")
+    parser.add_argument("--idle-expected-s", type=float, default=20.0, help="Expected seconds to first yield; exit with idle_error after 3x with no cargo gain/scoop (0 disables)")
     args = parser.parse_args()
 
     try:
@@ -496,8 +516,11 @@ def main() -> int:
             cap_floor_gj=args.cap_floor_gj,
             cap_resume_gj=args.cap_resume_gj,
             fuel_floor=args.fuel_floor,
+            idle_expected_s=args.idle_expected_s,
         )
         print(json.dumps(summary, indent=2))
+        if str(summary.get("abort_reason") or "").startswith("idle_error"):
+            return 3
         return 0
     except GameError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

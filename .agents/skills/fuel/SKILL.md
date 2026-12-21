@@ -62,7 +62,7 @@ A powered ship burns fuel **continuously** — while flying, parked in space, **
 2. **Refueling dock:** Approach an operational refueling dock (`<= 250 m`), `dock(ball_id)`, verify `get_dock_services()`, and call `refuel_at_dock(type_id=0, amount=0)`. Check `list_dock_hold()` (`take_from_dock`) for docked fuel or a `Stellar Array`.
 3. **Passive `Stellar Array` (`type_id: 96055`, `recipe_id: 153`, `542 s`, `72 m³`, `28,385 kg`):**
    - Draws **0 power, 0 fuel, and 0 CPU**, turning starlight into `D-Fuel` directly into cargo (`0.2 MW` Solar Fuel Rate, up to `2×` near a star, works in shadow and warp) **even on a completely dead ship**, until cargo is full.
-   - Frequently found in starter `Access Dock` holds (`take_from_dock`) or printed via `recipe_id: 153`. **Keep >= 1–2 m³ cargo free** so it does not stall.
+   - Frequently found in starter `Access Dock` holds (`take_from_dock`) or printed via `recipe_id: 153`. **Keep >= 1–2 m³ cargo free** so it does not stall. Note: `Stellar Array` (`72 m³`) returns `0` spots in `list_exterior_spots` on `Exclave Utility Section 01v11` and `Exclave General Root 02` (even with faces cleared); verify exterior spot compatibility before printing one on a small `Exclave` hull.
 4. **On-board `D-Fuel` mining & printing chain (self-sufficient anywhere with asteroids):**
    - **Step A — Mine & refine ore (`Emergency Processor` `95486`, `1 s/run`):**
      - `Floe` (`recipe_id: 23`): `375 kg Water`, `135 kg Organics`, `78 kg Light Volatiles`, `39 kg Carbon Dioxide` *(best all-in-one D-Fuel ore)*.
@@ -82,3 +82,5 @@ A powered ship burns fuel **continuously** — while flying, parked in space, **
 - **Cargo fuel stacks:** `list_cargo()` (check `fuel: true`, `type_id`, `quantity`, and free container `m³`).
 - **Cast fuel check:** `get_cast_quote(target_id)` (`fuel_kg`, `fuel_travel_kg`, `fuel_held_kg`, `fuel_short`, `arrival`).
 - **Live event:** `wait_for_event(events=["fuel_low"], timeout_s=...)`.
+
+- **Refuel gotcha (observed):** `refuel(type_id=98667)` returns `issued/pending` but loads nothing. Use `refuel(item_id=<stack>, amount=<kg up to ~450>)` per stack, repeating until tanks are full. Field Fuel (`300`) caps at 5 runs per job.
