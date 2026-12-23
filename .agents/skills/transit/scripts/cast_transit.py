@@ -1,0 +1,830 @@
+#!/usr/bin/env python3
+"""Guarded Cast, Sun-safe Stargate transit, and Deploy-Kit safety helper.
+
+Supports:
+  - In-system Sun-occlusion checks and automatic off-axis dogleg hops around Stars
+    in small systems where a direct gate-to-gate Cast passes near the Sun.
+  - Interstellar Torch Ejector (`deploy_cast`) Caustic-overshoot safety gates:
+    compares `get_cast_quote(..., lanterns=N).landing_spread` against the destination
+    system's bubble size (`get_map_info` `LS * 299,792,458 m`), blocks `0.0 ly`
+    Caustic-to-parent traps (`within_system: true`), and verifies `arrival`, `walled`,
+    `castable`, and thermal headroom before spending disposable cargo Cast Torches.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[3]
+PILOT_SCRIPTS = REPO_ROOT / ".agents" / "skills" / "pilot" / "scripts"
+SUBLIGHT_SCRIPT = SCRIPT_DIR / "sublight_transit.py"
+sys.path.insert(0, str(PILOT_SCRIPTS))
+
+import aoo  # noqa: E402
+
+LS_METERS = 299_792_458.0
+_LS_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*LS\b", re.IGNORECASE)
+
+
+def vsub(a: list[float], b: list[float]) -> list[float]:
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+
+
+def vadd(a: list[float], b: list[float]) -> list[float]:
+    return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+
+
+def vscale(a: list[float], s: float) -> list[float]:
+    return [a[0] * s, a[1] * s, a[2] * s]
+
+
+def vdot(a: list[float], b: list[float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def vnorm(a: list[float]) -> float:
+    return math.sqrt(vdot(a, a))
+
+
+def vunit(a: list[float]) -> list[float]:
+    n = vnorm(a)
+    if n == 0:
+        return [0.0, 1.0, 0.0]
+    return [a[0] / n, a[1] / n, a[2] / n]
+
+
+def is_caustic_system(system_name: str | None, system_id: int | str | None = None) -> bool:
+    """Return True if a solar system name or ID identifies a barren Caustic void."""
+    if system_name and system_name.strip().lower().startswith("caustic "):
+        return True
+    if system_id is not None:
+        raw = str(system_id).strip()
+        if raw.isdigit() and int(raw) >= 39_000_000:
+            return True
+    return False
+
+
+def parse_system_size_ls(map_info: dict[str, Any] | None) -> float | None:
+    """Extract system bubble radius in light-seconds from `get_map_info().header`."""
+    if not map_info:
+        return None
+    for chip in map_info.get("header") or []:
+        text = str(chip.get("text") or "") if isinstance(chip, dict) else str(chip)
+        match = _LS_RE.search(text)
+        if match:
+            try:
+                val = float(match.group(1).replace(",", ""))
+                if val > 0:
+                    return val
+            except ValueError:
+                continue
+    return None
+
+
+def check_interstellar_safety(
+    quote: dict[str, Any],
+    map_info: dict[str, Any] | None,
+    *,
+    current_system_name: str | None = None,
+    current_system_id: int | str | None = None,
+    distance_ly: float | None = None,
+    max_spread_ratio: float = 0.50,
+    min_arrival: float = 1.0,
+) -> dict[str, Any]:
+    """Validate an interstellar cast quote against Caustic overshoot and cast gates."""
+    reasons: list[str] = []
+    origin_caustic = is_caustic_system(current_system_name, current_system_id)
+
+    if origin_caustic and distance_ly is not None and distance_ly <= 0.05:
+        reasons.append("caustic_zero_ly_trap")
+
+    if quote.get("walled"):
+        reasons.append("walled")
+
+    if not quote.get("castable"):
+        why = quote.get("why_not")
+        reasons.append(f"not_castable: {why}" if why else "not_castable")
+
+    arrival = quote.get("arrival")
+    arrival_val = float(arrival) if arrival is not None else 0.0
+    if arrival_val < min_arrival:
+        reasons.append(f"low_arrival: {arrival_val:.5f} < {min_arrival:.5f}")
+
+    temp_k = float(quote.get("temperature_k") or 0.0)
+    heat_k = float(quote.get("heat_k") or 0.0)
+    heat_limit_k = float(quote.get("heat_limit_k") or 800.0)
+    if temp_k + heat_k > heat_limit_k:
+        reasons.append(f"thermal_limit: {temp_k:.1f}+{heat_k:.1f}K > {heat_limit_k:.1f}K")
+
+    size_ls = parse_system_size_ls(map_info)
+    bubble_m = size_ls * LS_METERS if size_ls is not None else None
+    spread_raw = quote.get("landing_spread")
+    spread_m = float(spread_raw) if spread_raw is not None else None
+    spread_ratio: float | None = None
+
+    if bubble_m is None:
+        reasons.append("missing_destination_size")
+    elif spread_m is not None:
+        spread_ratio = spread_m / bubble_m
+        if spread_m > bubble_m * max_spread_ratio:
+            reasons.append(
+                f"caustic_overshoot_risk: spread {spread_m/1e9:.1f} Gm > "
+                f"{max_spread_ratio:.2f} x bubble {bubble_m/1e9:.1f} Gm ({spread_ratio:.2f}x)"
+            )
+
+    return {
+        "safe": len(reasons) == 0,
+        "reasons": reasons,
+        "spread_m": spread_m,
+        "bubble_ls": size_ls,
+        "bubble_m": bubble_m,
+        "spread_ratio": round(spread_ratio, 4) if spread_ratio is not None else None,
+        "arrival": arrival_val,
+        "is_caustic_origin": origin_caustic,
+    }
+
+
+def seg_point_dist(a: list[float], b: list[float], p: list[float]) -> tuple[float, float]:
+    """Minimum distance from point p to segment [a, b], plus t in [0, 1]."""
+    ab = vsub(b, a)
+    ab2 = vdot(ab, ab)
+    if ab2 == 0:
+        return vnorm(vsub(p, a)), 0.0
+    t = max(0.0, min(1.0, vdot(vsub(p, a), ab) / ab2))
+    closest = vadd(a, vscale(ab, t))
+    return vnorm(vsub(p, closest)), t
+
+
+def check_route_sun_clearance(
+    start_pos: list[float],
+    end_pos: list[float],
+    suns: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Return `(worst_dict, issues_list)` for segment `[start_pos, end_pos]` vs Stars.
+
+    Occluded if:
+      1) `0.01 < t < 0.99` and `d_min < 200 Gm` and `d_min < max(30 Gm, 0.90 * min(d_a, d_b))`
+      2) OR `d_min < 15 Gm` (dangerously close to a Sun regardless of `t`).
+    """
+    worst = None
+    issues = []
+    for s in suns:
+        sp = s["position"]
+        d_a = vnorm(vsub(start_pos, sp))
+        d_b = vnorm(vsub(end_pos, sp))
+        d_min, t = seg_point_dist(start_pos, end_pos, sp)
+        min_ep = min(d_a, d_b)
+        interior_dip = (0.01 < t < 0.99) and (d_min < 200e9) and (d_min < max(30e9, 0.90 * min_ep))
+        too_close = d_min < 15e9
+        item = {
+            "sun": s["name"],
+            "d_min_m": d_min,
+            "d_min_gm": round(d_min / 1e9, 2),
+            "t": round(t, 3),
+            "d_a_gm": round(d_a / 1e9, 2),
+            "d_b_gm": round(d_b / 1e9, 2),
+            "interior_dip": interior_dip,
+            "too_close": too_close,
+        }
+        if worst is None or d_min < worst["d_min_m"]:
+            worst = item
+        if interior_dip or too_close:
+            issues.append(item)
+    return worst, issues
+
+
+def pick_dogleg_waypoint(
+    start_pos: list[float],
+    end_pos: list[float],
+    suns: list[dict[str, Any]],
+    extra_offset_gm: float | None = None,
+) -> tuple[list[float], dict[str, Any] | None, dict[str, Any] | None, float, bool]:
+    """Select an off-ecliptic/radial waypoint clearing all interior Sun dips."""
+    mid = vscale(vadd(start_pos, end_pos), 0.5)
+    max_sun_r = 80e9
+    if suns:
+        max_sun_r = max(
+            max(vnorm(vsub(start_pos, s["position"])), vnorm(vsub(end_pos, s["position"])))
+            for s in suns
+        )
+    offsets = [60e9, 120e9, 200e9, max(1.5 * max_sun_r, 80e9), max(2.5 * max_sun_r, 120e9), max(4.0 * max_sun_r, 160e9)]
+    if extra_offset_gm:
+        offsets.insert(0, extra_offset_gm * 1e9)
+    dirs = [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]]
+    if suns:
+        nearest = min(suns, key=lambda s: vnorm(vsub(mid, s["position"])))
+        rad = vsub(mid, nearest["position"])
+        if vnorm(rad) > 1e6:
+            dirs.append(vunit(rad))
+        else:
+            dirs.append([1.0, 0.0, 0.0])
+            dirs.append([0.0, 0.0, 1.0])
+
+    candidates = []
+    for off in offsets:
+        for d in dirs:
+            wp = vadd(mid, vscale(d, off))
+            w1, i1 = check_route_sun_clearance(start_pos, wp, suns)
+            w2, i2 = check_route_sun_clearance(wp, end_pos, suns)
+            min_sun_wp = min(vnorm(vsub(wp, s["position"])) for s in suns) if suns else 1e18
+            has_dip = any(
+                x["interior_dip"] or (0.01 < x["t"] < 0.99 and x["too_close"])
+                for x in (i1 + i2)
+            )
+            min_clr = min(w1["d_min_m"] if w1 else 1e18, w2["d_min_m"] if w2 else 1e18, min_sun_wp)
+            candidates.append((0 if not has_dip else 1, -min_sun_wp, -min_clr, wp, w1, w2, min_sun_wp, has_dip))
+    candidates.sort(key=lambda c: (c[0], c[1], c[2]))
+    best = candidates[0]
+    return best[3], best[4], best[5], best[6], best[7]
+
+
+def find_gate_cast_target(gate: dict[str, Any], char: str, program: str | None = None) -> int | str | None:
+    dest_name = gate["name"].replace("Stargate (", "").rstrip(")")
+    ct = aoo.call("list_cast_targets", {}, character=char, program=program)
+    targets = [t for t in ct.get("targets", []) if t["name"] == dest_name or t["name"] == gate["name"]]
+    if targets:
+        return targets[0]["target_id"]
+    mi = aoo.call("get_map_info", {}, character=char, program=program)
+    for c in mi.get("celestials", []):
+        if c.get("name") == gate["name"] or c.get("name") == dest_name:
+            return c["item_id"]
+    return None
+
+
+def wait_for_cast_arrival(
+    char: str,
+    start_pos: list[float],
+    timeout_s: int = 180,
+    program: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    deadline = time.time() + timeout_s
+    last_phase = None
+    while time.time() < deadline:
+        st = aoo.call("get_cast_status", {}, character=char, program=program)
+        phase = st.get("phase") or {}
+        pname = phase.get("name")
+        pleft = phase.get("left_s")
+        if pname != last_phase:
+            print(f"[CAST] phase={pname} left_s={pleft}", flush=True)
+            last_phase = pname
+        ship = aoo.call("get_ship_state", {}, character=char, program=program)
+        pos = ship.get("position")
+        moved = vnorm(vsub(pos, start_pos)) if pos and start_pos else 0.0
+        if pname == "landing" and (pleft is None or pleft <= 0.05) and moved > 1000:
+            time.sleep(1.5)
+            return ship, st
+        if pname in (None, "", "idle") and moved > 10000:
+            time.sleep(1.0)
+            return ship, st
+        if pname == "aborted":
+            raise RuntimeError(f"Cast aborted: {st}")
+        time.sleep(1.5)
+    raise RuntimeError(f"Cast timed out after {timeout_s}s")
+
+
+def wait_for_settle_and_plot(
+    char: str,
+    args: dict[str, Any],
+    label: str,
+    program: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    quote: dict[str, Any] = {}
+    for _ in range(20):
+        quote = aoo.call("get_cast_quote", args, character=char, program=program)
+        dist = quote.get("distance") or 0
+        why_not = quote.get("why_not") or ""
+        settle = float(quote.get("settle_left_s") or 0)
+        cooldown = float(quote.get("cooldown_s") or 0)
+        print(
+            f"[QUOTE] {label}: arrival={quote.get('arrival')} fuel_kg={quote.get('fuel_kg')} "
+            f"fuel_held={quote.get('fuel_held_kg')} fuel_short={quote.get('fuel_short')} "
+            f"temp_k={quote.get('temperature_k')} heat_k={quote.get('heat_k')} limit={quote.get('heat_limit_k')} "
+            f"dist_gm={round(dist/1e9, 2)} castable={quote.get('castable')} why_not={why_not!r}",
+            flush=True,
+        )
+        if not quote.get("castable") and (
+            settle > 0 or cooldown > 0 or "recharg" in why_not.lower() or "settl" in why_not.lower() or "cool" in why_not.lower()
+        ):
+            wait_s = max(settle, cooldown, 3.0) + 1.5
+            print(f"[CAST] Waiting {wait_s:.1f}s for emitter settle/recharge...", flush=True)
+            time.sleep(min(wait_s, 30.0))
+            continue
+        break
+    if not quote.get("castable"):
+        raise RuntimeError(f"Not castable ({label}): {quote.get('why_not')}")
+    if (quote.get("arrival") or 0) < 1.0:
+        raise RuntimeError(f"Unsafe arrival probability ({label}): {quote.get('arrival')}")
+    if quote.get("fuel_short"):
+        raise RuntimeError(f"Fuel short ({label}): {quote.get('fuel_kg')} > {quote.get('fuel_held_kg')}")
+    charge_s = float(quote.get("charge_s") or 0)
+    ship = aoo.call("get_ship_state", {}, character=char, program=program)
+    start_pos = ship["position"]
+    plot = aoo.call("cast_plot", args, character=char, program=program)
+    print(f"[PLOT] {label}: {json.dumps(plot)[:280]}", flush=True)
+    t0 = time.time()
+    while time.time() - t0 < max(90, charge_s + 45):
+        st = aoo.call("get_cast_status", {}, character=char, program=program)
+        pinfo = st.get("plot") or {}
+        if st.get("plotted") and pinfo.get("aligned") is True:
+            break
+        if st.get("can_commit"):
+            break
+        time.sleep(1.5)
+    for c_attempt in range(3):
+        commit = aoo.call("cast_commit", {}, character=char, program=program)
+        print(f"[COMMIT] {label} (try {c_attempt+1}): {json.dumps(commit)[:280]}", flush=True)
+        time.sleep(2.0)
+        st = aoo.call("get_cast_status", {}, character=char, program=program)
+        pname = (st.get("phase") or {}).get("name")
+        if st.get("charging") or pname in ("charge", "formation", "transit"):
+            break
+        ship_now = aoo.call("get_ship_state", {}, character=char, program=program)
+        if vnorm(vsub(ship_now["position"], start_pos)) > 10000:
+            break
+        print(f"[COMMIT] Still not charging/moving (phase={pname}), waiting for align & retrying...", flush=True)
+        time.sleep(4.0)
+    new_ship, _ = wait_for_cast_arrival(char, start_pos, timeout_s=max(120, int(charge_s + 90)), program=program)
+    temp = aoo.call("get_temperature", {}, character=char, program=program)
+    print(
+        f"[ARRIVED] {label}: moved_gm={round(vnorm(vsub(new_ship['position'], start_pos))/1e9, 2)} "
+        f"ext={temp.get('external')} int={temp.get('internal')} state={temp.get('state')} overheat_at={temp.get('overheat_at')}",
+        flush=True,
+    )
+    return new_ship, temp
+
+
+def ensure_gate_in_system(char: str, gate_name_substr: str, program: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    lm = aoo.call("list_landmarks", {}, character=char, program=program)
+    gates = [
+        x for x in lm["landmarks"]
+        if x["kind"] == "Stargate" and gate_name_substr.lower() in x["name"].lower()
+    ]
+    if not gates:
+        all_gates = [g["name"] for g in lm["landmarks"] if g["kind"] == "Stargate"]
+        raise RuntimeError(f"No gate matching {gate_name_substr!r} in {lm['solar_system_name']}; gates={all_gates}")
+    return lm, gates[0]
+
+
+def do_cast_gate(
+    char: str,
+    gate_name_substr: str,
+    force_dogleg: bool = False,
+    dogleg_offset_gm: float | None = None,
+    program: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    ship = aoo.call("get_ship_state", {}, character=char, program=program)
+    lm, gate = ensure_gate_in_system(char, gate_name_substr, program=program)
+    suns = [x for x in lm["landmarks"] if x["kind"] == "Sun"]
+    dest_name = gate["name"].replace("Stargate (", "").rstrip(")")
+    target_id = find_gate_cast_target(gate, char, program=program)
+
+    worst, issues = check_route_sun_clearance(ship["position"], gate["position"], suns)
+    print(f"[SUN-CHECK] {lm['solar_system_name']} -> {gate['name']}: worst={worst} issues={issues}", flush=True)
+    if force_dogleg or issues:
+        wp, w1, w2, min_sun_wp, has_dip = pick_dogleg_waypoint(
+            ship["position"], gate["position"], suns, extra_offset_gm=dogleg_offset_gm
+        )
+        print(
+            f"[DOGLEG] chosen wp={wp} sun_dist_gm={min_sun_wp/1e9:.2f} has_dip={has_dip} leg1={w1} leg2={w2}",
+            flush=True,
+        )
+        if has_dip:
+            raise RuntimeError(f"No dip-free dogleg found! leg1={w1} leg2={w2}")
+        hop_dist = vnorm(vsub(wp, ship["position"]))
+        ship, temp = wait_for_settle_and_plot(
+            char,
+            {"target_id": 0, "distance": hop_dist, "x": float(wp[0]), "y": float(wp[1]), "z": float(wp[2])},
+            f"dogleg-{dest_name}",
+            program=program,
+        )
+        if (temp.get("internal") or 0) > 480:
+            raise RuntimeError(f"Arrived at dogleg HOT: {temp}")
+
+    if target_id is not None:
+        cast_args: dict[str, Any] = {"target_id": str(target_id)}
+    else:
+        cur_pos = ship["position"]
+        gpos = gate["position"]
+        gdist = vnorm(vsub(gpos, cur_pos))
+        print(f"[FALLBACK] Gate not in cast_targets; open-space hop to {gdist/1e9:.2f} Gm (gate - 30 km)", flush=True)
+        cast_args = {
+            "target_id": 0,
+            "distance": max(1000.0, gdist - 30000.0),
+            "x": float(gpos[0]),
+            "y": float(gpos[1]),
+            "z": float(gpos[2]),
+        }
+    new_ship, temp = wait_for_settle_and_plot(char, cast_args, gate["name"], program=program)
+    return gate, new_ship, temp
+
+
+def approach_and_jump(
+    char: str,
+    gate: dict[str, Any],
+    program: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    try:
+        aoo.call("open_view", {"view": "inflight"}, character=char, program=program)
+    except Exception:
+        pass
+    time.sleep(2.0)
+    dinfo = aoo.call("get_direction", {"ball_id": str(gate["ball_id"])}, character=char, program=program)
+    dist = dinfo.get("distance") or 0
+    print(f"[GATE] {gate['name']} ball_id={gate['ball_id']} dist={dist:.1f} m", flush=True)
+    ships = aoo.call("list_ships", {}, character=char, program=program)
+    hostiles = [s for s in ships.get("ships", []) if s.get("targeting_me") or s.get("attacking_me")]
+    if hostiles:
+        print(f"[WARN] Hostiles on gate grid: {len(hostiles)} -> jumping immediately!", flush=True)
+    if dist > 2400:
+        if dist <= 15000:
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SUBLIGHT_SCRIPT),
+                    "--character", char,
+                    "--ball-id", str(gate["ball_id"]),
+                    "--stop-distance", "1800",
+                    "--max-seconds", "300",
+                ],
+                capture_output=True, text=True,
+            )
+            print(f"[APPROACH] rc={res.returncode} out={res.stdout[-500:]}", flush=True)
+            if res.returncode != 0:
+                raise RuntimeError(f"sublight_transit failed: {res.stdout} {res.stderr}")
+        else:
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(PILOT_SCRIPTS / "leap_to.py"),
+                    "--character", char,
+                    "--ball-id", str(gate["ball_id"]),
+                    "--final-distance", "1800",
+                ],
+                capture_output=True, text=True,
+            )
+            print(f"[LEAP] rc={res.returncode} out={res.stdout[-500:]}", flush=True)
+            if res.returncode != 0:
+                raise RuntimeError(f"leap_to failed: {res.stdout} {res.stderr}")
+
+    prev_ship = aoo.call("get_ship_state", {}, character=char, program=program)
+    prev_sys = prev_ship["solar_system_id"]
+    jres = None
+    for attempt in range(5):
+        try:
+            jres = aoo.call("jump", {"ball_id": str(gate["ball_id"])}, character=char, program=program)
+            break
+        except Exception as exc:
+            if "SystemCheck_JumpFailed_Loading" in str(exc) and attempt < 4:
+                print(f"[JUMP] Loading... retrying ({attempt+1}/4) in 8s", flush=True)
+                time.sleep(8.0)
+                continue
+            raise
+    print(f"[JUMP] {json.dumps(jres)[:300]}", flush=True)
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        cur = aoo.call("get_ship_state", {}, character=char, program=program)
+        if cur["solar_system_id"] != prev_sys:
+            time.sleep(2.5)
+            temp = aoo.call("get_temperature", {}, character=char, program=program)
+            vit = aoo.call("get_vitals", {}, character=char, program=program)
+            lm = aoo.call("list_landmarks", {}, character=char, program=program)
+            print(
+                f"[JUMPED] Now in {lm['solar_system_name']} ({cur['solar_system_id']}) | "
+                f"temp ext={temp.get('external')} int={temp.get('internal')} | "
+                f"fuel={vit.get('fuel'):.1f}/{vit.get('fuel_capacity'):.1f} kg | "
+                f"gates={[g['name'] for g in lm['landmarks'] if g['kind']=='Stargate']}",
+                flush=True,
+            )
+            return cur, temp, vit, lm
+        time.sleep(1.5)
+    raise RuntimeError(f"Jump did not change solar_system_id from {prev_sys}")
+
+
+def resolve_deploy_target(
+    char: str,
+    system_name: str,
+    program: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
+    """Resolve current system, target system entry, and destination `get_map_info`."""
+    ks = aoo.call("list_known_systems", {"query": system_name, "limit": 10}, character=char, program=program)
+    here = ks.get("here") or {}
+    matches = [s for s in ks.get("systems") or [] if str(s.get("name") or "").lower() == system_name.lower()]
+    if not matches:
+        matches = [s for s in ks.get("systems") or [] if system_name.lower() in str(s.get("name") or "").lower()]
+    if not matches:
+        raise RuntimeError(f"System {system_name!r} not found in list_known_systems")
+    target = matches[0]
+    target_id = target["id"]
+
+    ct = aoo.call("list_cast_targets", {}, character=char, program=program)
+    if not any(str(t.get("target_id")) == str(target_id) for t in ct.get("targets") or []):
+        aoo.call("add_waypoint", {"system": target["name"]}, character=char, program=program)
+
+    map_info = None
+    try:
+        map_info = aoo.call("get_map_info", {"system": target["name"]}, character=char, program=program)
+    except Exception:
+        map_info = None
+    return here, target, map_info
+
+
+def run_quote_deploy(
+    char: str,
+    system_name: str,
+    lanterns: int,
+    max_spread_ratio: float,
+    min_arrival: float,
+    program: str | None = None,
+) -> dict[str, Any]:
+    here, target, map_info = resolve_deploy_target(char, system_name, program=program)
+    quote = aoo.call(
+        "get_cast_quote",
+        {"target_id": str(target["id"]), "lanterns": int(lanterns)},
+        character=char,
+        program=program,
+    )
+    safety = check_interstellar_safety(
+        quote,
+        map_info,
+        current_system_name=here.get("name"),
+        current_system_id=here.get("id"),
+        distance_ly=target.get("distance_ly"),
+        max_spread_ratio=max_spread_ratio,
+        min_arrival=min_arrival,
+    )
+    return {
+        "origin": here,
+        "target": target,
+        "lanterns": lanterns,
+        "safety": safety,
+        "quote": quote,
+    }
+
+
+def run_deploy_cast(
+    char: str,
+    system_name: str,
+    lanterns: int,
+    max_spread_ratio: float,
+    min_arrival: float,
+    charge_wait_s: int,
+    force: bool,
+    program: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    report = run_quote_deploy(char, system_name, lanterns, max_spread_ratio, min_arrival, program=program)
+    if not report["safety"]["safe"] and not force:
+        report["status"] = "refused_safety_gate"
+        return 2, report
+
+    target_id = str(report["target"]["id"])
+    ship = aoo.call("get_ship_state", {}, character=char, program=program)
+    if float(ship.get("speed") or 0.0) >= 1.0:
+        aoo.call("stop", {}, character=char, program=program)
+        for _ in range(15):
+            time.sleep(1.0)
+            ship = aoo.call("get_ship_state", {}, character=char, program=program)
+            if float(ship.get("speed") or 0.0) < 1.0:
+                break
+
+    charged = aoo.call("charge_torches", {}, character=char, program=program)
+    lantern_ids = [t["item_id"] for t in charged.get("torches") or []][:lanterns]
+    report["charge_torches"] = charged
+
+    deadline = time.time() + charge_wait_s
+    quote = report["quote"]
+    while time.time() < deadline:
+        quote = aoo.call(
+            "get_cast_quote",
+            {"target_id": target_id, "lanterns": int(lanterns)},
+            character=char,
+            program=program,
+        )
+        need = float(quote.get("charge_need") or 0.0)
+        held = float(quote.get("charge_held") or 0.0)
+        if quote.get("castable") and held >= need + 15.0:
+            break
+        time.sleep(5.0)
+
+    map_info = None
+    try:
+        map_info = aoo.call("get_map_info", {"system": report["target"]["name"]}, character=char, program=program)
+    except Exception:
+        map_info = None
+    recheck = check_interstellar_safety(
+        quote,
+        map_info,
+        current_system_name=report["origin"].get("name"),
+        current_system_id=report["origin"].get("id"),
+        distance_ly=report["target"].get("distance_ly"),
+        max_spread_ratio=max_spread_ratio,
+        min_arrival=min_arrival,
+    )
+    report["recheck"] = recheck
+    if not recheck["safe"] and not force:
+        report["status"] = "refused_prelaunch_recheck"
+        return 2, report
+
+    deploy_res = aoo.call(
+        "deploy_cast",
+        {"target_id": target_id, "lantern_ids": lantern_ids},
+        character=char,
+        program=program,
+    )
+    report["deploy_cast"] = deploy_res
+
+    landed_ship = None
+    landed_status = None
+    poll_deadline = time.time() + 180
+    landing_seen_at: float | None = None
+    while time.time() < poll_deadline:
+        time.sleep(2.5)
+        try:
+            st = aoo.call("get_ship_state", {}, character=char, program=program)
+            if not st.get("in_space"):
+                continue
+            cs = aoo.call("get_cast_status", {}, character=char, program=program)
+            ph = cs.get("phase") or {}
+            landed_ship = st
+            landed_status = cs
+            if str(st.get("solar_system_id")) == target_id and ph.get("name") in (None, "landing", "stopped") and float(ph.get("left_s") or 0.0) == 0.0:
+                break
+            if ph.get("name") == "landing" and float(ph.get("left_s") or 0.0) == 0.0:
+                if landing_seen_at is None:
+                    landing_seen_at = time.time()
+                elif time.time() - landing_seen_at > 30.0:
+                    break
+        except Exception:
+            continue
+
+    arrived_sys_id = (landed_ship or {}).get("solar_system_id")
+    arrived_map = None
+    arrived_name = None
+    if arrived_sys_id is not None:
+        try:
+            arrived_map = aoo.call("get_map_info", {"system": str(arrived_sys_id)}, character=char, program=program)
+            arrived_name = arrived_map.get("title")
+        except Exception:
+            pass
+
+    report["arrived_ship"] = landed_ship
+    report["arrived_cast_status"] = landed_status
+    report["arrived_system_name"] = arrived_name
+    if is_caustic_system(arrived_name, arrived_sys_id):
+        report["status"] = "caustic_landing"
+        report["warning"] = (
+            "Landed in a barren Caustic void! DO NOT self_destruct (known Cycle 8 Caustic character-bug hazard). "
+            "Top off fuel, load-shed, raise Displacement Shield, and preserve remaining Cast Torches."
+        )
+        return 1, report
+    if str(arrived_sys_id) == target_id:
+        report["status"] = "arrived"
+        return 0, report
+    report["status"] = "unexpected_destination"
+    return 1, report
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Guarded Cast, Sun-safe Stargate transit, and Deploy-Kit safety helper.")
+    ap.add_argument("--character", required=True)
+    ap.add_argument("--program", default=None)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("check", help="Check Sun clearance along direct routes to all Stargates.")
+
+    p_go = sub.add_parser("cast-gate", help="Cast to a Stargate, auto-doglegging around Suns.")
+    p_go.add_argument("--gate", required=True)
+    p_go.add_argument("--force-dogleg", action="store_true")
+    p_go.add_argument("--dogleg-offset-gm", type=float, default=None)
+
+    p_tr = sub.add_parser("transit-hop", help="Sun-safe cast to gate, approach, and jump.")
+    p_tr.add_argument("--gate", required=True)
+    p_tr.add_argument("--force-dogleg", action="store_true")
+    p_tr.add_argument("--dogleg-offset-gm", type=float, default=None)
+
+    p_pt = sub.add_parser("cast-point", help="Open-space pinpoint cast hop to world coordinates.")
+    p_pt.add_argument("--x", type=float, required=True)
+    p_pt.add_argument("--y", type=float, required=True)
+    p_pt.add_argument("--z", type=float, required=True)
+    p_pt.add_argument("--label", default="point")
+
+    p_rt = sub.add_parser("route", help="Execute a multi-gate Sun-safe route.")
+    p_rt.add_argument("--gates", required=True, help="Comma-separated gate name substrings")
+    p_rt.add_argument("--fuel-floor-kg", type=float, default=870.0)
+    p_rt.add_argument("--sync", action="store_true")
+
+    p_qd = sub.add_parser("quote-deploy", help="Read-only Torch Ejector quote with Caustic bubble-size safety gate.")
+    p_qd.add_argument("--system", required=True, help="Destination solar system name")
+    p_qd.add_argument("--lanterns", type=int, default=3)
+    p_qd.add_argument("--max-spread-ratio", type=float, default=0.50)
+    p_qd.add_argument("--min-arrival", type=float, default=1.0)
+
+    p_dc = sub.add_parser("deploy-cast", help="Guarded Torch Ejector interstellar cast (refuses unsafe spread).")
+    p_dc.add_argument("--system", required=True, help="Destination solar system name")
+    p_dc.add_argument("--lanterns", type=int, default=3)
+    p_dc.add_argument("--max-spread-ratio", type=float, default=0.50)
+    p_dc.add_argument("--min-arrival", type=float, default=1.0)
+    p_dc.add_argument("--charge-wait", type=int, default=180)
+    p_dc.add_argument("--force", action="store_true", help="Bypass Caustic/spread safety gate (operator override only)")
+
+    args = ap.parse_args()
+    if args.cmd == "check":
+        ship = aoo.call("get_ship_state", {}, character=args.character, program=args.program)
+        lm = aoo.call("list_landmarks", {}, character=args.character, program=args.program)
+        suns = [x for x in lm["landmarks"] if x["kind"] == "Sun"]
+        gates = [x for x in lm["landmarks"] if x["kind"] == "Stargate"]
+        print(f"System: {lm['solar_system_name']} ({lm['solar_system_id']})")
+        print(f"Ship pos: {ship['position']}")
+        for s in suns:
+            d = vnorm(vsub(s["position"], ship["position"]))
+            print(f"  SUN {s['name']}: pos={s['position']} dist_gm={d/1e9:.2f}")
+        for g in gates:
+            d = vnorm(vsub(g["position"], ship["position"]))
+            worst, issues = check_route_sun_clearance(ship["position"], g["position"], suns)
+            flag = "BLOCKED_BY_SUN!" if issues else "clear"
+            print(f"  GATE {g['name']} (ball_id={g['ball_id']}): dist_gm={d/1e9:.2f} worst_sun={worst} [{flag}]")
+        return 0
+
+    if args.cmd == "cast-point":
+        ship = aoo.call("get_ship_state", {}, character=args.character, program=args.program)
+        pt = [args.x, args.y, args.z]
+        dist = vnorm(vsub(pt, ship["position"]))
+        wait_for_settle_and_plot(
+            args.character,
+            {"target_id": 0, "distance": dist, "x": float(pt[0]), "y": float(pt[1]), "z": float(pt[2])},
+            args.label,
+            program=args.program,
+        )
+        return 0
+
+    if args.cmd == "cast-gate":
+        do_cast_gate(args.character, args.gate, args.force_dogleg, args.dogleg_offset_gm, args.program)
+        return 0
+
+    if args.cmd == "transit-hop":
+        gate, _, _ = do_cast_gate(args.character, args.gate, args.force_dogleg, args.dogleg_offset_gm, args.program)
+        approach_and_jump(args.character, gate, args.program)
+        return 0
+
+    if args.cmd == "route":
+        hops = [g.strip() for g in args.gates.split(",") if g.strip()]
+        for idx, gname in enumerate(hops, 1):
+            vit = aoo.call("get_vitals", {}, character=args.character, program=args.program)
+            fuel = float(vit.get("fuel") or 0)
+            if fuel < args.fuel_floor_kg:
+                raise RuntimeError(f"Fuel gate hit before hop {idx} ({gname}): {fuel:.1f} kg < {args.fuel_floor_kg:.1f} kg")
+            print(f"\n=== HOP {idx}/{len(hops)}: -> {gname} (fuel={fuel:.1f} kg) ===", flush=True)
+            subprocess.run(
+                [sys.executable, str(PILOT_SCRIPTS / "activity.py"), "set", "--character", args.character, "--text", f"Transit hop {idx}/{len(hops)}: -> {gname}"],
+                capture_output=True, text=True,
+            )
+            gate, _, _ = do_cast_gate(args.character, gname, False, None, args.program)
+            approach_and_jump(args.character, gate, args.program)
+            if args.sync:
+                sres = subprocess.run(
+                    [sys.executable, str(PILOT_SCRIPTS / "sync_galactic_intel.py"), "--character", args.character],
+                    capture_output=True, text=True,
+                )
+                print(f"[SYNC] rc={sres.returncode}", flush=True)
+        print("\n=== ROUTE COMPLETE ===", flush=True)
+        return 0
+
+    if args.cmd == "quote-deploy":
+        report = run_quote_deploy(
+            args.character,
+            args.system,
+            args.lanterns,
+            args.max_spread_ratio,
+            args.min_arrival,
+            program=args.program,
+        )
+        print(json.dumps(report, indent=2))
+        return 0 if report["safety"]["safe"] else 2
+
+    if args.cmd == "deploy-cast":
+        rc, report = run_deploy_cast(
+            args.character,
+            args.system,
+            args.lanterns,
+            args.max_spread_ratio,
+            args.min_arrival,
+            args.charge_wait,
+            args.force,
+            program=args.program,
+        )
+        print(json.dumps(report, indent=2))
+        return rc
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

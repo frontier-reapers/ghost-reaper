@@ -138,6 +138,10 @@ def explore_character(client: dict[str, Any], *, program: str, do_flight_test: b
 
     report["system_name"] = (sys_map or {}).get("solar_system_name")
     report["system_id"] = str((sys_map or {}).get("solar_system_id") or ship.get("solar_system_id") or "")
+    report["is_caustic"] = bool(
+        (report["system_name"] or "").strip().lower().startswith("caustic ")
+        or (report["system_id"].isdigit() and int(report["system_id"]) >= 39_000_000)
+    )
     report["resources"] = (sys_map or {}).get("resource_label")
     report["infestation"] = (sys_map or {}).get("infestation_label")
     report["crude"] = (sys_map or {}).get("crude_label")
@@ -252,6 +256,8 @@ def main() -> int:
         sname = first_space.get("system_name") or sid
         pilots = ", ".join(g["character_name"] for g in group)
         gates = ", ".join(first_space.get("stargates") or []) or "none observed"
+        is_caustic = bool(first_space.get("is_caustic"))
+        tags = ["recon", "fleet-explore", sname.lower()]
         content = (
             f"Fleet recon by {pilots}. "
             f"Resources: {first_space.get('resources') or '--'}, "
@@ -261,6 +267,12 @@ def main() -> int:
             f"Sites: {first_space.get('sites_count', 0)}, "
             f"Stargates: {gates}."
         )
+        if is_caustic:
+            content += (
+                " WARNING: Caustic void system — DO NOT self_destruct "
+                "(known Cycle 8 Caustic character-bug hazard); shield & escalate."
+            )
+            tags.append("caustic")
         db.create_memory(
             title=f"System Recon: {sname}",
             content=content,
@@ -269,7 +281,7 @@ def main() -> int:
             solar_system_id=sid,
             solar_system_name=sname,
             character_name="shared",
-            tags=["recon", "fleet-explore", sname.lower()],
+            tags=tags,
             confidence="observed",
         )
 

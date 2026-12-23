@@ -17,7 +17,7 @@ Pick the fastest safe mode in priority order:
 
 | Priority | Mode | When to Use | Guardrails & Failure Rule |
 |---|---|---|---|
-| **1** | **Cast / Slingshot** | Target `>= 15 km` (or any cross-grid/system move) and you have an online `Cast Vector Controller` + linked `Lantern` (`Cast Torch`) or a `Slingshot` | Filter out `- S1` / `- S2` / `Sun` targets. For player Cast, require `get_cast_quote().arrival >= 1.0`, `fuel_short == false`, and `temperature_k < heat_limit_k`. For `Slingshot` static casts, close to `<= 500 m` before `initiate_static_cast` (farther calls can return `initiated: true` with `get_cast_status().static == null`), fly to `static.field.centre` (`--stop-distance 10 --no-go-around`), confirm `inside && ready`, then `cast_commit()`. |
+| **1** | **Cast / Slingshot** | Target `>= 15 km` (or any cross-grid/system move) and you have an online `Cast Vector Controller` + linked `Lantern` (`Cast Torch`) or a `Slingshot` | Filter out `- S1` / `- S2` / `Sun` targets and check Sun line-of-sight clearance (dogleg around Suns in small systems via `scripts/cast_transit.py`). For player Cast, require `get_cast_quote().arrival >= 1.0`, `fuel_short == false`, and `temperature_k < heat_limit_k`. For interstellar `deploy_cast`, enforce `landing_spread <= 0.50 × destination_LS × 0.2998 Gm` via `cast_transit.py quote-deploy` so you do not overshoot into a `Caustic` void. For `Slingshot` static casts, close to `<= 500 m` before `initiate_static_cast` (farther calls can return `initiated: true` with `get_cast_status().static == null`), fly to `static.field.centre` (`--stop-distance 10 --no-go-around`), confirm `inside && ready`, then `cast_commit()`. |
 | **2** | **Leap (`leap_to.py`)** | Target `3 km – 250 km` intra-grid, `Leap` + `Leap Booster`(s) online, `warp_scrambled == false` | `leap_to.py` runs a pre-flight check for online `Leap` and `Leap Booster`s (exiting with code `2` and `missing_leap_boosters` / `leap_boosters_offline` / `no_leap_module` / `leap_offline` on Solo/Alone Spawn or unboosted hulls). If `Leap` aborts pre-flight, returns `held=true, active=false`, or fails to accelerate above sublight speed on Hop #1, **abort `Leap` immediately** and re-evaluate — do not loop `leap_to.py` or fall back to a slowboat. **NEVER** pass `--allow-overheated` when `internal >= 480 K` for multi-minute sunlit transits (only for `< 60 s` dashes *into verified shade*). Cool `< 200 K` in shade first. |
 | **3** | **Sublight (`sublight_transit.py`)** | `ETA <= 300 s` (soft cap) or `<= 600 s` (hard cap on high-value hull) | See strict ETA bands below. Always run via `scripts/sublight_transit.py` so stall, overheat, and hostile checks run at ~0.5 Hz. |
 | **4** | **Re-target or Cost-Benefit Reset** | Sublight `ETA > 600 s` (`> 10 min`) and Cast/Slingshot/Leap unavailable | **Do NOT slow-boat.** Pick a closer target (`< 25 km`), recover/fit `Leap`, reach a `Slingshot`, or execute a `self-destruct` cost-benefit reset if on a starter/low-value hull. |
@@ -67,3 +67,30 @@ python .agents/skills/transit/scripts/sublight_transit.py --character "<CHARACTE
 | `hostile_abort` | `1` | An NPC/ship is `targeting_me` or `attacking_me`. Assess threat (`combat` skill), burn away, or `Leap` clear. |
 | `timeout` | `1` | Reached `--max-seconds` without arriving. Re-evaluate remaining ETA vs. Leap/Cast/reset before re-running. |
 | `no_ship` | `1` | Ship destroyed during transit; enter `respawn` loop immediately. |
+
+## 4. Guarded Cast & Interstellar Deploy-Cast Script (`scripts/cast_transit.py`)
+
+Use `scripts/cast_transit.py` for Stargate hops through small systems (auto-doglegs around Suns obstructing the direct gate-to-gate segment) and for `Torch Ejector` (`deploy_cast`) interstellar casts:
+
+```bash
+# Check Sun clearance on direct paths to all Stargates in the current system
+python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" check
+
+# Sun-safe cast to a Stargate (auto-doglegs if occluded), approach, and jump
+python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" transit-hop --gate "<DEST_SYSTEM>"
+
+# Multi-gate route with fuel floor and optional intel sync
+python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" route --gates "SYS1,SYS2" --fuel-floor-kg 870 --sync
+
+# Read-only Torch Ejector quote enforcing the Caustic bubble-size gate (exit 0=safe, 2=blocked)
+python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" quote-deploy --system "<SYSTEM>" --lanterns 3
+
+# Execute guarded Torch Ejector cast (stops ship, charges torches, re-checks gate, tolerates load transients)
+python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" deploy-cast --system "<SYSTEM>" --lanterns 3
+```
+
+Safety gates enforced by `quote-deploy` / `deploy-cast` (exit code `2` without touching cargo Torches):
+- `caustic_overshoot_risk`: `landing_spread > max_spread_ratio (0.50) × destination_LS × 0.2998 Gm` (prevents `arrival: 1.0` overshoot into barren `Caustic ########` voids).
+- `caustic_zero_ly_trap`: blocks `deploy_cast` from a Caustic system to its `0.0 ly` parent (executes `within_system: true` without leaving the Caustic).
+- `low_arrival`, `walled`, `thermal_limit`, `not_castable`, and `missing_destination_size`.
+- If a cast still lands in a `Caustic ########` system (`status="caustic_landing"`, exit code `1`), do **not** `self_destruct` (`self-destruct` skill) — top off fuel, load-shed, raise `Displacement Shield`, and escalate.
