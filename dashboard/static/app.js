@@ -36,6 +36,14 @@ const state = {
   alertAudioMuted: localStorage.getItem("ghostReaperAlertMuted") === "1",
   seenAlertKeys: new Set(),
   hasLoadedAlertsOnce: false,
+  pip: {
+    win: null,
+    mode: "all", // "single" | "all"
+    characterId: null,
+    isDocumentPip: false,
+    compact: localStorage.getItem("ghostReaperPipCompact") === "1",
+    streamState: "connecting", // "live" | "error" | "connecting"
+  },
   intel: {
     activeSubTab: "systems",
     summary: null,
@@ -54,8 +62,8 @@ const state = {
   },
 };
 
-function el(tag, attrs = {}, children = []) {
-  const node = document.createElement(tag);
+function createEl(doc, tag, attrs = {}, children = []) {
+  const node = doc.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (v === null || v === undefined) continue;
     if (k === "class") node.className = v;
@@ -69,12 +77,16 @@ function el(tag, attrs = {}, children = []) {
   for (const child of children) {
     if (child === null || child === undefined) continue;
     if (typeof child === "string" || typeof child === "number") {
-      node.appendChild(document.createTextNode(String(child)));
+      node.appendChild(doc.createTextNode(String(child)));
     } else {
       node.appendChild(child);
     }
   }
   return node;
+}
+
+function el(tag, attrs = {}, children = []) {
+  return createEl(document, tag, attrs, children);
 }
 
 function fmtNum(val, decimals = 1) {
@@ -142,14 +154,14 @@ function showToast(message) {
   }, 4000);
 }
 
-function makeBar(label, rightText, percent, tone = "") {
-  return el("div", { class: "metric-item" }, [
-    el("div", { class: "metric-top" }, [
-      el("span", { class: "muted", text: label }),
-      el("span", { class: "tech", text: rightText }),
+function makeBar(label, rightText, percent, tone = "", doc = document) {
+  return createEl(doc, "div", { class: "metric-item" }, [
+    createEl(doc, "div", { class: "metric-top" }, [
+      createEl(doc, "span", { class: "muted", text: label }),
+      createEl(doc, "span", { class: "tech", text: rightText }),
     ]),
-    el("div", { class: "bar-track" }, [
-      el("div", {
+    createEl(doc, "div", { class: "bar-track" }, [
+      createEl(doc, "div", {
         class: `bar-fill ${tone}`.trim(),
         style: `width: ${percent.toFixed(1)}%`,
       }),
@@ -970,16 +982,43 @@ const ALERT_SVG_PATHS = {
   client_hung: "M8 1.6A6.4 6.4 0 1 1 1.6 8A6.4 6.4 0 0 1 8 1.6ZM7.2 4.2V8.4L10.4 10.2L11.2 8.9L8.8 7.5V4.2H7.2Z",
 };
 
-function makeAlertIconSvg(hazard) {
+function makeAlertIconSvg(hazard, doc = document) {
   const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
+  const svg = doc.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
-  const path = document.createElementNS(ns, "path");
+  const path = doc.createElementNS(ns, "path");
   path.setAttribute("fill", "currentColor");
   path.setAttribute("d", ALERT_SVG_PATHS[hazard] || ALERT_SVG_PATHS.overload);
   svg.appendChild(path);
+  return svg;
+}
+
+function makePipIconSvg(doc = document) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = doc.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("width", "11");
+  svg.setAttribute("height", "11");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const outer = doc.createElementNS(ns, "rect");
+  outer.setAttribute("x", "1");
+  outer.setAttribute("y", "1.5");
+  outer.setAttribute("width", "10");
+  outer.setAttribute("height", "9");
+  outer.setAttribute("fill", "none");
+  outer.setAttribute("stroke", "currentColor");
+  outer.setAttribute("stroke-width", "1.2");
+  const inner = doc.createElementNS(ns, "rect");
+  inner.setAttribute("x", "5.5");
+  inner.setAttribute("y", "5.5");
+  inner.setAttribute("width", "4.5");
+  inner.setAttribute("height", "3.8");
+  inner.setAttribute("fill", "currentColor");
+  svg.appendChild(outer);
+  svg.appendChild(inner);
   return svg;
 }
 
@@ -1836,34 +1875,205 @@ function isCharacterActive(ch, live, ship, modules, shipPowered, warpPhase, flig
   return false;
 }
 
-function renderCharacters(characters, pairings = []) {
-  const grid = document.getElementById("charactersGrid");
-  const empty = document.getElementById("charactersEmpty");
-  const summaryEl = document.getElementById("charactersActivitySummary");
-  grid.replaceChildren();
+function supportsDocumentPip() {
+  return (
+    typeof window !== "undefined" &&
+    "documentPictureInPicture" in window &&
+    typeof window.documentPictureInPicture.requestWindow === "function"
+  );
+}
 
-  if (!characters.length) {
-    if (summaryEl) summaryEl.textContent = "0 WORKING · 0 IDLE";
-    empty.classList.remove("hidden");
+function copyStylesToWindow(targetDoc) {
+  const cssParts = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      const rules = sheet.cssRules;
+      if (rules) {
+        for (const rule of Array.from(rules)) {
+          cssParts.push(rule.cssText);
+        }
+      }
+    } catch {
+      if (sheet.href) {
+        const link = targetDoc.createElement("link");
+        link.rel = "stylesheet";
+        link.href = sheet.href;
+        targetDoc.head.appendChild(link);
+      }
+    }
+  }
+  if (cssParts.length) {
+    const style = targetDoc.createElement("style");
+    style.textContent = cssParts.join("\n");
+    targetDoc.head.appendChild(style);
+  }
+  const icon = document.querySelector('link[rel="icon"]');
+  if (icon && icon.href) {
+    const copyIcon = targetDoc.createElement("link");
+    copyIcon.rel = "icon";
+    if (icon.type) copyIcon.type = icon.type;
+    copyIcon.href = icon.href;
+    targetDoc.head.appendChild(copyIcon);
+  }
+}
+
+function isPipOpen() {
+  return !!(state.pip.win && !state.pip.win.closed);
+}
+
+function syncPipStreamIndicator() {
+  if (!isPipOpen()) return;
+  const dot = state.pip.win.document.querySelector(".pip-stream-dot");
+  if (!dot) return;
+  dot.className = `pip-stream-dot ${state.pip.streamState || "connecting"}`;
+}
+
+function syncPipButtons() {
+  const open = isPipOpen();
+  const modeNote = supportsDocumentPip()
+    ? "always-on-top Picture-in-Picture window"
+    : "pop-out window";
+
+  const fleetBtn = document.getElementById("fleetPipBtn");
+  if (fleetBtn) {
+    const fleetActive = open && state.pip.mode === "all";
+    fleetBtn.textContent = fleetActive ? "CLOSE PIP" : "POP OUT STATS";
+    fleetBtn.className = fleetActive
+      ? "btn btn-primary btn-xs"
+      : "btn btn-ghost btn-xs";
+    fleetBtn.title = fleetActive
+      ? "Close the floating stats PiP window"
+      : `Pop out live pilot stats in a ${modeNote}`;
+  }
+
+  for (const btn of document.querySelectorAll("[data-pip-char]")) {
+    const cid = btn.getAttribute("data-pip-char");
+    const active = open && state.pip.mode === "single" && String(state.pip.characterId) === String(cid);
+    btn.classList.toggle("active", active);
+    btn.title = active
+      ? "Close this pilot's PiP window"
+      : `Pop out this pilot's stats in a ${modeNote}`;
+    btn.replaceChildren(
+      makePipIconSvg(document),
+      document.createTextNode(active ? "IN PIP" : "PIP")
+    );
+  }
+}
+
+function cleanupPipState() {
+  state.pip.win = null;
+  state.pip.isDocumentPip = false;
+  syncPipButtons();
+}
+
+function closePipWindow() {
+  const win = state.pip.win;
+  if (win && !win.closed) {
+    try {
+      win.close();
+    } catch {
+      // Ignore close errors.
+    }
+  }
+  cleanupPipState();
+}
+
+async function openPipWindow({ mode = "all", characterId = null } = {}) {
+  const nextMode = mode === "single" ? "single" : "all";
+  const nextCharId = characterId !== null && characterId !== undefined ? String(characterId) : null;
+
+  if (isPipOpen()) {
+    state.pip.mode = nextMode;
+    state.pip.characterId = nextCharId;
+    renderPipWindow();
+    syncPipButtons();
+    try {
+      state.pip.win.focus();
+    } catch {
+      // Ignore focus errors.
+    }
     return;
   }
-  empty.classList.add("hidden");
 
-  let workingCount = 0;
-  let idleCount = 0;
-  let offlineCount = 0;
+  const chars = (state.overview && state.overview.characters) || [];
+  const width = 440;
+  const height =
+    nextMode === "single"
+      ? state.pip.compact
+        ? 310
+        : 420
+      : Math.min(760, Math.max(420, Math.max(1, chars.length) * 350));
 
-  const sortedCharacters = [...characters].sort((a, b) =>
-    compareCharacterIds(a.character_id, b.character_id)
-  );
+  let pipWin = null;
+  let isDocPip = false;
 
-  const pairingMap = new Map();
-  for (const p of pairings) {
-    pairingMap.set(String(p.character_id), p);
+  if (supportsDocumentPip()) {
+    try {
+      pipWin = await window.documentPictureInPicture.requestWindow({ width, height });
+      isDocPip = true;
+    } catch (err) {
+      console.warn("Document PiP unavailable, falling back to popup:", err);
+      pipWin = null;
+    }
   }
 
-  for (const ch of sortedCharacters) {
-    const live = ch.state || {};
+  if (!pipWin) {
+    pipWin = window.open(
+      "",
+      "ghost-reaper-stats-pip",
+      `popup=yes,width=${width},height=${height},resizable=yes,scrollbars=yes`
+    );
+    if (!pipWin) {
+      showToast("Pop-up blocked — allow pop-ups or use Chrome/Edge for always-on-top PiP");
+      return;
+    }
+    isDocPip = false;
+  }
+
+  const pipDoc = pipWin.document;
+  pipDoc.documentElement.lang = "en";
+  pipDoc.head.replaceChildren();
+  pipDoc.body.replaceChildren();
+  copyStylesToWindow(pipDoc);
+  pipDoc.body.className = state.pip.compact ? "pip-body pip-compact" : "pip-body";
+
+  pipWin.addEventListener("pagehide", cleanupPipState, { once: true });
+  pipWin.addEventListener("unload", cleanupPipState, { once: true });
+
+  state.pip.win = pipWin;
+  state.pip.isDocumentPip = isDocPip;
+  state.pip.mode = nextMode;
+  state.pip.characterId = nextCharId;
+
+  renderPipWindow();
+  syncPipButtons();
+}
+
+function toggleCharacterPip(characterId) {
+  const cid = String(characterId);
+  if (isPipOpen() && state.pip.mode === "single" && String(state.pip.characterId) === cid) {
+    closePipWindow();
+    return;
+  }
+  openPipWindow({ mode: "single", characterId: cid });
+}
+
+function toggleFleetPip() {
+  if (isPipOpen() && state.pip.mode === "all") {
+    closePipWindow();
+    return;
+  }
+  openPipWindow({ mode: "all", characterId: null });
+}
+
+function buildCharacterCard(ch, ctx = {}, options = {}) {
+  const doc = options.doc || document;
+  const pip = options.pip === true;
+  const el = (tag, attrs = {}, children = []) => createEl(doc, tag, attrs, children);
+  const pairingMap = ctx.pairingMap || new Map();
+  const alertsMap = ctx.alertsMap || ((state.overview && state.overview.alerts) || {});
+
+  const live = ch.state || {};
     const viewObj = live.view || {};
     const respawnObj = live.respawn || {};
     const ship = live.ship || {};
@@ -1883,7 +2093,6 @@ function renderCharacters(characters, pairings = []) {
     const shipsNearby = (live.ships && live.ships.ships) || [];
     const objectives = (live.objectives && live.objectives.objectives) || [];
     const errors = live.errors || {};
-    const alertsMap = (state.overview && state.overview.alerts) || {};
     const charAlertState = alertsMap[String(ch.character_id)] || null;
     const activeCharAlerts = (charAlertState && charAlertState.alerts) || [];
     const highestCharTier = (charAlertState && charAlertState.highest_tier) || "";
@@ -2173,9 +2382,6 @@ function renderCharacters(characters, pairings = []) {
       isNotPaired,
       mdsActive,
     });
-    if (activity.state === "offline") offlineCount++;
-    else if (activity.state === "idle") idleCount++;
-    else workingCount++;
 
     const activityBox = el("div", { class: `char-activity ${activity.state}` }, [
       el("div", { class: "char-activity-head" }, [
@@ -2186,13 +2392,15 @@ function renderCharacters(characters, pairings = []) {
             ? el("span", { class: "char-activity-source tech", text: `· ${activity.sourceLabel}` })
             : null,
         ]),
-        el("button", {
-          class: "btn btn-ghost btn-xs char-activity-edit-btn",
-          type: "button",
-          title: "Set or clear explicit rider activity status",
-          text: "EDIT",
-          onclick: (ev) => openRiderActivityDialog(ch, ev.currentTarget),
-        }),
+        !pip
+          ? el("button", {
+              class: "btn btn-ghost btn-xs char-activity-edit-btn",
+              type: "button",
+              title: "Set or clear explicit rider activity status",
+              text: "EDIT",
+              onclick: (ev) => openRiderActivityDialog(ch, ev.currentTarget),
+            })
+          : null,
       ]),
       el("div", { class: "char-activity-text", text: activity.text }),
       activity.detail ? el("div", { class: "char-activity-detail small", text: activity.detail }) : null,
@@ -2218,7 +2426,7 @@ function renderCharacters(characters, pairings = []) {
                 onclick: () => ackOrReleaseAlert(ch.character_id, al.hazard, !!al.acked),
               },
               [
-                makeAlertIconSvg(al.hazard),
+                makeAlertIconSvg(al.hazard, doc),
                 el("span", { class: "alert-chip-tier", text: al.tier.toUpperCase() }),
                 el("span", { text: al.hazard.toUpperCase() }),
                 al.acked ? el("span", { class: "alert-chip-ack", text: "ACK" }) : null,
@@ -2254,6 +2462,29 @@ function renderCharacters(characters, pairings = []) {
           })
         : null;
 
+    const isThisCharInPip =
+      isPipOpen() &&
+      state.pip.mode === "single" &&
+      String(state.pip.characterId) === String(ch.character_id);
+    const headerRight = !pip
+      ? el("div", { class: "char-header-right" }, [
+          el("span", { class: "tech muted small", text: `#${ch.character_id}` }),
+          el(
+            "button",
+            {
+              class: `btn btn-ghost btn-xs char-pip-btn${isThisCharInPip ? " active" : ""}`,
+              type: "button",
+              "data-pip-char": String(ch.character_id),
+              title: isThisCharInPip
+                ? "Close this pilot's PiP window"
+                : `Pop out this pilot's stats in a ${supportsDocumentPip() ? "always-on-top Picture-in-Picture window" : "pop-out window"}`,
+              onclick: () => toggleCharacterPip(ch.character_id),
+            },
+            [makePipIconSvg(doc), isThisCharInPip ? "IN PIP" : "PIP"]
+          ),
+        ])
+      : el("span", { class: "tech muted small", text: `#${ch.character_id}` });
+
     const cardChildren = [
       el("div", { class: "char-header" }, [
         el("div", {}, [
@@ -2266,45 +2497,50 @@ function renderCharacters(characters, pairings = []) {
             text: `${ch.solar_system_name || "Unknown System"} (${ch.solar_system_id || "--"}) · ${ch.ship_name || ch.ship_type || "No Ship"}`,
           }),
         ]),
-        el("span", { class: "tech muted small", text: `#${ch.character_id}` }),
+        headerRight,
       ]),
       alertRail,
       reflexBox,
       activityBox,
-      el("div", { class: "badge-row" }, badges),
+      el("div", { class: "badge-row char-badges" }, badges),
       el("div", { class: "metrics-grid" }, [
-        makeBar("Hull", `${fmtNum(hullRem, 0)} / ${fmtNum(hullHp, 0)}`, hullPct, hullTone),
+        makeBar("Hull", `${fmtNum(hullRem, 0)} / ${fmtNum(hullHp, 0)}`, hullPct, hullTone, doc),
         makeBar(
           "Fuel",
           `${fmtNum(ch.fuel, 1)} / ${fmtNum(ch.fuel_capacity, 1)}${
             fmtDurationMins(vitalsObj.fuel_minutes_left) ? ` (~${fmtDurationMins(vitalsObj.fuel_minutes_left)})` : ""
           }${Number(vitalsObj.fuel_offline || 0) > 0 ? ` (+${fmtNum(vitalsObj.fuel_offline, 0)} off)` : ""}`,
           fuelPct,
-          fuelTone
+          fuelTone,
+          doc
         ),
         makeBar(
           "Capacitor",
           `${fmtNum(ch.capacitor, 1)} / ${fmtNum(ch.capacitor_capacity, 1)}`,
           capPct,
-          capTone
+          capTone,
+          doc
         ),
         makeBar(
           "Power",
           `${fmtNum(ch.power_load, 2)} / ${fmtNum(ch.power_output, 2)} MW`,
           powerPct,
-          powerPct > 95 ? "warn" : ""
+          powerPct > 95 ? "warn" : "",
+          doc
         ),
         makeBar(
           "Cargo",
           `${fmtNum(ch.cargo_used, 2)} / ${fmtNum(ch.cargo_capacity, 1)} m³`,
           cargoPct,
-          cargoPct > 90 ? "warn" : ""
+          cargoPct > 90 ? "warn" : "",
+          doc
         ),
         makeBar(
           `Shell (${ch.shell_condition || "--"})`,
           shellVit !== null && shellVit !== undefined ? `${shellVit}%` : "--",
           shellVit || 0,
-          shellTone
+          shellTone,
+          doc
         ),
       ]),
       el("div", { class: "char-footer" }, [
@@ -2324,11 +2560,11 @@ function renderCharacters(characters, pairings = []) {
                     : (viewName || "IDLE").toUpperCase()
           } · SPEED ${fmtNum(ship.speed, 1)} / ${fmtNum(ship.max_speed, 1)} m/s · SEEN ${fmtUtc(ch.last_seen_at)}`,
         }),
-        el("div", { class: "badge-row" }, footerActions),
+        !pip ? el("div", { class: "badge-row" }, footerActions) : null,
       ]),
     ];
 
-    if (pairingErr && (!pairingErr.isCooldown || isCoolingDown)) {
+    if (!pip && pairingErr && (!pairingErr.isCooldown || isCoolingDown)) {
       cardChildren.push(
         el("div", {
           class: isCoolingDown ? "banner small" : "form-error small",
@@ -2338,7 +2574,7 @@ function renderCharacters(characters, pairings = []) {
       );
     }
 
-    if (isExpanded) {
+    if (!pip && isExpanded) {
       const detailSections = [];
 
       if (sectionsList.length) {
@@ -2537,7 +2773,198 @@ function renderCharacters(characters, pairings = []) {
     if (ch.connected && isActive && highestCharTier !== "black") {
       cardAttrs.style = `animation-delay: -${((Date.now() % 1800) / 1000).toFixed(3)}s`;
     }
-    grid.appendChild(el("article", cardAttrs, cardChildren));
+    return { card: el("article", cardAttrs, cardChildren), activityState: activity.state };
+}
+
+function renderPipWindow() {
+  if (!state.pip.win) return;
+  if (state.pip.win.closed) {
+    cleanupPipState();
+    return;
+  }
+
+  const pipWin = state.pip.win;
+  const doc = pipWin.document;
+  const d = (tag, attrs = {}, children = []) => createEl(doc, tag, attrs, children);
+
+  doc.body.className = state.pip.compact ? "pip-body pip-compact" : "pip-body";
+
+  const ov = state.overview || {};
+  const sortedCharacters = [...(ov.characters || [])].sort((a, b) =>
+    compareCharacterIds(a.character_id, b.character_id)
+  );
+  const pairingMap = new Map();
+  for (const p of ov.pairings || []) {
+    pairingMap.set(String(p.character_id), p);
+  }
+  const alertsMap = ov.alerts || {};
+
+  let targets = sortedCharacters;
+  if (state.pip.mode === "single" && state.pip.characterId) {
+    targets = sortedCharacters.filter(
+      (c) => String(c.character_id) === String(state.pip.characterId)
+    );
+  }
+
+  if (state.pip.mode === "single" && targets.length === 1) {
+    doc.title = `${targets[0].character_name} — Ghost Reaper PiP`;
+  } else {
+    doc.title = `Fleet Stats (${sortedCharacters.length}) — Ghost Reaper PiP`;
+  }
+
+  const prevScroll = pipWin.scrollY || 0;
+
+  const switcherChildren = [];
+  if (sortedCharacters.length > 1) {
+    switcherChildren.push(
+      d("button", {
+        class: `btn btn-ghost btn-xs pip-switch-btn${state.pip.mode === "all" ? " active" : ""}`,
+        type: "button",
+        text: "ALL",
+        onclick: () => {
+          state.pip.mode = "all";
+          state.pip.characterId = null;
+          renderPipWindow();
+          syncPipButtons();
+        },
+      })
+    );
+    for (const c of sortedCharacters) {
+      const isActiveChar =
+        state.pip.mode === "single" && String(state.pip.characterId) === String(c.character_id);
+      switcherChildren.push(
+        d("button", {
+          class: `btn btn-ghost btn-xs pip-switch-btn${isActiveChar ? " active" : ""}`,
+          type: "button",
+          text: c.character_name,
+          onclick: () => {
+            state.pip.mode = "single";
+            state.pip.characterId = String(c.character_id);
+            renderPipWindow();
+            syncPipButtons();
+          },
+        })
+      );
+    }
+  } else {
+    switcherChildren.push(
+      d("span", {
+        class: "tech muted small",
+        text: "GHOST REAPER · PIP",
+      })
+    );
+  }
+
+  const bar = d("div", { class: "pip-bar" }, [
+    d("div", { class: "pip-bar-left" }, [
+      d("span", {
+        class: `pip-stream-dot ${state.pip.streamState || "connecting"}`,
+        title: `Live stream: ${state.pip.streamState || "connecting"}`,
+      }),
+      d("div", { class: "pip-switcher" }, switcherChildren),
+    ]),
+    d("div", { class: "pip-bar-right" }, [
+      d("button", {
+        class: "btn btn-ghost btn-xs pip-switch-btn",
+        type: "button",
+        title: state.pip.compact ? "Show badges and footer telemetry" : "Hide badges and footer telemetry",
+        text: state.pip.compact ? "FULL" : "COMPACT",
+        onclick: () => {
+          state.pip.compact = !state.pip.compact;
+          localStorage.setItem("ghostReaperPipCompact", state.pip.compact ? "1" : "0");
+          renderPipWindow();
+        },
+      }),
+      d("button", {
+        class: "btn btn-ghost btn-xs pip-switch-btn",
+        type: "button",
+        title: "Focus main Ghost Reaper dashboard tab",
+        text: "TAB",
+        onclick: () => window.focus(),
+      }),
+      d("button", {
+        class: "btn btn-ghost btn-xs pip-switch-btn",
+        type: "button",
+        "aria-label": "Close PiP window",
+        title: "Close PiP window",
+        text: "✕",
+        onclick: () => closePipWindow(),
+      }),
+    ]),
+  ]);
+
+  const cardsWrap = d("div", { class: "pip-cards" });
+  if (!targets.length) {
+    const emptyChildren = [d("div", { text: "No matching pilot telemetry yet." })];
+    if (state.pip.mode === "single" && sortedCharacters.length > 0) {
+      emptyChildren.push(
+        d("button", {
+          class: "btn btn-xs",
+          type: "button",
+          text: "SHOW ALL PILOTS",
+          onclick: () => {
+            state.pip.mode = "all";
+            state.pip.characterId = null;
+            renderPipWindow();
+            syncPipButtons();
+          },
+        })
+      );
+    }
+    cardsWrap.appendChild(d("div", { class: "pip-empty" }, emptyChildren));
+  } else {
+    const ctx = { pairingMap, alertsMap };
+    for (const ch of targets) {
+      cardsWrap.appendChild(buildCharacterCard(ch, ctx, { doc, pip: true }).card);
+    }
+  }
+
+  doc.body.replaceChildren(bar, cardsWrap);
+  if (prevScroll > 0) {
+    try {
+      pipWin.scrollTo(0, prevScroll);
+    } catch {
+      // Ignore scroll restore errors.
+    }
+  }
+}
+
+function renderCharacters(characters, pairings = []) {
+  const grid = document.getElementById("charactersGrid");
+  const empty = document.getElementById("charactersEmpty");
+  const summaryEl = document.getElementById("charactersActivitySummary");
+  grid.replaceChildren();
+
+  if (!characters.length) {
+    if (summaryEl) summaryEl.textContent = "0 WORKING · 0 IDLE";
+    empty.classList.remove("hidden");
+    renderPipWindow();
+    syncPipButtons();
+    return;
+  }
+  empty.classList.add("hidden");
+
+  let workingCount = 0;
+  let idleCount = 0;
+  let offlineCount = 0;
+
+  const sortedCharacters = [...characters].sort((a, b) =>
+    compareCharacterIds(a.character_id, b.character_id)
+  );
+
+  const pairingMap = new Map();
+  for (const p of pairings) {
+    pairingMap.set(String(p.character_id), p);
+  }
+  const alertsMap = (state.overview && state.overview.alerts) || {};
+  const ctx = { pairingMap, alertsMap };
+
+  for (const ch of sortedCharacters) {
+    const { card, activityState } = buildCharacterCard(ch, ctx, { doc: document, pip: false });
+    if (activityState === "offline") offlineCount++;
+    else if (activityState === "idle") idleCount++;
+    else workingCount++;
+    grid.appendChild(card);
   }
 
   if (summaryEl) {
@@ -2545,6 +2972,9 @@ function renderCharacters(characters, pairings = []) {
     if (offlineCount > 0) parts.push(`${offlineCount} OFFLINE`);
     summaryEl.textContent = parts.join(" · ");
   }
+
+  renderPipWindow();
+  syncPipButtons();
 }
 
 function renderMemories() {
@@ -4004,6 +4434,13 @@ function setupTabs() {
 }
 
 function setupFormsAndControls() {
+  const fleetPipBtn = document.getElementById("fleetPipBtn");
+  if (fleetPipBtn) {
+    fleetPipBtn.addEventListener("click", toggleFleetPip);
+  }
+  syncPipButtons();
+  window.addEventListener("pagehide", closePipWindow);
+
   document.getElementById("pollNowBtn").addEventListener("click", async () => {
     const btn = document.getElementById("pollNowBtn");
     btn.disabled = true;
@@ -6121,6 +6558,8 @@ function connectSSE() {
     dot.className = "brand-mark live";
     status.className = "badge badge-ok";
     status.textContent = "LIVE STREAM";
+    state.pip.streamState = "live";
+    syncPipStreamIndicator();
     if (hasConnectedOnce) {
       scheduleSSERefresh("overview", loadOverview, 150);
       scheduleSSERefresh("runs", loadRuns, 150);
@@ -6222,6 +6661,8 @@ function connectSSE() {
     dot.className = "brand-mark error";
     status.className = "badge badge-warn";
     status.textContent = "RECONNECTING";
+    state.pip.streamState = "error";
+    syncPipStreamIndicator();
   };
 }
 

@@ -1522,3 +1522,53 @@ func TestHandleRunsRejectsWorkingDirOutsideWorkspace(t *testing.T) {
 		t.Fatalf("expected error response to mention working_dir, got %s", rec.Body.String())
 	}
 }
+
+func TestEmbeddedDashboardPipSupport(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "pip.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	srv := New(store, nil, NewBroker(), runner.NewManager(t.TempDir(), t.TempDir(), nil))
+	srv.SetAllowedPort(8787)
+
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / expected 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "fleetPipBtn") {
+		t.Fatalf("expected fleetPipBtn in index.html")
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/static/app.js", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /static/app.js expected 200, got %d", rec.Code)
+	}
+	appJS := rec.Body.String()
+	for _, marker := range []string{
+		"documentPictureInPicture",
+		"openPipWindow",
+		"buildCharacterCard",
+		"renderPipWindow",
+		"toggleCharacterPip",
+	} {
+		if !strings.Contains(appJS, marker) {
+			t.Fatalf("expected %q in embedded /static/app.js", marker)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLocalRequest(http.MethodGet, "/static/styles.css", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /static/styles.css expected 200, got %d", rec.Code)
+	}
+	stylesCSS := rec.Body.String()
+	for _, marker := range []string{".pip-body", ".pip-bar", ".char-pip-btn", ".pip-compact"} {
+		if !strings.Contains(stylesCSS, marker) {
+			t.Fatalf("expected %q in embedded /static/styles.css", marker)
+		}
+	}
+}
