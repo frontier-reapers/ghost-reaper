@@ -99,14 +99,14 @@ func TestLegacyMigrationAndIdempotentBackfill(t *testing.T) {
 			first_seen_at TEXT NOT NULL,
 			last_seen_at TEXT NOT NULL
 		);
-		INSERT INTO systems VALUES ('30020687', 'UV3|911', 'Plentiful', 4, 'Nominal', 1, 'Trace', '[]', 'Pilot01', '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z');
+		INSERT INTO systems VALUES ('30000001', 'SYS|001', 'Plentiful', 4, 'Nominal', 1, 'Trace', '[]', 'Pilot01', '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z');
 		INSERT INTO characters VALUES ('1', 'Pilot01', 1, '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z');
-		INSERT INTO stat_seen_orbitals VALUES ('1', '30020687', '9001', 'UV3|911 - S1', 'Sun', '2026-12-10T00:00:00Z');
-		INSERT INTO stat_seen_orbitals VALUES ('1', '30020687', '9002', 'UV3|911 - P1', 'Planet', '2026-12-10T00:00:00Z');
+		INSERT INTO stat_seen_orbitals VALUES ('1', '30000001', '9001', 'SYS|001 - S1', 'Sun', '2026-12-10T00:00:00Z');
+		INSERT INTO stat_seen_orbitals VALUES ('1', '30000001', '9002', 'SYS|001 - P1', 'Planet', '2026-12-10T00:00:00Z');
 		INSERT INTO stat_mining_logs (character_id, character_name, rock_type, ore_type, quantity, volume_m3, solar_system_id, solar_system_name, occurred_at)
-		VALUES ('1', 'Pilot01', 'Bloom', 'Bloom', 100, 10, '30020687', 'UV3|911', '2026-12-10T01:00:00Z');
+		VALUES ('1', 'Pilot01', 'Bloom', 'Bloom', 100, 10, '30000001', 'SYS|001', '2026-12-10T01:00:00Z');
 		INSERT INTO stat_npc_engagements (character_id, character_name, npc_ball_id, npc_type, damage_dealt, outcome, solar_system_id, solar_system_name, first_seen_at, last_seen_at)
-		VALUES ('1', 'Pilot01', '777', 'Mycena', 50, 'destroyed', '30020687', 'UV3|911', '2026-12-10T02:00:00Z', '2026-12-10T02:00:00Z');
+		VALUES ('1', 'Pilot01', '777', 'Mycena', 50, 'destroyed', '30000001', 'SYS|001', '2026-12-10T02:00:00Z', '2026-12-10T02:00:00Z');
 	`)
 	if err != nil {
 		t.Fatalf("seed legacy db: %v", err)
@@ -154,8 +154,8 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 	defer store.Close()
 
 	if err := store.UpsertSystem(map[string]any{
-		"solar_system_id":   "30020687",
-		"solar_system_name": "UV3|911",
+		"solar_system_id":   "30000001",
+		"solar_system_name": "SYS|001",
 		"region_name":       "LRT|C|71",
 		"spectral_class":    "M",
 		"resource_label":    "Plentiful",
@@ -163,9 +163,9 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 		t.Fatalf("UpsertSystem: %v", err)
 	}
 	if err := store.UpsertSystem(map[string]any{
-		"solar_system_id":   "30019794",
-		"solar_system_name": "J51|221",
-		"region_name":       "O0I|RC|L",
+		"solar_system_id":   "30000002",
+		"solar_system_name": "SYS|002",
+		"region_name":       "REG|001",
 		"spectral_class":    "K",
 		"infestation_index": 5,
 		"infestation_label": "Critical",
@@ -176,8 +176,8 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 	px1, py1, pz1 := 1000.0, 0.0, 0.0
 	px2, py2, pz2 := 500000.0, 0.0, 0.0
 	if _, err := store.UpsertOrbital(OrbitalInput{
-		SolarSystemID:   "30020687",
-		SolarSystemName: "UV3|911",
+		SolarSystemID:   "30000001",
+		SolarSystemName: "SYS|001",
 		OrbitalID:       "orb-1",
 		OrbitalName:     "Ossuary Mill",
 		OrbitalKind:     "Site",
@@ -189,8 +189,8 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 		t.Fatalf("UpsertOrbital 1: %v", err)
 	}
 	if _, err := store.UpsertOrbital(OrbitalInput{
-		SolarSystemID:   "30020687",
-		SolarSystemName: "UV3|911",
+		SolarSystemID:   "30000001",
+		SolarSystemName: "SYS|001",
 		OrbitalID:       "orb-2",
 		OrbitalName:     "Access Dock Alpha",
 		OrbitalKind:     "Docking Interaction Points",
@@ -206,15 +206,15 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 	}
 
 	// Verify nearest orbital resolution
-	nearID, nearName, found := store.ResolveNearestOrbital("30020687", 1200, 50, -10)
+	nearID, nearName, found := store.ResolveNearestOrbital("30000001", 1200, 50, -10)
 	if !found || nearID != "orb-1" || nearName != "Ossuary Mill" {
 		t.Fatalf("ResolveNearestOrbital got (%q, %q, %v), want orb-1", nearID, nearName, found)
 	}
 
 	// Operator safety override must NOT be overwritten by auto escalation
 	if _, err := store.UpsertOrbital(OrbitalInput{
-		SolarSystemID:   "30020687",
-		SolarSystemName: "UV3|911",
+		SolarSystemID:   "30000001",
+		SolarSystemName: "SYS|001",
 		OrbitalID:       "orb-2",
 		OrbitalName:     "Access Dock Alpha",
 		SafetyStatus:    "dangerous",
@@ -227,8 +227,8 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 	// Resources
 	for _, rName := range []string{"Bitumen", "Bloom", "Debris"} {
 		if _, err := store.UpsertResource(ResourceInput{
-			SolarSystemID:    "30020687",
-			SolarSystemName:  "UV3|911",
+			SolarSystemID:    "30000001",
+			SolarSystemName:  "SYS|001",
 			OrbitalID:        "orb-1",
 			OrbitalName:      "Ossuary Mill",
 			ResourceName:     rName,
@@ -241,8 +241,8 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 
 	// NPCs
 	if _, err := store.UpsertNPCSighting(NPCSightingInput{
-		SolarSystemID:   "30020687",
-		SolarSystemName: "UV3|911",
+		SolarSystemID:   "30000001",
+		SolarSystemName: "SYS|001",
 		OrbitalID:       "orb-1",
 		OrbitalName:     "Ossuary Mill",
 		NPCType:         "Ostler",
@@ -253,8 +253,8 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 		t.Fatalf("UpsertNPCSighting: %v", err)
 	}
 	if _, err := store.UpsertNPCSighting(NPCSightingInput{
-		SolarSystemID:   "30020687",
-		SolarSystemName: "UV3|911",
+		SolarSystemID:   "30000001",
+		SolarSystemName: "SYS|001",
 		OrbitalID:       "orb-2",
 		OrbitalName:     "Access Dock Alpha",
 		NPCType:         "Conservator Drone Miner",
@@ -267,13 +267,13 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 
 	// Rift (shared across characters)
 	riftRec, isNew, err := store.UpsertRift(RiftInput{
-		SolarSystemID:         "30020687",
-		SolarSystemName:       "UV3|911",
+		SolarSystemID:         "30000001",
+		SolarSystemName:       "SYS|001",
 		OrbitalID:             "orb-1",
 		OrbitalName:           "Ossuary Mill",
 		RiftID:                "rift-99",
 		RiftName:              "Unstable Spatial Rift",
-		DestinationSystemName: "J51|221",
+		DestinationSystemName: "SYS|002",
 		SeenBy:                "Pilot01",
 	})
 	if err != nil || !isNew || riftRec["status"] != "active" {
@@ -283,13 +283,13 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 	// Structures
 	if err := store.UpsertStructures([]map[string]any{
 		{
-			"structure_id": "9223372036854418277",
+			"structure_id": "9223372036800000002",
 			"name":         "Base Assembly",
 			"type_name":    "Assembly",
 			"orbital_id":   "orb-2",
 			"orbital_name": "Access Dock Alpha",
 		},
-	}, "Pilot01", true, "30020687", "UV3|911"); err != nil {
+	}, "Pilot01", true, "30000001", "SYS|001"); err != nil {
 		t.Fatalf("UpsertStructures: %v", err)
 	}
 

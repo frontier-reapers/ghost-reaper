@@ -269,8 +269,9 @@ def main() -> int:
         )
         if is_caustic:
             content += (
-                " WARNING: Caustic void system — DO NOT self_destruct "
-                "(known Cycle 8 Caustic character-bug hazard); shield & escalate."
+                " WARNING: Barren Caustic void system — check list_known_systems() for a clear "
+                "backward-hemisphere non-0.0 ly visited catch system first; if none is clear, escaping intact "
+                "requires a Locus (otherwise self_destruct -> respawn works cleanly in Cycle 8)."
             )
             tags.append("caustic")
         db.create_memory(

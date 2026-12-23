@@ -30,7 +30,7 @@ python3 .agents/skills/mining/scripts/mine_asteroid.py --character "<CHARACTER>"
 ## Verified Cycle 8 Refining Yields (`Emergency Processor`)
 
 - **`Pitch` → `Bitumen` (`recipe_id: 13`, per unit):** `498 kg Organics`, `156 kg Olivine`, `96 kg Water`, `54 kg Carbon`, `40 kg Iron sulfide`, `21 kg Carbon Dioxide`, `19 kg Light Volatiles`.
-- **`Prime Grist` → `Floe` (`23`, per unit):** `375 kg Water`, `154 kg Olivine`, `135 kg Organics` (loses `Adhesion`), `78 kg Light Volatiles`, `49 kg Pyroxene`, `39 kg Carbon Dioxide`, `17 kg Iron sulfide`.
+- **`Prime Grist` / `Grist` → `Floe` (`23`, per unit):** `375 kg Water`, `154 kg Olivine`, `135 kg Organics` (loses `Adhesion`), `78 kg Light Volatiles`, `49 kg Pyroxene`, `39 kg Carbon Dioxide`, `17 kg Iron sulfide`. *(Strata note: off-center `Bitumen` pockets sit around `(±80, 0, 0)`, while center `(0, 0, 0)` yields `Inkstone`, `Floe`, and `Brimstone`.)*
 - **`Basalt` (`20`, per unit):** `1,545 kg Pyroxene`, `1,107 kg Feldspar`, `152 kg Silica`, `60 kg Ilmenite` *(highest `Glass Formation` yield per unit)*.
 - **`Shocked Spar` → `Pyroxenite` (`18`, per unit):** `2,070 kg Pyroxene`, `467 kg Nickel-iron`, `211 kg Iron sulfide`, `161 kg Feldspar`, `153 kg Olivine` *(recipe lists `98 kg Silica`, though live `Shocked Spar` drops yielded those 5 outputs — verify actual yields from `collect_output`)*.
 - **`Bone` → `Inkstone` (`12`, per unit):** `1,346 kg Olivine`, `437 kg Pyroxene`, `365 kg Chromite-spinel` (`Resonance`), `142 kg Iron sulfide`, `134 kg Serpentine`, `96 kg Feldspar` (`Resonance` + `Glass Formation`), `49 kg Carbon`.

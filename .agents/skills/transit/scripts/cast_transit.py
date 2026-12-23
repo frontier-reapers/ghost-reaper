@@ -5,10 +5,14 @@ Supports:
   - In-system Sun-occlusion checks and automatic off-axis dogleg hops around Stars
     in small systems where a direct gate-to-gate Cast passes near the Sun.
   - Interstellar Torch Ejector (`deploy_cast`) Caustic-overshoot safety gates:
-    compares `get_cast_quote(..., lanterns=N).landing_spread` against the destination
-    system's bubble size (`get_map_info` `LS * 299,792,458 m`), blocks `0.0 ly`
-    Caustic-to-parent traps (`within_system: true`), and verifies `arrival`, `walled`,
-    `castable`, and thermal headroom before spending disposable cargo Cast Torches.
+    compares `get_cast_quote(..., lanterns=3).landing_spread` against the destination
+    system's bubble size (`get_map_info` `LS * 299,792,458 m`) using a conservative
+    default `0.20` spread ratio (covering observed `4-5x` tail landing offsets), checks
+    for intervening-star ray obstruction (`break_chance > 0` or `> 10x` clear-ray
+    `3.0e-6 * distance_m` baseline), warns on unvisited `get_map_info` `LS` placeholders,
+    blocks `0.0 ly` Caustic-to-parent traps (`within_system: true`), and verifies
+    `arrival`, `walled`, `castable`, thermal headroom, top-3 charged Torches, and
+    ship `Capacitor` recharge before spending disposable cargo Cast Torches.
 """
 
 from __future__ import annotations
@@ -32,6 +36,8 @@ sys.path.insert(0, str(PILOT_SCRIPTS))
 import aoo  # noqa: E402
 
 LS_METERS = 299_792_458.0
+LY_METERS = 9.4607304725808e15
+CLEAR_RAY_SPREAD_FRACTION = 3.0e-6
 _LS_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*LS\b", re.IGNORECASE)
 
 
@@ -97,12 +103,24 @@ def check_interstellar_safety(
     current_system_name: str | None = None,
     current_system_id: int | str | None = None,
     distance_ly: float | None = None,
-    max_spread_ratio: float = 0.50,
+    destination_visited: bool | None = None,
+    max_spread_ratio: float = 0.20,
     min_arrival: float = 1.0,
 ) -> dict[str, Any]:
     """Validate an interstellar cast quote against Caustic overshoot and cast gates."""
     reasons: list[str] = []
+    warnings: list[str] = []
     origin_caustic = is_caustic_system(current_system_name, current_system_id)
+
+    if destination_visited is None and isinstance(map_info, dict):
+        if "body" in map_info or "celestials" in map_info:
+            destination_visited = bool(map_info.get("body") or map_info.get("celestials"))
+
+    if destination_visited is False:
+        warnings.append(
+            "unvisited_destination_size_placeholder: get_map_info LS on unvisited systems "
+            "is an inflated placeholder and may shrink sharply on arrival"
+        )
 
     if origin_caustic and distance_ly is not None and distance_ly <= 0.05:
         reasons.append("caustic_zero_ly_trap")
@@ -119,6 +137,10 @@ def check_interstellar_safety(
     if arrival_val < min_arrival:
         reasons.append(f"low_arrival: {arrival_val:.5f} < {min_arrival:.5f}")
 
+    break_chance = quote.get("break_chance")
+    if isinstance(break_chance, (int, float)) and float(break_chance) > 0.0:
+        reasons.append(f"ray_obstructed: break_chance={float(break_chance):.3g} > 0")
+
     temp_k = float(quote.get("temperature_k") or 0.0)
     heat_k = float(quote.get("heat_k") or 0.0)
     heat_limit_k = float(quote.get("heat_limit_k") or 800.0)
@@ -130,6 +152,17 @@ def check_interstellar_safety(
     spread_raw = quote.get("landing_spread")
     spread_m = float(spread_raw) if spread_raw is not None else None
     spread_ratio: float | None = None
+
+    dist_m = float(quote.get("distance") or 0.0)
+    if dist_m <= 0.0 and distance_ly is not None and distance_ly > 0.1:
+        dist_m = float(distance_ly) * LY_METERS
+    if dist_m >= 1e15 and spread_m is not None:
+        clear_baseline = dist_m * CLEAR_RAY_SPREAD_FRACTION
+        if spread_m > 10.0 * clear_baseline:
+            reasons.append(
+                f"ray_obstructed_spread_anomaly: spread {spread_m/1e12:.2f} Tm is "
+                f"{spread_m/clear_baseline:.0f}x clear baseline"
+            )
 
     if bubble_m is None:
         reasons.append("missing_destination_size")
@@ -144,6 +177,9 @@ def check_interstellar_safety(
     return {
         "safe": len(reasons) == 0,
         "reasons": reasons,
+        "warnings": warnings,
+        "destination_visited": destination_visited,
+        "break_chance": break_chance,
         "spread_m": spread_m,
         "bubble_ls": size_ls,
         "bubble_m": bubble_m,
@@ -216,7 +252,16 @@ def pick_dogleg_waypoint(
             max(vnorm(vsub(start_pos, s["position"])), vnorm(vsub(end_pos, s["position"])))
             for s in suns
         )
-    offsets = [60e9, 120e9, 200e9, max(1.5 * max_sun_r, 80e9), max(2.5 * max_sun_r, 120e9), max(4.0 * max_sun_r, 160e9)]
+    offsets = [
+        60e9,
+        120e9,
+        200e9,
+        300e9,
+        500e9,
+        max(1.5 * max_sun_r, 80e9),
+        max(2.5 * max_sun_r, 120e9),
+        max(4.0 * max_sun_r, 160e9),
+    ]
     if extra_offset_gm:
         offsets.insert(0, extra_offset_gm * 1e9)
     dirs = [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]]
@@ -241,7 +286,11 @@ def pick_dogleg_waypoint(
                 for x in (i1 + i2)
             )
             min_clr = min(w1["d_min_m"] if w1 else 1e18, w2["d_min_m"] if w2 else 1e18, min_sun_wp)
-            candidates.append((0 if not has_dip else 1, -min_sun_wp, -min_clr, wp, w1, w2, min_sun_wp, has_dip))
+            total_dist = vnorm(vsub(wp, start_pos)) + vnorm(vsub(end_pos, wp))
+            tertiary = total_dist if not has_dip else -min_clr
+            candidates.append(
+                (0 if not has_dip else 1, 0 if min_clr >= 30e9 else 1, tertiary, wp, w1, w2, min_sun_wp, has_dip)
+            )
     candidates.sort(key=lambda c: (c[0], c[1], c[2]))
     best = candidates[0]
     return best[3], best[4], best[5], best[6], best[7]
@@ -828,7 +877,15 @@ def resolve_deploy_target(
 
     all_targets = list_all_cast_targets(char, program=program)
     if not any(str(t.get("target_id")) == str(target_id) for t in all_targets):
-        aoo.call("add_waypoint", {"system": target["name"]}, character=char, program=program)
+        try:
+            aoo.call("clear_route", {}, character=char, program=program)
+        except Exception:
+            pass
+        try:
+            aoo.call("add_waypoint", {"system": target["name"]}, character=char, program=program)
+        except Exception as exc:
+            if "WaypointAlreadySet" not in str(exc):
+                raise
 
     map_info = None
     try:
@@ -859,6 +916,7 @@ def run_quote_deploy(
         current_system_name=here.get("name"),
         current_system_id=here.get("id"),
         distance_ly=target.get("distance_ly"),
+        destination_visited=target.get("visited"),
         max_spread_ratio=max_spread_ratio,
         min_arrival=min_arrival,
     )
@@ -871,6 +929,31 @@ def run_quote_deploy(
     }
 
 
+def check_displacement_shield_clear(
+    char: str,
+    program: str | None = None,
+) -> tuple[bool, str | None]:
+    """Ensure Displacement Shield (99034) is neither active nor in ~70 s spin-down cooldown.
+
+    Firing deploy_cast while list_abilities().cooldown is True fizzles the aperture
+    ('The Cast Torch formation fizzled: The Displacement Shield holds this ship still')
+    and permanently expends the laid cargo Cast Torches.
+    """
+    try:
+        abilities = aoo.call("list_abilities", {}, character=char, program=program)
+    except Exception:
+        return True, None
+    for mod in abilities.get("modules") or []:
+        tid = int(mod.get("type_id") or 0)
+        name = str(mod.get("name") or "").lower()
+        if tid == 99034 or "displacement shield" in name:
+            if mod.get("active"):
+                return False, "displacement_shield_active"
+            if mod.get("cooldown"):
+                return False, "displacement_shield_cooldown"
+    return True, None
+
+
 def run_deploy_cast(
     char: str,
     system_name: str,
@@ -881,9 +964,21 @@ def run_deploy_cast(
     force: bool,
     program: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    if int(lanterns) != 3:
+        return 2, {
+            "status": "refused_invalid_kit",
+            "error": "deploy_cast requires lanterns=3 (game rejects any other count with not_the_kit)",
+        }
+
     report = run_quote_deploy(char, system_name, lanterns, max_spread_ratio, min_arrival, program=program)
     if not report["safety"]["safe"] and not force:
         report["status"] = "refused_safety_gate"
+        return 2, report
+
+    shield_ok, shield_reason = check_displacement_shield_clear(char, program=program)
+    if not shield_ok:
+        report["status"] = "refused_displacement_shield"
+        report["shield_blocker"] = shield_reason
         return 2, report
 
     target_id = str(report["target"]["id"])
@@ -897,11 +992,22 @@ def run_deploy_cast(
                 break
 
     charged = aoo.call("charge_torches", {}, character=char, program=program)
-    lantern_ids = [t["item_id"] for t in charged.get("torches") or []][:lanterns]
     report["charge_torches"] = charged
+    charged_candidates = [
+        t for t in (charged.get("torches") or [])
+        if isinstance(t, dict) and float(t.get("charge") or 0.0) > 0.0
+    ]
+    charged_candidates.sort(key=lambda t: float(t.get("charge") or 0.0), reverse=True)
+    lantern_ids = [t["item_id"] for t in charged_candidates[: int(lanterns)]]
+    report["selected_lantern_ids"] = lantern_ids
+    if len(lantern_ids) < int(lanterns):
+        report["status"] = "refused_insufficient_charged_torches"
+        return 2, report
 
+    time.sleep(2.0)
     deadline = time.time() + charge_wait_s
     quote = report["quote"]
+    cap_ready = False
     while time.time() < deadline:
         quote = aoo.call(
             "get_cast_quote",
@@ -909,11 +1015,17 @@ def run_deploy_cast(
             character=char,
             program=program,
         )
+        vitals = aoo.call("get_vitals", {}, character=char, program=program)
         need = float(quote.get("charge_need") or 0.0)
         held = float(quote.get("charge_held") or 0.0)
-        if quote.get("castable") and held >= need + 15.0:
+        ship_cap = float((vitals or {}).get("capacitor") or 0.0)
+        if quote.get("castable") and held >= need + 10.0 and ship_cap >= need + 10.0:
+            cap_ready = True
             break
         time.sleep(5.0)
+    if not cap_ready:
+        report["status"] = "refused_cap_recharge_timeout"
+        return 2, report
 
     map_info = None
     try:
@@ -926,6 +1038,7 @@ def run_deploy_cast(
         current_system_name=report["origin"].get("name"),
         current_system_id=report["origin"].get("id"),
         distance_ly=report["target"].get("distance_ly"),
+        destination_visited=report["target"].get("visited"),
         max_spread_ratio=max_spread_ratio,
         min_arrival=min_arrival,
     )
@@ -982,8 +1095,9 @@ def run_deploy_cast(
     if is_caustic_system(arrived_name, arrived_sys_id):
         report["status"] = "caustic_landing"
         report["warning"] = (
-            "Landed in a barren Caustic void! DO NOT self_destruct (known Cycle 8 Caustic character-bug hazard). "
-            "Top off fuel, load-shed, raise Displacement Shield, and preserve remaining Cast Torches."
+            "Landed in a barren Caustic void! First sweep list_known_systems() for a clear backward-hemisphere "
+            "non-0.0 ly visited system (break_chance=None, spread <= 0.20x real bubble); if none is clear, shield & "
+            "preserve Torches for a Locus catch gate, or self_destruct -> sever_connection -> respawn_at works cleanly in Cycle 8."
         )
         return 1, report
     if str(arrived_sys_id) == target_id:
@@ -1065,13 +1179,13 @@ def main() -> int:
     p_qd = sub.add_parser("quote-deploy", help="Read-only Torch Ejector quote with Caustic bubble-size safety gate.")
     p_qd.add_argument("--system", required=True, help="Destination solar system name")
     p_qd.add_argument("--lanterns", type=int, default=3)
-    p_qd.add_argument("--max-spread-ratio", type=float, default=0.50)
+    p_qd.add_argument("--max-spread-ratio", type=float, default=0.20)
     p_qd.add_argument("--min-arrival", type=float, default=1.0)
 
     p_dc = sub.add_parser("deploy-cast", help="Guarded Torch Ejector interstellar cast (refuses unsafe spread).")
     p_dc.add_argument("--system", required=True, help="Destination solar system name")
     p_dc.add_argument("--lanterns", type=int, default=3)
-    p_dc.add_argument("--max-spread-ratio", type=float, default=0.50)
+    p_dc.add_argument("--max-spread-ratio", type=float, default=0.20)
     p_dc.add_argument("--min-arrival", type=float, default=1.0)
     p_dc.add_argument("--charge-wait", type=int, default=180)
     p_dc.add_argument("--force", action="store_true", help="Bypass Caustic/spread safety gate (operator override only)")

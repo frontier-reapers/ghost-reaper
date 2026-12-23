@@ -22,8 +22,8 @@ func TestCharacterUpsertAndDisconnect(t *testing.T) {
 		"character_name": "Pilot01",
 		"connected":      true,
 		"ship": map[string]any{
-			"ship_item_id": "9223372036838449609",
-			"ship_name":    "Assembly #W5-LC5X",
+			"ship_item_id": "9223372036800000001",
+			"ship_name":    "Assembly #AA-0001",
 			"type_name":    "Assembly",
 			"in_space":     true,
 			"berthed":      false,
@@ -51,7 +51,7 @@ func TestCharacterUpsertAndDisconnect(t *testing.T) {
 	if len(chars) != 1 {
 		t.Fatalf("expected 1 character, got %d", len(chars))
 	}
-	if chars[0]["ship_item_id"] != "9223372036838449609" {
+	if chars[0]["ship_item_id"] != "9223372036800000001" {
 		t.Fatalf("64-bit ship_item_id truncated: %v", chars[0]["ship_item_id"])
 	}
 	if chars[0]["hostiles_count"] != 1 {
@@ -225,9 +225,9 @@ func TestListCharactersSortedByCharacterID(t *testing.T) {
 		name      string
 		connected bool
 	}{
-		{"2112000148", "PilotD", true},
+		{"1000000148", "PilotD", true},
 		{"10", "PilotB", false},
-		{"2112000147", "PilotC", false},
+		{"1000000147", "PilotC", false},
 		{"9", "PilotA", true},
 	}
 	for _, tc := range inputs {
@@ -242,18 +242,18 @@ func TestListCharactersSortedByCharacterID(t *testing.T) {
 
 	// Updating the highest ID more recently must not change character order.
 	if err := store.UpsertCharacterState(map[string]any{
-		"character_id":   "2112000148",
+		"character_id":   "1000000148",
 		"character_name": "PilotD",
 		"connected":      true,
 	}); err != nil {
-		t.Fatalf("re-upsert 2112000148: %v", err)
+		t.Fatalf("re-upsert 1000000148: %v", err)
 	}
 
 	chars, err := store.ListCharacters()
 	if err != nil {
 		t.Fatalf("list characters: %v", err)
 	}
-	want := []string{"9", "10", "2112000147", "2112000148"}
+	want := []string{"9", "10", "1000000147", "1000000148"}
 	if len(chars) != len(want) {
 		t.Fatalf("expected %d characters, got %d", len(want), len(chars))
 	}
@@ -291,7 +291,7 @@ func TestIsHostileShipCycle8(t *testing.T) {
 	defer store.Close()
 
 	if err := store.UpsertCharacterState(map[string]any{
-		"character_id":   "2112000148",
+		"character_id":   "1000000148",
 		"character_name": "Cycle8Pilot",
 		"connected":      true,
 		"ships": map[string]any{
@@ -357,7 +357,7 @@ func TestSetCharacterActivityAndPreservation(t *testing.T) {
 			updated_at TEXT NOT NULL
 		);
 		INSERT INTO characters (character_id, character_name, connected, last_seen_at, updated_at)
-		VALUES ('2112000148', 'Pilot01', 1, '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z');
+		VALUES ('1000000148', 'Pilot01', 1, '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z');
 	`)
 	_ = rawConn.Close()
 	if err != nil {
@@ -395,7 +395,7 @@ func TestSetCharacterActivityAndPreservation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetCharacterActivity working: %v", err)
 	}
-	if res["character_id"] != "2112000148" || res["activity_status"] != "working" || res["activity_source"] != "agent" {
+	if res["character_id"] != "1000000148" || res["activity_status"] != "working" || res["activity_source"] != "agent" {
 		t.Fatalf("unexpected activity result: %+v", res)
 	}
 	if res["activity_updated_at"] == nil {
@@ -404,10 +404,10 @@ func TestSetCharacterActivityAndPreservation(t *testing.T) {
 
 	// Live telemetry UpsertCharacterState must preserve explicit activity_* columns
 	if err := store.UpsertCharacterState(map[string]any{
-		"character_id":   "2112000148",
+		"character_id":   "1000000148",
 		"character_name": "Pilot01",
 		"connected":      true,
-		"system":         map[string]any{"solar_system_id": 30020687, "solar_system_name": "UV3|911"},
+		"system":         map[string]any{"solar_system_id": 30000001, "solar_system_name": "SYS|001"},
 	}); err != nil {
 		t.Fatalf("UpsertCharacterState: %v", err)
 	}
@@ -420,7 +420,7 @@ func TestSetCharacterActivityAndPreservation(t *testing.T) {
 	}
 
 	// Set idle by character_id
-	idleRes, err := store.SetCharacterActivity("2112000148", "idle", "Waiting for fuel resupply", "operator")
+	idleRes, err := store.SetCharacterActivity("1000000148", "idle", "Waiting for fuel resupply", "operator")
 	if err != nil {
 		t.Fatalf("SetCharacterActivity idle: %v", err)
 	}
@@ -429,7 +429,7 @@ func TestSetCharacterActivityAndPreservation(t *testing.T) {
 	}
 
 	// Clear activity
-	clrRes, err := store.SetCharacterActivity("2112000148", "clear", "", "")
+	clrRes, err := store.SetCharacterActivity("1000000148", "clear", "", "")
 	if err != nil {
 		t.Fatalf("SetCharacterActivity clear: %v", err)
 	}

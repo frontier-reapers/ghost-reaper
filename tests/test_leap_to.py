@@ -89,7 +89,7 @@ def test_leap_to_aborts_preflight_without_moving_when_boosters_missing(monkeypat
     res = leap_to.leap_to(
         character="Tester",
         program="ghost-reaper",
-        ball_id="9223372036830685671",
+        ball_id="9223372036800000001",
         xyz=None,
         stop_distance=5000.0,
         final_distance=250.0,
@@ -134,7 +134,7 @@ def test_leap_to_short_distance_allows_final_fly_to_without_boosters(monkeypatch
     res = leap_to.leap_to(
         character="Tester",
         program="ghost-reaper",
-        ball_id="9223372036841708217",
+        ball_id="9223372036800000002",
         xyz=None,
         stop_distance=5000.0,
         final_distance=500.0,
@@ -157,7 +157,7 @@ def test_main_returns_exit_code_2_on_preflight_failure(
         leap_to,
         "leap_to",
         lambda **kw: {
-            "target_ball_id": "9223372036830685671",
+            "target_ball_id": "9223372036800000001",
             "target_xyz": None,
             "leaps_used": 0,
             "final_distance_m": 48000.0,
@@ -166,7 +166,7 @@ def test_main_returns_exit_code_2_on_preflight_failure(
             "abort_reason": "missing_leap_boosters: Leap is online but 0 Leap Boosters are fitted",
         },
     )
-    monkeypatch.setattr(sys, "argv", ["leap_to.py", "--ball-id", "9223372036830685671"])
+    monkeypatch.setattr(sys, "argv", ["leap_to.py", "--ball-id", "9223372036800000001"])
 
     rc = leap_to.main()
     captured = capsys.readouterr()
@@ -216,9 +216,9 @@ def test_leap_to_sets_timeout_abort_reason_when_deadline_expires(monkeypatch: py
     monkeypatch.setattr(leap_to, "_c", fake_c)
 
     res = leap_to.leap_to(
-        character="Scetrov",
+        character="Pilot01",
         program="ghost-reaper",
-        ball_id="9223372036846203427",
+        ball_id="9223372036800000003",
         xyz=None,
         stop_distance=5000.0,
         final_distance=1000.0,

@@ -102,7 +102,8 @@ Avoid schema/argument retries by checking these exact parameter names:
 | `list_fit_spots` / `list_exterior_spots` | `item_id` (plus `tipped` on `list_fit_spots`) | Passing `type_id` instead of cargo `item_id`, or `tip` instead of `tipped` |
 | `fly_to` | `ball_id`, `distance` (or `ball_id=0, x, y, z`) | Passing `stop_distance` instead of `distance` |
 | `list_cast_targets` | optional `offset` (60/page when `truncated` is true) | Ignoring pagination in crowded systems |
-| `cast_plot` (open-space hop) | `target_id=0`, `distance`, optional `x`, `y`, `z` (omitted = current heading) | Omitting `target_id=0` or passing coordinates as a list |
+| `get_direction` | `ball_id` | Passing `target_id` instead of `ball_id` |
+| `cast_plot` (open-space hop) | `target_id=0`, `distance`, optional absolute world coords `x`, `y`, `z` (omitted = current heading) | Omitting `target_id=0`, passing coordinates as a list, or passing unit vectors (aims at `(0,0,0)` — the Sun!) |
 | `memory.py update` | `--id <ID>` (plus fields) | Passing the ID positionally instead of `--id` |
 | `set_flight_input` | `pitch, yaw, roll, horizontal_strafe, vertical_strafe, brake` | Passing `forward` / `strafe` / `vertical` |
 | `look_around` | `directions: "six"` or `"all"` | Passing `"ahead"` |

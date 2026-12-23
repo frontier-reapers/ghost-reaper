@@ -80,7 +80,7 @@ When a hull is heavily damaged, thermally trapped, or stuck on a bad state (e.g.
 2. **Detach the section intact:**
    - Record `get_ship_state().position` first.
    - Call `detach_section(section_id=<SEC_ID>, connector_id=<CONN_ID>, confirm=true)`. All fitted modules and bay contents stay attached to the detached `Assembly`.
-   - Call `list_ships()` to capture the detached assembly's `ball_id` and name (e.g., `Assembly #9R-IR4W`, owned by you).
+   - Call `list_ships()` to capture the detached assembly's `ball_id` and name (e.g., `Assembly #AA-0001`, owned by you).
 3. **Log coordinates in `MemoryDB` and expedition log:**
    - `python .agents/skills/pilot/scripts/memory.py add --category intel --key "storage:<SYSTEM>:<LABEL>" --title "..." --content "pos=[x,y,z], ball_id=..., inventory: ..."`
 4. **Reset cleanly:**

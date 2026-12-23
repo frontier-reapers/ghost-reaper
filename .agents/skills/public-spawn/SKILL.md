@@ -33,7 +33,7 @@ Choosing **Public Spawn** (`method: "Public Spawn"`, `method_index: 0`) places y
    python .agents/skills/pilot/scripts/memory.py list --category intel --q "hazard"
    python .agents/skills/pilot/scripts/intel.py list orbitals --safety dangerous
    ```
-   Select an `available: true` **`Public Spawn`** (`method_index: 0`). Prefer cooler systems such as **`J51|221`** (`30019794`, `Crèche III`, `~277–470 K` exterior) or **`GES|V11`** (`30020687`, `Crèche III`, `~492 K` exterior) over high-flux stars such as **`F5K|221`** (`30019815`, `Crèche II`, `746.6 K` sunlight outside shade).
+   Select an `available: true` **`Public Spawn`** (`method_index: 0`). Prefer cooler `Crèche III` systems (`~277–492 K` exterior) over high-flux `Crèche II` stars (`~747 K` sunlight outside shade); check `intel.py` / `MemoryDB` before picking.
 2. **Power up & restore flight control immediately:**
    - Run `python .agents/skills/pilot/scripts/power_up.py --character "<CHARACTER>"` (sets ship power ON, loads `Chipped Lens` into `Cutting Laser`).
    - Call `open_view(view="inflight")` and zero all 6 `set_flight_input` axes (`pitch`, `yaw`, `roll`, `vertical_strafe`, `horizontal_strafe`, `brake`).
@@ -139,7 +139,7 @@ Installing `Leap` + `2× Leap Booster` completes `install_leap_drive` (`3 / 44`)
 ## 7. Step 5 — Exterior `Access Dock`, `Gravity Sensor`, Salvage & Handoff to `explore`
 
 1. **Thermal & threat triage outside `Creche 01`:**
-   - Immediately check `get_temperature()` and `list_ships()`. Inside `Creche 01` and near the exit mouth, `external` is `2.7 K` (`frozen`); farther out in open sunlight, `external` rises to system ambient (`277 K` in `J51|221`, `~492 K` in `GES|V11`, `~747 K` in `F5K|221`). Move to `Access Dock` / `Abandoned Synod Hauler 01` shade if `>= 450 K`, and enforce `0` hostiles before looting.
+   - Immediately check `get_temperature()` and `list_ships()`. Inside `Creche 01` and near the exit mouth, `external` is `2.7 K` (`frozen`); farther out in open sunlight, `external` rises to system ambient (`~277–492 K` in cooler `Crèche III` systems, up to `~747 K` in hotter `Crèche II` systems). Move to `Access Dock` / `Abandoned Synod Hauler 01` shade if `>= 450 K`, and enforce `0` hostiles before looting.
 2. **Complete `dock_and_take_sensor` (`5 / 44`):**
    - Fly to the marked exterior `Access Dock` (`type_id: 95676`, `~2.1 km` outside the mouth beside `Abandoned Synod Hauler 01`), dock, refuel, and take all:
      ```bash
@@ -152,22 +152,22 @@ Installing `Leap` + `2× Leap Booster` completes `install_leap_drive` (`3 / 44`)
 3. **Exterior Salvage (`cut_and_refine_debris`) & Handoff to `explore`:**
    - `cut_and_refine_debris` points to an exterior wreck/salvage cluster (`~28 km` from mouth, reachable in `1` Leap once past the scrambler): `Abandoned Synod Hauler 01` (`88450`), a second `Access Dock` (`95676`), `Salvageable Debris` / `Salvageable Section`, `Debris` (`99014`), and `Mummified Corpse` (`88765`).
    - Always check `list_ships()` for hostiles (`0`-hostile gate), mine `50 × Debris` + `Brimstone` (`Chromite-spinel`), craft a spare **`M-Lens` (`recipe_id: 112`)** before your starter `Chipped Lens` expires, and follow the **`explore` skill** (`.agents/skills/explore/SKILL.md`) to build `Cast Vector Controller` (`316`) + `Lantern` (`315`) + `Mass Displacement Shield` (`342`).
-   - **Sibling `Supply Dock` & `Directional Scanner` notes (`G.J7B.S31`):** If a `Supply Dock` (`97523`) stalls at `~9 m` with `"That port is held by another ship"`, dock at a sibling `Supply Dock` on the `Supply Station` (`list_nearby(..., group_ids=[5135])`) to loot `1× Displacement Shield` + `1× Anchor` and refuel `D-Fuel`. `Directional Scanner` (`95322`, `recipe_id: 87`) is an **exterior** module that auto-links to `Gravity Sensor`.
+   - **Sibling `Supply Dock` & `Directional Scanner` notes (observed):** If a `Supply Dock` (`97523`) stalls at `~9 m` with `"That port is held by another ship"`, dock at a sibling `Supply Dock` on the `Supply Station` (`list_nearby(..., group_ids=[5135])`) to loot `1× Displacement Shield` + `1× Anchor` and refuel `D-Fuel`. `Directional Scanner` (`95322`, `recipe_id: 87`) is an **exterior** module that auto-links to `Gravity Sensor`.
    - Periodically run `sync_galactic_intel.py` and `trilaterate.py snapshot` at non-coplanar exterior vantage points.
 
 ---
 
 ## 8. Empirical Public Spawn Field Notes (Cycle 8 `liminality`)
 
-### Run #1 (`J51|221`, `30019794`, `Crèche III` Public Spawn — `Scetrov00000001`)
-- **Respawn & Initial State:** `self_destruct` from `GES|V11` → `death_screen` (`21 s`) → `sever_connection()` → `respawn_at(30019794, spawn_index=0, method_index=0)` spawned `Assembly #AM-ADQG` (`Exclave General Root 04`, `99225`, `max_speed: 45.0 m/s`, `radius: 8.03 m`, `499.46` fuel, `12.3 m³` cargo with `1× Chipped Lens`, `external: 2.7 K`, `internal: 183.4 K`, `warp_scrambled: true`). Because `Scetrov00000001` was an existing character, `list_objectives()` initially returned `0 / 0` and `list_markers()` returned `[]` until `restart_tutorial()` activated `44` objectives (`0 / 44`).
+### Run #1 (`Crèche III` Public Spawn — existing character)
+- **Respawn & Initial State:** `self_destruct` from prior system → `death_screen` (`21 s`) → `sever_connection()` → `respawn_at(<SYSTEM_ID>, spawn_index=0, method_index=0)` spawned a starter Root `Assembly` (`Exclave General Root 04`, `99225`, `max_speed: 45.0 m/s`, `radius: 8.03 m`, `499.46` fuel, `12.3 m³` cargo with `1× Chipped Lens`, `external: 2.7 K`, `internal: 183.4 K`, `warp_scrambled: true`). Because this was an existing character, `list_objectives()` initially returned `0 / 0` and `list_markers()` returned `[]` until `restart_tutorial()` activated `44` objectives (`0 / 44`).
 - **Interior Path (`pilot_your_ship`, `0 → 1 / 44`):**
   - Beacon #1 (`651.6 m` surface / `1,159.6 m` centre) → `arrived` `16.8 s` (`30.6 m`).
   - Beacon #2 (`2,346.0 m` surface) → `arrived` `60.1 s` (`14.4 m`).
   - Beacon #3 (`1,470.8 m` surface) → `arrived` `35.7 s` (`23.0 m`), completing `pilot_your_ship` and revealing 7 Keeper `Assembly` hulls + neutral `Silphid` (`group_id: 5130`, `57.5 m/s`).
 - **Companion Merge & Rotation Finding (`merge_with_creation`, `1 → 2 / 44`):**
-  - Approached `Assembly #4N-6IQW` (`1,424.0 m`, `35.2 s`) and merged via `connect` ports `Root:6 (y-)` ↔ `Extension:2 (up)` (`Attempt 1`, `23.0 s`, `gap: 28.2 m`, `tilt: 0.1°`, `sections: 2`, `modules: 20`, `cargo: 362.1 m³`, `shed_section_ids: []`).
-  - **Root cause of offline boosters/thrusters:** Merging `Exclave Mobility Extension 01` via its `up` port (`:2`) onto Root's `y-` (`:6`) rotated the extension `90°`, causing `Leap Booster`s and pre-fitted `Thruster`s on local `facing: "y-"` to bounce `online: false`. Relocating both `Leap Booster`s and both `Thruster`s onto `facing: "down"` of `1000000124368` kept all `4` modules `online: true` (`load: 0.17 / 1.81 MW`) and raised `max_speed` from **`45.0 m/s` to `77.70 m/s`**, completing `install_leap_drive` (`2 → 3 / 44`).
+  - Approached companion `Assembly` (`1,424.0 m`, `35.2 s`) and merged via `connect` ports `Root:6 (y-)` ↔ `Extension:2 (up)` (`Attempt 1`, `23.0 s`, `gap: 28.2 m`, `tilt: 0.1°`, `sections: 2`, `modules: 20`, `cargo: 362.1 m³`, `shed_section_ids: []`).
+  - **Root cause of offline boosters/thrusters:** Merging `Exclave Mobility Extension 01` via its `up` port (`:2`) onto Root's `y-` (`:6`) rotated the extension `90°`, causing `Leap Booster`s and pre-fitted `Thruster`s on local `facing: "y-"` to bounce `online: false`. Relocating both `Leap Booster`s and both `Thruster`s onto `facing: "down"` of the extension section kept all `4` modules `online: true` (`load: 0.17 / 1.81 MW`) and raised `max_speed` from **`45.0 m/s` to `77.70 m/s`**, completing `install_leap_drive` (`2 → 3 / 44`).
   - Also fixed `dock_assembly.py` `_normalize_lanes` to read `entry.get("kind")` (`"connect"` / `"dock"` / `"quay"`) before `"name"`/`"lane"`.
 - **Fueling Dock & Exit (`leave_creche`, `3 → 4 / 44`):**
   - `Fueling Dock` (`97524`, `2,128 m`) docked on `--lane quay` (`gap: 23.3 m`, `tilt: 0.1°`), refueled to `498.8 / 499.5`, and returned `no_hold` on `list_dock_hold`.

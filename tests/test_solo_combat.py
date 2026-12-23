@@ -62,7 +62,7 @@ def test_solo_combat_broadside_aligns_fires_zero_lead_and_clears(monkeypatch: py
     monkeypatch.setattr(solo_combat.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(solo_combat.time, "sleep", clock.sleep)
 
-    target_id = "9223372036829044847"
+    target_id = "9223372036800000001"
     target_alive = True
     steered_x_plus = False
     fire_vectors: list[tuple[float, float, float]] = []
@@ -253,7 +253,7 @@ def test_solo_combat_uses_thermal_salve_at_470k_and_gates_initial_tdot(monkeypat
     monkeypatch.setattr(solo_combat.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(solo_combat.time, "sleep", clock.sleep)
 
-    target_id = "9223372036845247779"
+    target_id = "9223372036800000002"
     alive = True
     salve_used = False
     dots_seen: list[float] = []
@@ -372,7 +372,7 @@ def test_defend_run_evade_releases_active_leap_and_retries_on_leap_engaged(monke
 
     monkeypatch.setattr(defend, "_c", fake_c1)
     res1 = defend._run_evade(
-        character="Scetrov",
+        character="Pilot01",
         program="ghost-reaper",
         cli=None,
         leap_id=9001,
@@ -415,7 +415,7 @@ def test_defend_run_evade_releases_active_leap_and_retries_on_leap_engaged(monke
 
     monkeypatch.setattr(defend, "_c", fake_c2)
     res2 = defend._run_evade(
-        character="Scetrov",
+        character="Pilot01",
         program="ghost-reaper",
         cli=None,
         leap_id=9001,

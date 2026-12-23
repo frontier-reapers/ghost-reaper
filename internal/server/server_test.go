@@ -874,8 +874,8 @@ func TestGalacticIntelAPI(t *testing.T) {
 	defer store.Close()
 
 	if err := store.UpsertSystem(map[string]any{
-		"solar_system_id":   "30020687",
-		"solar_system_name": "UV3|911",
+		"solar_system_id":   "30000001",
+		"solar_system_name": "SYS|001",
 		"resource_label":    "Plentiful",
 	}, "Pilot01"); err != nil {
 		t.Fatalf("UpsertSystem: %v", err)
@@ -904,13 +904,13 @@ func TestGalacticIntelAPI(t *testing.T) {
 		path string
 		body string
 	}{
-		{"/api/intel/orbitals", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","orbital_kind":"Site","safety_status":"caution","safety_notes":"Guarded site"}`},
-		{"/api/intel/resources", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","resource_name":"Bitumen","resource_category":"crude","seen_by":"Pilot01"}`},
-		{"/api/intel/resources", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","resource_name":"Bloom","resource_category":"ore","seen_by":"Pilot01"}`},
-		{"/api/intel/resources", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","resource_name":"Debris","resource_category":"salvage","seen_by":"Pilot02"}`},
-		{"/api/intel/npcs", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","npc_type":"Ostler","attacked_player":true,"seen_by":"Pilot01"}`},
-		{"/api/intel/rifts", `{"solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","rift_id":"rift-1","rift_name":"Unstable Rift","destination_system_name":"J51|221","seen_by":"Pilot01"}`},
-		{"/api/intel/structures", `{"structure_id":"9223372036854418277","name":"Base Assembly","type_name":"Assembly","solar_system_id":"30020687","orbital_id":"orb-a","orbital_name":"Ossuary Mill","is_owned":true}`},
+		{"/api/intel/orbitals", `{"solar_system_id":"30000001","orbital_id":"orb-a","orbital_name":"Ossuary Mill","orbital_kind":"Site","safety_status":"caution","safety_notes":"Guarded site"}`},
+		{"/api/intel/resources", `{"solar_system_id":"30000001","orbital_id":"orb-a","orbital_name":"Ossuary Mill","resource_name":"Bitumen","resource_category":"crude","seen_by":"Pilot01"}`},
+		{"/api/intel/resources", `{"solar_system_id":"30000001","orbital_id":"orb-a","orbital_name":"Ossuary Mill","resource_name":"Bloom","resource_category":"ore","seen_by":"Pilot01"}`},
+		{"/api/intel/resources", `{"solar_system_id":"30000001","orbital_id":"orb-a","orbital_name":"Ossuary Mill","resource_name":"Debris","resource_category":"salvage","seen_by":"Pilot02"}`},
+		{"/api/intel/npcs", `{"solar_system_id":"30000001","orbital_id":"orb-a","orbital_name":"Ossuary Mill","npc_type":"Ostler","attacked_player":true,"seen_by":"Pilot01"}`},
+		{"/api/intel/rifts", `{"solar_system_id":"30000001","orbital_id":"orb-a","orbital_name":"Ossuary Mill","rift_id":"rift-1","rift_name":"Unstable Rift","destination_system_name":"SYS|002","seen_by":"Pilot01"}`},
+		{"/api/intel/structures", `{"structure_id":"9223372036800000002","name":"Base Assembly","type_name":"Assembly","solar_system_id":"30000001","orbital_id":"orb-a","orbital_name":"Ossuary Mill","is_owned":true}`},
 	} {
 		req = newLocalRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
 		rec = httptest.NewRecorder()
@@ -1075,10 +1075,10 @@ func TestCharacterActivityAPIAndAssets(t *testing.T) {
 	defer store.Close()
 
 	if err := store.UpsertCharacterState(map[string]any{
-		"character_id":   "2112000148",
+		"character_id":   "1000000148",
 		"character_name": "Pilot01",
 		"connected":      true,
-		"system":         map[string]any{"solar_system_id": 30020687, "solar_system_name": "UV3|911"},
+		"system":         map[string]any{"solar_system_id": 30000001, "solar_system_name": "SYS|001"},
 	}); err != nil {
 		t.Fatalf("UpsertCharacterState: %v", err)
 	}
@@ -1164,7 +1164,7 @@ func TestCharacterActivityAPIAndAssets(t *testing.T) {
 	}
 
 	// DELETE clears activity back to auto-detect
-	req = newLocalRequest(http.MethodDelete, "/api/characters/2112000148/activity", nil)
+	req = newLocalRequest(http.MethodDelete, "/api/characters/1000000148/activity", nil)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -1347,7 +1347,7 @@ func TestSyncFrequencyOverviewAndStatisticsAPI(t *testing.T) {
 	defer store.Close()
 
 	if err := store.UpsertCharacterState(map[string]any{
-		"character_id":   "2112000148",
+		"character_id":   "1000000148",
 		"character_name": "Pilot01",
 		"connected":      true,
 		"sync": map[string]any{
@@ -1389,7 +1389,7 @@ func TestSyncFrequencyOverviewAndStatisticsAPI(t *testing.T) {
 	// POST /api/statistics kind=sync_sample
 	syncBody := bytes.NewBufferString(`{
 		"kind": "sync_sample",
-		"character_id": "2112000148",
+		"character_id": "1000000148",
 		"character_name": "Pilot01",
 		"transport": "mcp",
 		"requests_ok": 10,

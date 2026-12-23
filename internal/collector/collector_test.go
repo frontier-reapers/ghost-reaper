@@ -658,15 +658,15 @@ func TestResolveProgramForCharacter(t *testing.T) {
 	defer store.Close()
 
 	// No pairings: explicit program wins; empty falls back to DefaultProgram.
-	if got := ResolveProgramForCharacter(store, "custom-prog", "Scetrov"); got != "custom-prog" {
+	if got := ResolveProgramForCharacter(store, "custom-prog", "Pilot01"); got != "custom-prog" {
 		t.Fatalf("expected explicit custom-prog, got %q", got)
 	}
-	if got := ResolveProgramForCharacter(store, "", "Scetrov"); got != DefaultProgram {
+	if got := ResolveProgramForCharacter(store, "", "Pilot01"); got != DefaultProgram {
 		t.Fatalf("expected DefaultProgram %q, got %q", DefaultProgram, got)
 	}
 
 	now := "2026-12-16T18:00:00Z"
-	if _, err := store.UpsertPairing("101", "Scetrov", "paired-prog", DefaultPairScopes, "paired", &now, nil); err != nil {
+	if _, err := store.UpsertPairing("101", "Pilot01", "paired-prog", DefaultPairScopes, "paired", &now, nil); err != nil {
 		t.Fatalf("upsert paired: %v", err)
 	}
 	if _, err := store.UpsertPairing("102", "DisconnectedPilot", "stale-prog", DefaultPairScopes, "disconnected", nil, nil); err != nil {
@@ -674,7 +674,7 @@ func TestResolveProgramForCharacter(t *testing.T) {
 	}
 
 	// Paired character row overrides explicitProgram and DefaultProgram (case-insensitive).
-	if got := ResolveProgramForCharacter(store, "explicit-prog", "scetrov"); got != "paired-prog" {
+	if got := ResolveProgramForCharacter(store, "explicit-prog", "pilot01"); got != "paired-prog" {
 		t.Fatalf("expected paired-prog for matched character, got %q", got)
 	}
 
@@ -703,14 +703,14 @@ func TestCollectorProgramForCharacter(t *testing.T) {
 	defer store.Close()
 
 	now := "2026-12-16T18:00:00Z"
-	if _, err := store.UpsertPairing("101", "Scetrov", "db-paired", DefaultPairScopes, "paired", &now, nil); err != nil {
+	if _, err := store.UpsertPairing("101", "Pilot01", "db-paired", DefaultPairScopes, "paired", &now, nil); err != nil {
 		t.Fatalf("upsert pairing: %v", err)
 	}
 
 	c := New(store, "", "cfg-prog", 5*time.Second, nil)
 	c.rememberResolvedProgram("CachedPilot", "cached-prog")
 
-	if got := c.ProgramForCharacter("Scetrov"); got != "db-paired" {
+	if got := c.ProgramForCharacter("Pilot01"); got != "db-paired" {
 		t.Fatalf("expected db-paired, got %q", got)
 	}
 	if got := c.ProgramForCharacter("CachedPilot"); got != "cached-prog" {

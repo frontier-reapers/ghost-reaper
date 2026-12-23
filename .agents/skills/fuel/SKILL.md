@@ -37,7 +37,7 @@ Check `get_vitals()` (`fuel`, `fuel_capacity`, `fuel_burn_per_minute`, `fuel_min
 - **One fuel type per bay:** Each `Fuel Bay` (`~499 kg` / `0.625 m³` capacity) holds only **one** fuel type at a time. Calling `refuel` with a different fuel type when all bays with room hold another type fails with `other_fuel`.
 - **Irreversible quality blending:** Adding fuel of the same type to a non-empty bay blends fuel quality irreversibly.
 - **Reserve tanks (`fuel_offline`):** Online bays of the same fuel type drain together. Take a `Fuel Bay` offline (`set_module_online(module_id, online=false)`) to hold a protected reserve (`get_vitals().fuel_offline`), and online it when needed.
-- **Never take all `Fuel Bay`s offline:** Taking every `Fuel Bay` offline with ship power off deadlocks `set_ship_power(on=true)` (`declined: Breaker tripped: Fuel bays offline`), while `set_module_online` requires ship power. If deadlocked, `uninstall_module` + `install_module` on one `Fuel Bay` restores it `online=true` with its stored fuel preserved.
+- **Never take all `Fuel Bay`s offline & fuel preservation on move:** Taking every `Fuel Bay` offline with ship power off deadlocks `set_ship_power(on=true)` (`declined: Breaker tripped: Fuel bays offline`), while `set_module_online` requires ship power. If deadlocked, `uninstall_module` + `install_module` on one `Fuel Bay` restores it `online=true` with **100% of stored fuel preserved**. You can also move a `24.0 m³` `Fuel Bay` onto a small-cargo base via `merge_section` → `move_module` → `detach_section` (`assembly` skill).
 
 ## 3. What Burns Fuel & How to Stretch Runway
 
@@ -58,7 +58,7 @@ A powered ship burns fuel **continuously** — while flying, parked in space, **
 
 ## 4. Where to Get More Fuel (Ranked Fastest → Self-Sufficient)
 
-1. **Load from cargo or reserve bay:** Check `list_cargo()` for `D-Fuel` (`98667`) / `C-Fuel` (`98666`) and call `refuel(type_id=..., amount=0)` (prefer `type_id` over `item_id` because stack IDs change after partial loads). Check `get_vitals().fuel_offline` / `fuel_tanks` for offline `Fuel Bay`s.
+1. **Load from cargo or reserve bay:** Check `list_cargo()` for `D-Fuel` (`98667`) / `C-Fuel` (`98666`) and call **`refuel(item_id=<stack>, amount=<int>)`** per stack (strictly integer `amount` up to `~450 kg`; skip fractional `< 1.0 kg` stacks; do not rely on `refuel(type_id=...)`, which can return `issued/pending` and load `0 kg`). Check `get_vitals().fuel_offline` / `fuel_tanks` for offline `Fuel Bay`s.
 2. **Refueling dock:** Approach an operational refueling dock (`<= 250 m`), `dock(ball_id)`, verify `get_dock_services()`, and call `refuel_at_dock(type_id=0, amount=0)`. Check `list_dock_hold()` (`take_from_dock`) for docked fuel or a `Stellar Array`.
 3. **Passive `Stellar Array` (`type_id: 96055`, `recipe_id: 153`, `542 s`, `72 m³`, `28,385 kg`):**
    - Draws **0 power, 0 fuel, and 0 CPU**, turning starlight into `D-Fuel` directly into cargo (`0.2 MW` Solar Fuel Rate, up to `2×` near a star, works in shadow and warp) **even on a completely dead ship**, until cargo is full.
@@ -83,4 +83,4 @@ A powered ship burns fuel **continuously** — while flying, parked in space, **
 - **Cast fuel check:** `get_cast_quote(target_id)` (`fuel_kg`, `fuel_travel_kg`, `fuel_held_kg`, `fuel_short`, `arrival`).
 - **Live event:** `wait_for_event(events=["fuel_low"], timeout_s=...)`.
 
-- **Refuel gotcha (observed):** `refuel(type_id=98667)` returns `issued/pending` but loads nothing. Use `refuel(item_id=<stack>, amount=<kg up to ~450>)` per stack, repeating until tanks are full. Field Fuel (`300`) caps at 5 runs per job.
+- **Refuel gotcha (observed):** `refuel(type_id=98667)` can return `issued/pending` while loading `0 kg`, and `amount` must be an **integer** (`< 1.0 kg` fractional stacks must be skipped). Always use `refuel(item_id=<stack>, amount=<int kg up to ~450>)` per stack, repeating until tanks are full. Field Fuel (`300`) caps at 5 runs per job.

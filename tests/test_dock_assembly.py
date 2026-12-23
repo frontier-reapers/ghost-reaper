@@ -72,7 +72,7 @@ def test_preflight_cannot_move_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(dock_assembly, "_c", fake_c)
 
-    code, res = dock_assembly.dock_assembly(ball_id="9223372036830685671", character="Tester")
+    code, res = dock_assembly.dock_assembly(ball_id="9223372036800000001", character="Tester")
     assert code == 2
     assert res["status"] == "cannot_move"
     assert "fly_to" not in calls
@@ -99,7 +99,7 @@ def test_preflight_eta_exceeded_exits_2(monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setattr(dock_assembly, "_c", fake_c)
 
-    code, res = dock_assembly.dock_assembly(ball_id="9223372036830685671", character="Tester")
+    code, res = dock_assembly.dock_assembly(ball_id="9223372036800000001", character="Tester")
     assert code == 2
     assert res["status"] == "eta_exceeded"
     assert "fly_to" not in calls
@@ -108,8 +108,8 @@ def test_preflight_eta_exceeded_exits_2(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_not_a_port_redirects_to_port_ball_id(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_clock(monkeypatch)
-    marker_id = "9223372036830685001"
-    port_id = "9223372036830685999"
+    marker_id = "9223372036800000002"
+    port_id = "9223372036800000003"
     dock_calls: list[str] = []
     dock_status_polls = 0
 
@@ -156,7 +156,7 @@ def test_not_a_port_redirects_to_port_ball_id(monkeypatch: pytest.MonkeyPatch) -
 
 def test_happy_path_approach_and_dock(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_clock(monkeypatch)
-    target_id = "9223372036830685671"
+    target_id = "9223372036800000001"
     dist = 900.0
     dock_poll_stage = 0
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -215,7 +215,7 @@ def test_happy_path_approach_and_dock(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_blocked_approach_recovers_with_go_around(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_clock(monkeypatch)
-    target_id = "9223372036830685671"
+    target_id = "9223372036800000001"
     dock_attempt = 0
     fly_calls: list[dict[str, Any]] = []
     cancels = 0
@@ -266,7 +266,7 @@ def test_blocked_approach_recovers_with_go_around(monkeypatch: pytest.MonkeyPatc
 
 def test_stalled_recessed_clamp_falls_back_to_pinned_port_pair(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_clock(monkeypatch)
-    target_id = "9223372036830685671"
+    target_id = "9223372036800000001"
     dock_calls: list[dict[str, Any]] = []
     cancels = 0
 
@@ -326,7 +326,7 @@ def test_stalled_recessed_clamp_falls_back_to_pinned_port_pair(monkeypatch: pyte
 
 def test_inspect_ports_lists_lanes_without_moving(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_clock(monkeypatch)
-    target_id = "9223372036830685671"
+    target_id = "9223372036800000001"
     calls: list[str] = []
 
     def fake_c(cmd: str, args: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
@@ -357,7 +357,7 @@ def test_inspect_ports_lists_lanes_without_moving(monkeypatch: pytest.MonkeyPatc
 
 def test_merge_checks_preview_blocks_shed_and_merges_when_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_clock(monkeypatch)
-    target_id = "9223372036830685671"
+    target_id = "9223372036800000001"
     shed_ids = [901]
     merge_calls: list[dict[str, Any]] = []
 
@@ -388,7 +388,7 @@ def test_merge_checks_preview_blocks_shed_and_merges_when_safe(monkeypatch: pyte
 
 def test_dock_services_refuel_and_take_all(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_clock(monkeypatch)
-    target_id = "9223372036830685671"
+    target_id = "9223372036800000001"
     calls: list[tuple[str, dict[str, Any]]] = []
     refuel_attempts = 0
 
@@ -439,7 +439,7 @@ def test_undock_waits_and_restores_inflight_view(monkeypatch: pytest.MonkeyPatch
         if cmd == "get_dock_status":
             polls += 1
             if polls < 3:
-                return {"docked": True, "docking_mode": False, "target_id": "9223372036830685671"}
+                return {"docked": True, "docking_mode": False, "target_id": "9223372036800000001"}
             return {"docked": False, "docking_mode": False}
         if cmd == "undock":
             return {"undocked": True}
@@ -463,7 +463,7 @@ def test_undock_waits_and_restores_inflight_view(monkeypatch: pytest.MonkeyPatch
 
 def test_hostile_abort_cancels_docking(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_clock(monkeypatch)
-    target_id = "9223372036830685671"
+    target_id = "9223372036800000001"
     hostile_tick = False
     calls: list[str] = []
 

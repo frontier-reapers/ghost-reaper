@@ -17,27 +17,27 @@ import fit_creche_leap  # noqa: E402
 def test_fit_creche_leap_rotated_merge_fallback_and_distinct_boosters(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fit_creche_leap.time, "sleep", lambda _s: None)
 
-    prop_sec = 1000000104902
-    root_sec = 1000000106008
+    prop_sec = 1000000000001
+    root_sec = 1000000000002
     true_aft_facing = "x-"
 
     modules: list[dict[str, Any]] = [
         {
-            "module_id": 1000000104901,
+            "module_id": 1000000000003,
             "type_id": fit_creche_leap.TYPE_PROPULSION_ENGINE,
             "type_name": "Propulsion Engine R10",
             "online": True,
             "placement": {"section_id": prop_sec},
         },
         {
-            "module_id": 1000000104908,
+            "module_id": 1000000000004,
             "type_id": fit_creche_leap.TYPE_LEAP,
             "type_name": "Leap",
             "online": True,
             "placement": {"section_id": prop_sec},
         },
         {
-            "module_id": 1000000104899,
+            "module_id": 1000000000005,
             "type_id": fit_creche_leap.TYPE_THRUSTER,
             "type_name": "Thruster",
             "online": False,
@@ -46,13 +46,13 @@ def test_fit_creche_leap_rotated_merge_fallback_and_distinct_boosters(monkeypatc
     ]
     cargo: list[dict[str, Any]] = [
         {
-            "item_id": 1000000104915,
+            "item_id": 1000000000006,
             "type_id": fit_creche_leap.TYPE_LEAP_BOOSTER,
             "type_name": "Leap Booster",
             "quantity": 1,
         },
         {
-            "item_id": 1000000108633,
+            "item_id": 1000000000007,
             "type_id": fit_creche_leap.TYPE_LEAP_BOOSTER,
             "type_name": "Leap Booster",
             "quantity": 1,
@@ -152,7 +152,7 @@ def test_fit_creche_leap_rotated_merge_fallback_and_distinct_boosters(monkeypatc
 
     monkeypatch.setattr(fit_creche_leap, "_c", fake_c)
 
-    code, res = fit_creche_leap.fit_creche_leap(character="Scetrov", program="ghost-reaper")
+    code, res = fit_creche_leap.fit_creche_leap(character="Pilot01", program="ghost-reaper")
     assert code == 0
     assert res["status"] == "ready"
     assert res["aft_facing"] == "x-"
@@ -160,4 +160,4 @@ def test_fit_creche_leap_rotated_merge_fallback_and_distinct_boosters(monkeypatc
     assert res["thrusters_online"] == 1
     assert res["max_speed"] == 77.7
     # Both distinct boosters from cargo were installed without duplicating the first item_id
-    assert installed_boosters[:2] == [1000000104915, 1000000108633]
+    assert installed_boosters[:2] == [1000000000006, 1000000000007]

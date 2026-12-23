@@ -69,7 +69,7 @@ def test_solve_system_persists_confident_fix(tmp_path: Path) -> None:
             conn,
             solar_system_id="30000001",
             solar_system_name="SYS-001",
-            target_id="9223372036831012956",
+            target_id="9223372036800000001",
             target_kind="site",
             target_name="Test Site",
             obs_x=ox,

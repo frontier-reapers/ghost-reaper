@@ -130,7 +130,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 	cliPath := `C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`
 
 	// 1. Empty cliPath -> does not inject managed entry.
-	none, err := buildEffectiveMCPServers(store, nil, "", "stillness", "ghost-reaper", "Scetrov")
+	none, err := buildEffectiveMCPServers(store, nil, "", "stillness", "ghost-reaper", "Pilot01")
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(empty cli): %v", err)
 	}
@@ -139,7 +139,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 	}
 
 	// 2. Empty mcp_servers + valid CLI, unpaired -> falls back to explicitProgram / ghost-reaper.
-	unpaired, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Scetrov")
+	unpaired, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01")
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(unpaired): %v", err)
 	}
@@ -147,7 +147,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 		t.Fatalf("expected default managed eve-frontier server, got %+v", unpaired)
 	}
 
-	explicitOnly, err := buildEffectiveMCPServers(store, nil, cliPath, "liminality", "custom-explicit", "Scetrov")
+	explicitOnly, err := buildEffectiveMCPServers(store, nil, cliPath, "liminality", "custom-explicit", "Pilot01")
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(explicit): %v", err)
 	}
@@ -157,10 +157,10 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 
 	// 3. Paired character overrides explicitProgram.
 	now := "2026-12-16T18:00:00Z"
-	if _, err := store.UpsertPairing("2112120164", "Scetrov", "paired-prog", collector.DefaultPairScopes, "paired", &now, nil); err != nil {
+	if _, err := store.UpsertPairing("1000000001", "Pilot01", "paired-prog", collector.DefaultPairScopes, "paired", &now, nil); err != nil {
 		t.Fatalf("upsert pairing: %v", err)
 	}
-	paired, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "custom-explicit", "Scetrov")
+	paired, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "custom-explicit", "Pilot01")
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(paired): %v", err)
 	}
@@ -180,7 +180,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user eve-frontier: %v", err)
 	}
-	overridden, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Scetrov")
+	overridden, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01")
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(overridden): %v", err)
 	}
@@ -192,7 +192,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 	if _, err := store.UpdateMCPServer(userSrv.ID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable user eve-frontier: %v", err)
 	}
-	suppressed, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Scetrov")
+	suppressed, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01")
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(suppressed): %v", err)
 	}

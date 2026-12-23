@@ -6,7 +6,7 @@ Examples:
   python .agents/skills/pilot/scripts/memory.py list --limit 10
 
   # Filter memories by category, character, system, or search text
-  python .agents/skills/pilot/scripts/memory.py list --category intel --system 30020687 --query "Brimstone"
+  python .agents/skills/pilot/scripts/memory.py list --category intel --system 30000001 --query "Brimstone"
 
   # Fetch a single memory by ID or exact key
   python .agents/skills/pilot/scripts/memory.py get --id 12
@@ -16,7 +16,7 @@ Examples:
   python .agents/skills/pilot/scripts/memory.py add \\
     --category intel --key "status:Pilot01:summary" \\
     --title "Pilot01 ready" --content "Parked in umbra shade." \\
-    --character "Pilot01" --system-id "30020687" --tags "shade,cast-ready"
+    --character "Pilot01" --system-id "30000001" --tags "shade,cast-ready"
 
   # Update or delete an existing memory by ID
   python .agents/skills/pilot/scripts/memory.py update --id 12 --confidence operator --content "Verified."

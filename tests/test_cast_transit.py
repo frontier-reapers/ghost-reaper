@@ -15,13 +15,19 @@ sys.path.insert(0, str(TRANSIT_SCRIPTS))
 import cast_transit  # noqa: E402
 
 
-def _map_info(size_text: str) -> dict:
-    return {"header": [{"caption": "", "text": "SETTLED"}, {"caption": "", "text": size_text}]}
+def _map_info(size_text: str, *, visited: bool | None = None) -> dict:
+    info: dict = {"header": [{"caption": "", "text": "SETTLED"}, {"caption": "", "text": size_text}]}
+    if visited is True:
+        info["celestials"] = [{"name": "S1"}]
+    elif visited is False:
+        info["body"] = []
+        info["celestials"] = []
+    return info
 
 
 def test_parse_system_size_ls() -> None:
-    assert cast_transit.parse_system_size_ls(_map_info("2,070.248 LS")) == 2070.248
-    assert cast_transit.parse_system_size_ls(_map_info("40,572.635 LS")) == 40572.635
+    assert cast_transit.parse_system_size_ls(_map_info("2,000.0 LS")) == 2000.0
+    assert cast_transit.parse_system_size_ls(_map_info("40,000.0 LS")) == 40000.0
     assert cast_transit.parse_system_size_ls({"header": [{"text": "SETTLED"}]}) is None
     assert cast_transit.parse_system_size_ls(None) is None
 
@@ -34,25 +40,133 @@ def test_is_caustic_system() -> None:
 
 
 def test_interstellar_safety_safe_large_bubble() -> None:
+    # Safe <= 0.20x visited bubble hop (e.g. 34.6 ly clear ray: 0.98 Tm / 10.99 Tm ~= 0.089)
     quote = {
         "castable": True,
         "walled": False,
         "arrival": 1.0,
-        "landing_spread": 2.89e12,
+        "break_chance": None,
+        "distance": 3.27e17,
+        "landing_spread": 0.98e12,
         "temperature_k": 12.0,
         "heat_k": 198.5,
         "heat_limit_k": 800.0,
     }
     res = cast_transit.check_interstellar_safety(
         quote,
-        _map_info("40,572.635 LS"),
+        _map_info("35,000.0 LS", visited=True),
+        current_system_name="SYS-001",
+        current_system_id=30000001,
+        distance_ly=34.6,
+    )
+    assert res["safe"] is True
+    assert res["reasons"] == []
+    assert res["warnings"] == []
+    assert res["spread_ratio"] is not None and res["spread_ratio"] <= 0.20
+
+    # 0.24x spread is blocked by the default 0.20 ratio, passes only with explicit override
+    quote_mid = {
+        "castable": True,
+        "walled": False,
+        "arrival": 1.0,
+        "distance": 101.9 * cast_transit.LY_METERS,
+        "landing_spread": 2.89e12,
+        "temperature_k": 12.0,
+        "heat_k": 198.5,
+        "heat_limit_k": 800.0,
+    }
+    res_default = cast_transit.check_interstellar_safety(
+        quote_mid,
+        _map_info("40,000.0 LS", visited=True),
         current_system_name="SYS-001",
         current_system_id=30000001,
         distance_ly=101.9,
     )
-    assert res["safe"] is True
-    assert res["reasons"] == []
-    assert res["spread_ratio"] is not None and res["spread_ratio"] < 0.25
+    assert res_default["safe"] is False
+    assert any(r.startswith("caustic_overshoot_risk") for r in res_default["reasons"])
+
+    res_override = cast_transit.check_interstellar_safety(
+        quote_mid,
+        _map_info("40,000.0 LS", visited=True),
+        current_system_name="SYS-001",
+        current_system_id=30000001,
+        distance_ly=101.9,
+        max_spread_ratio=0.25,
+    )
+    assert res_override["safe"] is True
+    assert res_override["spread_ratio"] is not None and res_override["spread_ratio"] < 0.25
+
+
+def test_interstellar_safety_ray_obstructed() -> None:
+    q_break = {
+        "castable": True,
+        "walled": False,
+        "arrival": 1.0,
+        "break_chance": 3e-9,
+        "distance": 49.5 * cast_transit.LY_METERS,
+        "landing_spread": 1.4e12,
+        "temperature_k": 12.0,
+        "heat_k": 100.0,
+        "heat_limit_k": 800.0,
+    }
+    res_break = cast_transit.check_interstellar_safety(
+        q_break,
+        _map_info("40,000.0 LS", visited=True),
+        distance_ly=49.5,
+    )
+    assert res_break["safe"] is False
+    assert any(r.startswith("ray_obstructed:") for r in res_break["reasons"])
+
+    q_anomaly = {
+        "castable": True,
+        "walled": False,
+        "arrival": 1.0,
+        "break_chance": None,
+        "distance": 31.5 * cast_transit.LY_METERS,
+        "landing_spread": 2.99e15,
+        "temperature_k": 12.0,
+        "heat_k": 100.0,
+        "heat_limit_k": 800.0,
+    }
+    res_anomaly = cast_transit.check_interstellar_safety(
+        q_anomaly,
+        _map_info("45,000.0 LS", visited=True),
+        distance_ly=31.5,
+    )
+    assert res_anomaly["safe"] is False
+    assert any(r.startswith("ray_obstructed_spread_anomaly:") for r in res_anomaly["reasons"])
+
+
+def test_interstellar_safety_unvisited_placeholder_warning() -> None:
+    quote = {
+        "castable": True,
+        "walled": False,
+        "arrival": 1.0,
+        "break_chance": None,
+        "distance": 3.27e17,
+        "landing_spread": 0.98e12,
+        "temperature_k": 12.0,
+        "heat_k": 100.0,
+        "heat_limit_k": 800.0,
+    }
+    res_explicit = cast_transit.check_interstellar_safety(
+        quote,
+        _map_info("35,000.0 LS"),
+        distance_ly=34.6,
+        destination_visited=False,
+    )
+    assert res_explicit["safe"] is True
+    assert res_explicit["destination_visited"] is False
+    assert any(w.startswith("unvisited_destination_size_placeholder") for w in res_explicit["warnings"])
+
+    res_inferred = cast_transit.check_interstellar_safety(
+        quote,
+        _map_info("35,000.0 LS", visited=False),
+        distance_ly=34.6,
+    )
+    assert res_inferred["safe"] is True
+    assert res_inferred["destination_visited"] is False
+    assert any(w.startswith("unvisited_destination_size_placeholder") for w in res_inferred["warnings"])
 
 
 def test_interstellar_safety_small_bubble_overshoot() -> None:
@@ -67,7 +181,7 @@ def test_interstellar_safety_small_bubble_overshoot() -> None:
     }
     res = cast_transit.check_interstellar_safety(
         quote,
-        _map_info("2,070.248 LS"),
+        _map_info("2,000.0 LS"),
         current_system_name="SYS-002",
         current_system_id=30000002,
         distance_ly=101.9,
@@ -88,7 +202,7 @@ def test_interstellar_safety_extreme_spread_and_low_arrival() -> None:
     }
     res_ext = cast_transit.check_interstellar_safety(
         q_extreme,
-        _map_info("2,670.482 LS"),
+        _map_info("2,500.0 LS"),
         current_system_name="Caustic 39000001",
         current_system_id=39000001,
         distance_ly=25.5,
@@ -107,7 +221,7 @@ def test_interstellar_safety_extreme_spread_and_low_arrival() -> None:
     }
     res_low = cast_transit.check_interstellar_safety(
         q_low,
-        _map_info("2,670.482 LS"),
+        _map_info("2,500.0 LS"),
         distance_ly=25.5,
     )
     assert res_low["safe"] is False
@@ -127,7 +241,7 @@ def test_interstellar_safety_caustic_zero_ly_thermal_and_walled() -> None:
     }
     res = cast_transit.check_interstellar_safety(
         quote,
-        _map_info("2,070.248 LS"),
+        _map_info("2,000.0 LS"),
         current_system_name="Caustic 39000001",
         current_system_id=39000001,
         distance_ly=0.0,
@@ -344,3 +458,175 @@ def test_exit_cast_hud_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cast_transit.exit_cast_hud_mode("Pilot") is True
     assert calls[1] == ("ready_module", {"module_id": 30, "ready": True})
     assert calls[2] == ("ready_module", {"module_id": 30, "ready": False})
+
+
+def test_check_displacement_shield_clear(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _mock(modules: list[dict]):
+        monkeypatch.setattr(cast_transit.aoo, "call", lambda cmd, args, **kw: {"modules": modules})
+
+    _mock([{"type_id": 99034, "name": "Displacement Shield", "active": True, "cooldown": False}])
+    assert cast_transit.check_displacement_shield_clear("Pilot") == (False, "displacement_shield_active")
+
+    _mock([{"type_id": 99034, "name": "Displacement Shield", "active": False, "cooldown": True}])
+    assert cast_transit.check_displacement_shield_clear("Pilot") == (False, "displacement_shield_cooldown")
+
+    _mock([{"type_id": 99034, "name": "Displacement Shield", "active": False, "cooldown": False}])
+    assert cast_transit.check_displacement_shield_clear("Pilot") == (True, None)
+
+
+def test_dogleg_prefers_shortest_dip_free_waypoint() -> None:
+    suns = [{"name": "SYS - S1", "position": [0.0, 0.0, 0.0]}]
+    start_pos = [-300e9, 0.0, 0.0]
+    end_pos = [625e9, 0.0, 0.0]
+    wp, _w1, _w2, min_sun_wp, has_dip = cast_transit.pick_dogleg_waypoint(start_pos, end_pos, suns)
+    assert has_dip is False
+    assert min_sun_wp >= 30e9
+    assert cast_transit.vnorm(wp) < 1500e9
+
+
+def test_resolve_deploy_target_clears_route_and_tolerates_waypoint_already_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def fake_call(cmd: str, args: dict, **kw: object) -> dict:
+        calls.append(cmd)
+        if cmd == "list_known_systems":
+            return {
+                "here": {"id": 30000001, "name": "SYS-A"},
+                "systems": [{"id": 30000002, "name": "SYS-B", "distance_ly": 34.6, "visited": True}],
+            }
+        if cmd == "list_cast_targets":
+            return {"targets": [], "truncated": False}
+        if cmd == "clear_route":
+            return {"cleared": True}
+        if cmd == "add_waypoint":
+            raise RuntimeError("game_error: WaypointAlreadySet")
+        if cmd == "get_map_info":
+            return _map_info("35,000.0 LS", visited=True)
+        raise AssertionError(f"unexpected {cmd}")
+
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_call)
+    here, target, map_info = cast_transit.resolve_deploy_target("Pilot", "SYS-B")
+    assert here["name"] == "SYS-A"
+    assert target["name"] == "SYS-B"
+    assert map_info is not None
+    assert calls.index("clear_route") < calls.index("add_waypoint")
+
+
+def test_run_deploy_cast_rejects_non_three_lanterns() -> None:
+    for bad in (2, 4):
+        rc, report = cast_transit.run_deploy_cast("Pilot", "SYS-B", bad, 0.20, 1.0, 10, False)
+        assert rc == 2
+        assert report["status"] == "refused_invalid_kit"
+
+
+def test_run_deploy_cast_selects_charged_torches_and_waits_for_vitals_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    torches = [
+        {"item_id": 100 + i, "charge": 85.0 if i in (0, 1, 9) else 0.0}
+        for i in range(10)
+    ]
+    vitals_seq = [{"capacitor": 5.9}, {"capacitor": 240.0}]
+    deploy_calls: list[dict] = []
+
+    def fake_call(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "list_known_systems":
+            return {
+                "here": {"id": 30000001, "name": "SYS-A"},
+                "systems": [{"id": 30000002, "name": "SYS-B", "distance_ly": 34.6, "visited": True}],
+            }
+        if cmd == "list_cast_targets":
+            return {"targets": [{"target_id": 30000002}], "truncated": False}
+        if cmd == "get_map_info":
+            return _map_info("35,000.0 LS", visited=True)
+        if cmd == "get_cast_quote":
+            return {
+                "castable": True,
+                "walled": False,
+                "arrival": 1.0,
+                "break_chance": None,
+                "distance": 3.27e17,
+                "landing_spread": 0.98e12,
+                "charge_need": 195.0,
+                "charge_held": 240.0,
+                "temperature_k": 12.0,
+                "heat_k": 100.0,
+                "heat_limit_k": 800.0,
+            }
+        if cmd == "list_abilities":
+            return {"modules": []}
+        if cmd == "get_ship_state":
+            return {"speed": 0.0, "in_space": True, "solar_system_id": 30000002}
+        if cmd == "charge_torches":
+            return {"torches": torches}
+        if cmd == "get_vitals":
+            return vitals_seq.pop(0) if vitals_seq else {"capacitor": 240.0}
+        if cmd == "deploy_cast":
+            deploy_calls.append(dict(args))
+            return {"launched": True}
+        if cmd == "get_cast_status":
+            return {"phase": {"name": "landing", "left_s": 0.0}}
+        raise AssertionError(f"unexpected {cmd}")
+
+    monkeypatch.setattr(cast_transit.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_call)
+    rc, report = cast_transit.run_deploy_cast("Pilot", "SYS-B", 3, 0.20, 1.0, 30, False)
+    assert rc == 0
+    assert report["status"] == "arrived"
+    assert deploy_calls == [{"target_id": "30000002", "lantern_ids": [100, 101, 109]}]
+    assert vitals_seq == []
+
+
+def test_run_deploy_cast_aborts_on_cap_recharge_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [0.0]
+    deploy_called = False
+
+    def fake_time() -> float:
+        return now[0]
+
+    def fake_sleep(s: float) -> None:
+        now[0] += s
+
+    def fake_call(cmd: str, args: dict, **kw: object) -> dict:
+        nonlocal deploy_called
+        if cmd == "list_known_systems":
+            return {
+                "here": {"id": 30000001, "name": "SYS-A"},
+                "systems": [{"id": 30000002, "name": "SYS-B", "distance_ly": 34.6, "visited": True}],
+            }
+        if cmd == "list_cast_targets":
+            return {"targets": [{"target_id": 30000002}], "truncated": False}
+        if cmd == "get_map_info":
+            return _map_info("35,000.0 LS", visited=True)
+        if cmd == "get_cast_quote":
+            return {
+                "castable": True,
+                "walled": False,
+                "arrival": 1.0,
+                "break_chance": None,
+                "distance": 3.27e17,
+                "landing_spread": 0.98e12,
+                "charge_need": 195.0,
+                "charge_held": 240.0,
+                "temperature_k": 12.0,
+                "heat_k": 100.0,
+                "heat_limit_k": 800.0,
+            }
+        if cmd == "list_abilities":
+            return {"modules": []}
+        if cmd == "get_ship_state":
+            return {"speed": 0.0, "in_space": True, "solar_system_id": 30000001}
+        if cmd == "charge_torches":
+            return {"torches": [{"item_id": 1, "charge": 80.0}, {"item_id": 2, "charge": 80.0}, {"item_id": 3, "charge": 80.0}]}
+        if cmd == "get_vitals":
+            return {"capacitor": 5.0}
+        if cmd == "deploy_cast":
+            deploy_called = True
+            return {"launched": True}
+        raise AssertionError(f"unexpected {cmd}")
+
+    monkeypatch.setattr(cast_transit.time, "time", fake_time)
+    monkeypatch.setattr(cast_transit.time, "sleep", fake_sleep)
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_call)
+    rc, report = cast_transit.run_deploy_cast("Pilot", "SYS-B", 3, 0.20, 1.0, 10, False)
+    assert rc == 2
+    assert report["status"] == "refused_cap_recharge_timeout"
+    assert deploy_called is False

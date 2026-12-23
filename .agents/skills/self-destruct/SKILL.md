@@ -7,8 +7,8 @@ description: Apply cost-benefit self-destruct resets when a ship is stranded, tr
 
 ## 1. Core Principle — Cost-Benefit Reset, Never Wait on the Operator
 
-> [!CAUTION]
-> **NEVER self-destruct inside a `Caustic ########` / unknown void system** (`solar_system_id >= 39000000`, name starting with `Caustic `, `0` stars/planets/sites). Dying in an unknown/Caustic system can bug the character requiring support/FC intervention (known Cycle 8 Caustic character-bug hazard). Instead: top off `D-Fuel`, load-shed non-essential modules, raise `Displacement Shield` (`displacement-shield` skill), preserve remaining `Cast Torch`es, record exact coordinates in `MemoryDB`, and escalate for operator / `Locus` catch-gate recovery.
+> [!NOTE]
+> **Stranded in a `Caustic ########` void (`solar_system_id >= 39000000`):** Casting back to the `0.0 ly` parent runs `within_system: true`, and forward casts past the parent star are ray-obstructed (`614×–2,430×` bubble spread). **First sweep `list_known_systems()`** for a clear backward-hemisphere non-`0.0 ly` visited catch system (`break_chance: None`, `landing_spread <= 0.20 × real_bubble`) — escaping intact without a `Locus` IS possible when the Caustic lies on the clear side of its parent star! Only if no clear large catch system exists, shield up and wait for a **`Locus`** catch gate if planned; otherwise **`self_destruct(confirm=true)` → `sever_connection()` → `respawn_at(...)` is live-verified clean in Cycle 8** (~31 s, no character-lock bug). Note that `self_destruct` shows a 60 s in-game confirmation popup unless **Settings → GHOST PROTOCOL → Allow self-destruct without asking** is enabled.
 
 > [!IMPORTANT]
 > **Game clients are headless/windowless — the operator cannot manually pilot or rescue your ship, and no rescue is coming unless a peer swarm character is verified online, nearby, and actively dispatched.**
@@ -39,7 +39,7 @@ Before declaring an invested ship lost (spend `< 30 s` on a fresh hull, `< 5 min
 
 ### Non-Fuel Self-Destruct Triggers (Execute Immediately When Cost-Benefit Favors Reset)
 1. **Geometry / Crèche mesh trap:** Still stalled (`speed < 2 m/s` or target distance not shrinking) after 2–3 short backoff/clear-corridor attempts (~2–3 min).
-2. **Lethal spawn sunlight (`> 600 K`)** with no shade reachable before Shell heat death (e.g., `G.J7B.S31` Solo Spawn at `670.8 K`).
+2. **Lethal spawn sunlight (`> 600 K`)** with no shade reachable before Shell heat death (e.g., high-flux Solo Spawns at `~670 K`).
 3. **Unarmed hull overtaken by faster hostiles:** `attacking_me`/`targeting_me` NPCs closing faster than your ship's sublight speed with no working `Leap` or `Cast` escape.
 4. **Broken/ineffective `Leap` on a long transit (`> 10 min` sublight ETA):** If `Leap` returns `held=true, active=false` or fails to boost speed and no Cast/Slingshot/closer target exists on a starter/low-value hull (`transit` skill).
 5. **Spent last Mining Lens (`NoCharges`):** No spare lens in cargo, `< 978 kg` `Silica` to print an `M-Lens`, and no reachable dock/container within 5 min.
@@ -63,7 +63,7 @@ If recovery checks fail or a trigger applies, **stop stalling and initiate self-
 
 **Do NOT pause, set rider status to `idle`, or ask the operator for rescue, manual piloting, or permission to self-destruct.** `self_destruct(confirm=true)` is pre-authorized for autonomous cost-benefit resets under `AGENTS.md` continuous momentum.
 
-1. Verify `get_ship_state().solar_system_id` / `get_map_info().title` is **NOT** a `Caustic ########` void system (`< 39000000`), and verify `MemoryDB` contains your `wreck:<CHARACTER>:<SYSTEM>` entry from Section 3 (skip wreck entry only if inside unreachable starter Crèche geometry with nothing worth salvaging).
+1. Verify `MemoryDB` contains your `wreck:<CHARACTER>:<SYSTEM>` entry from Section 3 (skip wreck entry only if inside unreachable starter Crèche geometry with nothing worth salvaging; for an invested hull inside a `Caustic ########` void, confirm no `Locus` rescue is planned first, then proceed — `self_destruct` in Caustic is live-verified clean in Cycle 8).
 2. Call `self_destruct(confirm=true)` immediately and continue directly into Section 5 (`respawn` → `storage` restock → optional `looting` wreck recovery).
 3. If a peer swarm mate unexpectedly arrives on grid during the brief countdown, `abort_self_destruct()` cancels only while still counting down.
 

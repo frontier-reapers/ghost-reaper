@@ -468,7 +468,7 @@ func TestStrainTransientStargateJumpSuppressed(t *testing.T) {
 	eng := NewEngine(EngineConfig{NowFn: func() time.Time { return now }})
 
 	snapA := baseSnapshot("ship-1", 100, 200, 500, 0, true)
-	snapA["solar_system_id"] = "30019794"
+	snapA["solar_system_id"] = "30000001"
 	eng.HandleSnapshot("101", "Pilot01", snapA)
 
 	// Transient jump-tunnel temporal_drift armed event must NOT immediately alert at t=0.
@@ -485,7 +485,7 @@ func TestStrainTransientStargateJumpSuppressed(t *testing.T) {
 	now = now.Add(5 * time.Second)
 	eng.HandleLiveEvent("101", "Pilot01", LiveEvent{Event: "jumped"})
 	snapB := baseSnapshot("ship-1", 100, 200, 500, 0, true)
-	snapB["solar_system_id"] = "30019793"
+	snapB["solar_system_id"] = "30000002"
 	snapB["shell"].(map[string]any)["effects"] = []any{
 		map[string]any{"key": "temporal_drift", "armed": false, "triggered": false, "immune": false, "grace": 0.0},
 	}
@@ -515,10 +515,10 @@ func TestStrainTransientStargateJumpSuppressed(t *testing.T) {
 	eng.HandleLiveEvent("101", "Pilot01", LiveEvent{Event: "jumped"})
 	now = now.Add(10 * time.Second)
 	snapClear := baseSnapshot("ship-1", 100, 200, 500, 0, true)
-	snapClear["solar_system_id"] = "30019795"
+	snapClear["solar_system_id"] = "30000003"
 	eng.HandleSnapshot("101", "Pilot01", snapClear)
 	snapHigh := baseSnapshot("ship-1", 100, 200, 500, 0, true)
-	snapHigh["solar_system_id"] = "30019795"
+	snapHigh["solar_system_id"] = "30000003"
 	snapHigh["shell"].(map[string]any)["effects"] = []any{
 		map[string]any{"key": "temporal_drift", "armed": true, "triggered": false, "immune": false, "grace": 0.20},
 	}

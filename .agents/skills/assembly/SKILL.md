@@ -17,7 +17,7 @@ Always check `list_sections()`, `list_modules()`, `list_cargo()`, and `get_vital
 ## 2. Planning, Building & Merging Sections
 
 1. **Build a new section with `Emergency Assembler` (`type_id: 99663`, `recipe_id: 356`):**
-   - Fit `Emergency Assembler` (`4×4×1` interior footprint); if `list_fit_spots` returns `no_room`, relocate smaller modules across sections via `move_module` (works across sections on the same hull) or temporarily uninstall an empty bulky module such as `Anchor` (`96 m³`).
+   - Fit `Emergency Assembler` (`4×4×1` interior footprint); if `list_fit_spots` returns `no_room`, relocate smaller modules across sections via `move_module` (works across sections on the same hull) or temporarily uninstall an empty bulky module such as `Anchor` (`96 m³`). Note that `Exclave Mobility Extension 01` (`Section`, `lvl=3`) has only **one** `4×4×1` interior bay (`(-6, -3)`), shared by `Displacement Shield` (`128 m³`) and `Emergency Assembler` (`128 m³`) — deactivate `Displacement Shield` (wait for `cooldown == false`!), swap it out to fit `Emergency Assembler` (e.g., to craft `Torch Ejector` `recipe_id: 318`), then swap `Displacement Shield` back in. Also note `Emergency Assembler` (`99663`) does **not** craft `Rift Mining Lens`.
    - Run `plan_section(...)` and verify `get_build_plan()` reports `state: "ok"` and `warnings: []`.
    - Call `assign_builder(module_id=<assembler_id>, assigned=true)` (required; `construct_planned_section` fails with `not_assigned` otherwise).
    - Call `construct_planned_section(entry_id=<id>, module_id=<assembler_id>)` (returns the build `recipe_id`).
@@ -38,8 +38,8 @@ Always check `list_sections()`, `list_modules()`, `list_cargo()`, and `get_vital
 Call `detach_section(section_id, connector_id, confirm=false)` (the default) for a safe dry-run returning `sections_leaving`, `modules_leaving`, `groups_lost`, and `links_cut` before committing `confirm=true`. Because cargo, fuel, and power modules live physically on specific sections:
 
 1. **Power & fuel:** Confirm the section you are keeping (`set_root_section` / piloted command section) retains at least one generator and an online **Fuel Bay** with matching fuel (`C-Fuel` for `Crude Generator`, `D-Fuel` for `Field Generator`, either for `Emergency Generator` — see the `fuel` skill). Losing a section's generation or fuel supply trips the remaining grid's breaker.
-2. **Cargo bays:** Check `list_cargo().containers` — detaching a section removes access to its bays. **Removing a storage module destroys its contents.**
-3. **Autonomous detached sections:** An unpiloted detached section (e.g., an industrial refinery, aimed Cast gate, or dedicated spares depot — see the `storage` skill) keeps operating only while it retains its own power, fuel, and enabled modules; find your owned assemblies via `list_my_structures()` or the system map.
+2. **Cargo bays & `Fuel Bay` transfer:** Check `list_cargo().containers` — detaching a section removes access to its bays. **Removing a storage module destroys its contents.** By contrast, `uninstall_module` + `install_module` on a **`Fuel Bay` (`95324`) preserves 100% of stored fuel**; to move a `24.0 m³` `Fuel Bay` onto a small-cargo base (`Cargo Blister` `12.3 m³` max), use `merge_section` → `move_module` across sections → `install_module` spare bay → `detach_section`.
+3. **Autonomous detached sections & Cast-bubble towing hazard:** An unpiloted detached section (e.g., an industrial refinery, aimed Cast gate, or dedicated spares depot — see the `storage` skill) keeps operating only while it retains its own power, fuel, and enabled modules; find your owned assemblies via `list_my_structures()` or the system map. **After `detach_section`, always move `>= 650 m` clear before Casting** — detaching at `0 m` leaves the section inside your Cast bubble and tows it along on Cast.
 
 ## 4. Mass Displacement Shield (Replaces Refuge)
 

@@ -468,11 +468,11 @@ func TestManagerMCPInjectionLifecycle(t *testing.T) {
 }
 
 func TestBuildManagedEVEMCPServer(t *testing.T) {
-	if _, ok := BuildManagedEVEMCPServer("", "ghost-reaper", "stillness", "Scetrov"); ok {
+	if _, ok := BuildManagedEVEMCPServer("", "ghost-reaper", "stillness", "Pilot01"); ok {
 		t.Fatalf("expected empty cliPath to return ok=false")
 	}
 
-	srv, ok := BuildManagedEVEMCPServer(`C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`, "", "stillness", "Scetrov")
+	srv, ok := BuildManagedEVEMCPServer(`C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`, "", "stillness", "Pilot01")
 	if !ok {
 		t.Fatalf("expected ok=true for valid cliPath")
 	}
@@ -482,7 +482,7 @@ func TestBuildManagedEVEMCPServer(t *testing.T) {
 	if !reflect.DeepEqual(srv.Args, []string{"--program", "ghost-reaper", "mcp"}) {
 		t.Fatalf("expected default ghost-reaper args, got %+v", srv.Args)
 	}
-	if !strings.Contains(srv.Description, "program: ghost-reaper") || !strings.Contains(srv.Description, "server: stillness") || !strings.Contains(srv.Description, "character: Scetrov") {
+	if !strings.Contains(srv.Description, "program: ghost-reaper") || !strings.Contains(srv.Description, "server: stillness") || !strings.Contains(srv.Description, "character: Pilot01") {
 		t.Fatalf("unexpected managed description: %q", srv.Description)
 	}
 
@@ -493,11 +493,11 @@ func TestBuildManagedEVEMCPServer(t *testing.T) {
 }
 
 func TestPrepareMCPForAgyAuthoritativeRulesAndProgramEnv(t *testing.T) {
-	eveSrv, ok := BuildManagedEVEMCPServer(`C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`, "paired-prog", "stillness", "Scetrov")
+	eveSrv, ok := BuildManagedEVEMCPServer(`C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`, "paired-prog", "stillness", "Pilot01")
 	if !ok {
 		t.Fatal("BuildManagedEVEMCPServer failed")
 	}
-	prep, err := prepareMCPForRunnerWithContext("agy", []MCPServerConfig{eveSrv}, "Scetrov")
+	prep, err := prepareMCPForRunnerWithContext("agy", []MCPServerConfig{eveSrv}, "Pilot01")
 	if err != nil {
 		t.Fatalf("prepareMCPForRunnerWithContext(agy): %v", err)
 	}
@@ -517,8 +517,8 @@ func TestPrepareMCPForAgyAuthoritativeRulesAndProgramEnv(t *testing.T) {
 	for _, needle := range []string{
 		"ghost-reaper-mcps_eve-frontier",
 		"Bound paired program: `paired-prog`",
-		"Target character: `Scetrov`",
-		"use_character(character=\"Scetrov\")",
+		"Target character: `Pilot01`",
+		"use_character(character=\"Pilot01\")",
 		"NEVER** use a globally configured `eve-frontier`",
 	} {
 		if !strings.Contains(rules, needle) {

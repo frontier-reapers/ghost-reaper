@@ -9,7 +9,7 @@ description: Safely sweep NPC wrecks, manage cargo drop-offs, avoid Corruption h
 
 **Never loot while hostile NPCs are on grid.** Approaching wrecks mid-fight breaks kiting range and risks losing both ship and cargo.
 
-1. **Pre-leap 3D clearance & `list_ships` caveat:** Before leaping to any wreck or container, compute exact 3D distances from the target to every drone in `list_ships()` via `get_direction()` and require `>= 40–45 km` clearance. Note that `list_ships()` continues returning out-of-range ships with `targeting_me: true` even beyond `distance` — filter for `distance < 45000` and `(npc or targeting_me or attacking_me)`. Unnamed `Modular` hulls near starter areas may be unpiloted/player `Assembly` ships rather than hostiles.
+1. **Pre-leap 3D clearance & `list_ships` caveat:** Before leaping to any wreck or container, compute exact 3D distances from the target to every drone in `list_ships()` via `get_direction(ball_id=...)` (**parameter is `ball_id`, not `target_id`**) and require `>= 40–45 km` clearance. Note that `list_ships()` continues returning out-of-range ships with `targeting_me: true` even beyond `distance`, **and can miss NPCs beyond `~50–60 km`** — always pair `list_ships()` with `list_nearby(distance=300000, skip_group_ids=[226, 227])` (or up to `600000` for distant wrecks) during hostile sweeps. Filter for `distance < 45000` and `(npc or targeting_me or attacking_me)`. Unnamed `Modular` hulls near starter areas may be unpiloted/player `Assembly` ships rather than hostiles.
 2. Confirm `0` hostile NPCs on grid before undocking, before every wreck approach, during transit, and before every `loot(ball_id)` / `take_from_container` call.
 3. If hostiles appear mid-sweep, either clear them first (when combat disposition supports it — see the `combat` skill) or abort immediately, clean up flight inputs, and break lock (`Leap` away).
 
@@ -17,7 +17,7 @@ description: Safely sweep NPC wrecks, manage cargo drop-offs, avoid Corruption h
 
 - **`C-Container`:** `C-Salt`, `Nickel-iron`, `Silica`, `Debris` (key early `C-Salt` source near `Reliquary Husk` / `Access Dock`).
 - **`Salvageable Debris` / `Salvageable Section`:** Cuttable with `Cutting Laser` for `Debris` (`Control Frame` + `Silica`).
-- **`Hauler Wreck`:** High-value industrial salvage (`Control Frame`, `Debris`, `Feral Data`, `D-Fuel`, `Platinoids`, `Feldspar`, `Iron sulfide`, `Nickel-iron`).
+- **`Hauler Wreck` / `Miner Wreck` / `Freighter Wreck`:** High-value industrial salvage (`Control Frame` `50–350`, `Debris`, `Feral Data`, `D-Fuel`, `C-Salt` `6–11 kg`, bulk `Water` / `Nickel-iron` `40–92 t`, `Platinoids`, `Feldspar`, `Iron sulfide`). Check `Shale` / `Grove` / `Abandoned Foundry` / `Blue Drift` sites when clear of hostiles.
 - **`Frigate Wreck` / `Damaged Drifting Cache`:** `Feldspar`, `Iron sulfide`, `Debris`, `Control Frame`, `D-Fuel`, `Platinoids`, `Silica`, `Feral Data`.
 - **`Insulated Container` / `Utility Container`:** `Directional Scanner`, `Silica`, `Nickel-iron`.
 - **`Inoculation Supply Locker`:** `Psyche Inoculation` (medical supplies).

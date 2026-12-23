@@ -34,13 +34,13 @@ def test_memory_cli_add_upsert_get_list_update_delete(tmp_path: Path, capsys: py
             "--key",
             "status:Pilot01:uv3_911",
             "--title",
-            "Pilot01 in UV3|911",
+            "Pilot01 in SYS|001",
             "--content",
             "Parked in 76 K shade.",
             "--system-id",
-            "30020687",
+            "30000001",
             "--system-name",
-            "UV3|911",
+            "SYS|001",
             "--character",
             "Pilot01",
             "--tags",
@@ -67,11 +67,11 @@ def test_memory_cli_add_upsert_get_list_update_delete(tmp_path: Path, capsys: py
             "--key",
             "status:Pilot01:uv3_911",
             "--title",
-            "Pilot01 in UV3|911 updated",
+            "Pilot01 in SYS|001 updated",
             "--content",
             "Moved behind Shocked Ingot.",
             "--system-id",
-            "30020687",
+            "30000001",
             "--character",
             "Pilot01",
             "--tags",
@@ -85,7 +85,7 @@ def test_memory_cli_add_upsert_get_list_update_delete(tmp_path: Path, capsys: py
     assert rc == 0, err
     upserted = json.loads(out)
     assert upserted["id"] == created["id"]
-    assert upserted["title"] == "Pilot01 in UV3|911 updated"
+    assert upserted["title"] == "Pilot01 in SYS|001 updated"
     assert upserted["confidence"] == "operator"
     assert upserted["tags"] == ["shade", "mining"]
 
@@ -102,7 +102,7 @@ def test_memory_cli_add_upsert_get_list_update_delete(tmp_path: Path, capsys: py
             "--content",
             "2 Mycena near Miner Wrecks.",
             "--system-id",
-            "30019794",
+            "30000002",
             "--character",
             "Pilot02",
             "--json",
@@ -123,7 +123,7 @@ def test_memory_cli_add_upsert_get_list_update_delete(tmp_path: Path, capsys: py
             "--character",
             "Pilot01",
             "--system",
-            "30020687",
+            "30000001",
             "--query",
             "Shocked Ingot",
             "--json",

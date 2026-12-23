@@ -19,7 +19,7 @@ Collect observer-to-target distance measurements from multiple separated 3D vant
    ```bash
    python3 .agents/skills/trilateration/scripts/trilaterate.py record \
      --system-id 30000001 --system-name "SYS|001" \
-     --target-id "9223372036831012956" --target-kind site --target-name "Wreck, Ruin & Debris" \
+     --target-id "9223372036800000001" --target-kind site --target-name "Wreck, Ruin & Debris" \
      --obs-x 217272085427.2 --obs-y -28006680726.9 --obs-z -206754495364.8 \
      --distance 61087.6 --character "Pilot01"
    ```

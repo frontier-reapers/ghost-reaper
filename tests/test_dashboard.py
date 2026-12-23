@@ -34,8 +34,8 @@ class TestMemoryDB(unittest.TestCase):
                 "character_name": "Pilot01",
                 "connected": True,
                 "ship": {
-                    "ship_item_id": "9223372036838449609",
-                    "ship_name": "Assembly #W5-LC5X",
+                    "ship_item_id": "9223372036800000001",
+                    "ship_name": "Assembly #AA-0001",
                     "type_name": "Assembly",
                     "in_space": True,
                     "berthed": False,
@@ -58,7 +58,7 @@ class TestMemoryDB(unittest.TestCase):
         self.assertEqual(len(chars), 1)
         ch = chars[0]
         self.assertEqual(ch["character_id"], "1000001")
-        self.assertEqual(ch["ship_item_id"], "9223372036838449609")
+        self.assertEqual(ch["ship_item_id"], "9223372036800000001")
         self.assertTrue(ch["connected"])
         self.assertEqual(ch["hostiles_count"], 1)
 
@@ -165,9 +165,9 @@ class TestMemoryDB(unittest.TestCase):
 
     def test_list_characters_sorted_by_character_id(self) -> None:
         for cid, name, connected in [
-            ("2112000148", "PilotD", True),
+            ("1000000148", "PilotD", True),
             ("10", "PilotB", False),
-            ("2112000147", "PilotC", False),
+            ("1000000147", "PilotC", False),
             ("9", "PilotA", True),
         ]:
             self.db.upsert_character_state(
@@ -181,7 +181,7 @@ class TestMemoryDB(unittest.TestCase):
         # Updating the highest ID again must not change the stable ID order.
         self.db.upsert_character_state(
             {
-                "character_id": "2112000148",
+                "character_id": "1000000148",
                 "character_name": "PilotD",
                 "connected": True,
             }
@@ -190,7 +190,7 @@ class TestMemoryDB(unittest.TestCase):
         chars = self.db.list_characters()
         self.assertEqual(
             [c["character_id"] for c in chars],
-            ["9", "10", "2112000147", "2112000148"],
+            ["9", "10", "1000000147", "1000000148"],
         )
 
     def test_galactic_intel_resources_npcs_rifts_safety_and_pagination(self) -> None:
@@ -200,8 +200,8 @@ class TestMemoryDB(unittest.TestCase):
 
         self.db.upsert_system(
             {
-                "solar_system_id": "30020687",
-                "solar_system_name": "UV3|911",
+                "solar_system_id": "30000001",
+                "solar_system_name": "SYS|001",
                 "region_name": "LRT|C|71",
                 "spectral_class": "M",
                 "resource_label": "Plentiful",
@@ -209,8 +209,8 @@ class TestMemoryDB(unittest.TestCase):
             discovered_by="Pilot01",
         )
         self.db.upsert_orbital(
-            solar_system_id="30020687",
-            solar_system_name="UV3|911",
+            solar_system_id="30000001",
+            solar_system_name="SYS|001",
             orbital_id="orb-1",
             orbital_name="Ossuary Mill",
             orbital_kind="Site",
@@ -218,8 +218,8 @@ class TestMemoryDB(unittest.TestCase):
             discovered_by="Pilot01",
         )
         self.db.upsert_orbital(
-            solar_system_id="30020687",
-            solar_system_name="UV3|911",
+            solar_system_id="30000001",
+            solar_system_name="SYS|001",
             orbital_id="orb-2",
             orbital_name="Safe Dock",
             orbital_kind="Docking Interaction Points",
@@ -232,18 +232,18 @@ class TestMemoryDB(unittest.TestCase):
 
         # Operator override must hold against auto escalation
         self.db.upsert_orbital(
-            solar_system_id="30020687",
+            solar_system_id="30000001",
             orbital_id="orb-2",
             orbital_name="Safe Dock",
             safety_status="dangerous",
             safety_source="auto",
         )
-        near = self.db.resolve_nearest_orbital("30020687", [1100.0, 10.0, 0.0])
+        near = self.db.resolve_nearest_orbital("30000001", [1100.0, 10.0, 0.0])
         self.assertEqual(near, ("orb-1", "Ossuary Mill"))
 
         for rname in ("Bitumen", "Bloom", "Debris"):
             self.db.upsert_resource(
-                solar_system_id="30020687",
+                solar_system_id="30000001",
                 orbital_id="orb-1",
                 orbital_name="Ossuary Mill",
                 resource_name=rname,
@@ -251,7 +251,7 @@ class TestMemoryDB(unittest.TestCase):
                 seen_by="Pilot01",
             )
         self.db.upsert_npc_sighting(
-            solar_system_id="30020687",
+            solar_system_id="30000001",
             orbital_id="orb-1",
             orbital_name="Ossuary Mill",
             npc_type="Ostler",
@@ -259,19 +259,19 @@ class TestMemoryDB(unittest.TestCase):
             seen_by="Pilot01",
         )
         rift = self.db.upsert_rift(
-            solar_system_id="30020687",
+            solar_system_id="30000001",
             orbital_id="orb-1",
             orbital_name="Ossuary Mill",
             rift_id="rift-1",
             rift_name="Unstable Rift",
-            destination_system_name="J51|221",
+            destination_system_name="SYS|002",
             seen_by="Pilot01",
         )
         self.assertTrue(rift["is_new"])
         self.db.upsert_structures(
             [
                 {
-                    "structure_id": "9223372036854418277",
+                    "structure_id": "9223372036800000002",
                     "name": "Base Assembly",
                     "type_name": "Assembly",
                     "orbital_id": "orb-2",
@@ -280,8 +280,8 @@ class TestMemoryDB(unittest.TestCase):
             ],
             owner_character="Pilot01",
             is_owned=True,
-            default_system_id="30020687",
-            default_system_name="UV3|911",
+            default_system_id="30000001",
+            default_system_name="SYS|001",
         )
 
         page1 = self.db.query_intel(
@@ -307,8 +307,8 @@ class TestMemoryDB(unittest.TestCase):
     def test_intel_cli_smoke(self) -> None:
         script = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "pilot" / "scripts" / "intel.py"
         cmds = [
-            ["record-rift", "--system-id", "30020687", "--system-name", "UV3|911", "--rift-name", "Alpha Rift", "--character", "Pilot01"],
-            ["record-npc", "--system-id", "30020687", "--orbital-name", "Ossuary Mill", "--npc-type", "Mycena", "--attacked", "--character", "Pilot01"],
+            ["record-rift", "--system-id", "30000001", "--system-name", "SYS|001", "--rift-name", "Alpha Rift", "--character", "Pilot01"],
+            ["record-npc", "--system-id", "30000001", "--orbital-name", "Ossuary Mill", "--npc-type", "Mycena", "--attacked", "--character", "Pilot01"],
             ["set-safety", "--type", "npc", "--id", "Mycena", "--safety", "dangerous", "--notes", "Always hostile"],
             ["list", "rifts", "--status", "active"],
             ["summary"],
@@ -331,7 +331,7 @@ class TestMemoryDB(unittest.TestCase):
 
         self.db.upsert_character_state(
             {
-                "character_id": "2112000148",
+                "character_id": "1000000148",
                 "character_name": "Cycle8Pilot",
                 "connected": True,
                 "ships": {
@@ -360,10 +360,10 @@ class TestMemoryDB(unittest.TestCase):
     def test_character_activity_db_and_cli(self) -> None:
         self.db.upsert_character_state(
             {
-                "character_id": "2112000148",
+                "character_id": "1000000148",
                 "character_name": "Pilot01",
                 "connected": True,
-                "system": {"solar_system_id": 30020687, "solar_system_name": "UV3|911"},
+                "system": {"solar_system_id": 30000001, "solar_system_name": "SYS|001"},
             }
         )
 
@@ -381,10 +381,10 @@ class TestMemoryDB(unittest.TestCase):
 
         self.db.upsert_character_state(
             {
-                "character_id": "2112000148",
+                "character_id": "1000000148",
                 "character_name": "Pilot01",
                 "connected": True,
-                "system": {"solar_system_id": 30020687, "solar_system_name": "UV3|911"},
+                "system": {"solar_system_id": 30000001, "solar_system_name": "SYS|001"},
             }
         )
         ch = self.db.list_characters()[0]
@@ -403,7 +403,7 @@ class TestMemoryDB(unittest.TestCase):
                 "--character",
                 "Pilot01",
                 "--text",
-                "Scouting UV3|911 for Rifts",
+                "Scouting SYS|001 for Rifts",
                 "--json",
             ],
             capture_output=True,
@@ -412,7 +412,7 @@ class TestMemoryDB(unittest.TestCase):
         )
         set_data = json.loads(set_proc.stdout)
         self.assertEqual(set_data["activity_status"], "working")
-        self.assertEqual(set_data["activity_text"], "Scouting UV3|911 for Rifts")
+        self.assertEqual(set_data["activity_text"], "Scouting SYS|001 for Rifts")
 
         show_proc = subprocess.run(
             [sys.executable, str(script), "show", "--db", str(self.db_path), "--character", "Pilot01", "--json"],
@@ -421,7 +421,7 @@ class TestMemoryDB(unittest.TestCase):
             check=True,
         )
         show_data = json.loads(show_proc.stdout)
-        self.assertEqual(show_data["characters"][0]["activity_text"], "Scouting UV3|911 for Rifts")
+        self.assertEqual(show_data["characters"][0]["activity_text"], "Scouting SYS|001 for Rifts")
 
         idle_proc = subprocess.run(
             [
@@ -432,7 +432,7 @@ class TestMemoryDB(unittest.TestCase):
                 "--db",
                 str(self.db_path),
                 "--character",
-                "2112000148",
+                "1000000148",
                 "--text",
                 "Waiting for fuel resupply",
                 "--json",
