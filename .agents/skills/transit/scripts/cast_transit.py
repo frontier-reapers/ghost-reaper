@@ -247,10 +247,294 @@ def pick_dogleg_waypoint(
     return best[3], best[4], best[5], best[6], best[7]
 
 
+def list_all_cast_targets(
+    char: str,
+    program: str | None = None,
+    *,
+    max_pages: int = 10,
+) -> list[dict[str, Any]]:
+    """Return all cast targets across paginated `list_cast_targets` responses."""
+    targets: list[dict[str, Any]] = []
+    offset = 0
+    for _ in range(max(1, max_pages)):
+        args = {"offset": offset} if offset else {}
+        page = aoo.call("list_cast_targets", args, character=char, program=program)
+        if not isinstance(page, dict):
+            break
+        batch = page.get("targets") or []
+        if not isinstance(batch, list) or not batch:
+            break
+        targets.extend(t for t in batch if isinstance(t, dict))
+        if not page.get("truncated"):
+            break
+        offset += len(batch)
+    return targets
+
+
+def classify_cast_quote_blocker(quote: dict[str, Any] | None) -> tuple[bool, bool, str]:
+    """Classify a `get_cast_quote` response as `(is_blocked, is_ship_level, reason)`.
+
+    Ship-level blockers cannot be cleared by pointing along a different vector.
+    """
+    if not isinstance(quote, dict):
+        return False, False, ""
+
+    why_not = str(quote.get("why_not") or "").strip()
+
+    if quote.get("fuel_short"):
+        need = quote.get("fuel_kg")
+        held = quote.get("fuel_held_kg")
+        if why_not:
+            return True, True, why_not
+        if need is not None and held is not None:
+            return True, True, f"fuel short (need {float(need):.1f} kg, held {float(held):.1f} kg)"
+        return True, True, "fuel short"
+
+    if quote.get("no_generator"):
+        return True, True, why_not or "no running generator"
+    if quote.get("over_capacity"):
+        return True, True, why_not or "over cast mass capacity"
+    if quote.get("walled"):
+        return True, True, why_not or "insufficient spare generator power"
+
+    settle = float(quote.get("settle_left_s") or 0.0)
+    if settle > 0.0:
+        return True, True, why_not or f"emitters settling ({settle:.1f}s)"
+
+    cooldown = float(quote.get("cooldown_s") or 0.0)
+    if cooldown > 0.0:
+        return True, True, why_not or f"cast cooldown ({cooldown:.1f}s)"
+
+    temp = quote.get("temperature_k")
+    heat = quote.get("heat_k")
+    hlim = quote.get("heat_limit_k")
+    if temp is not None and heat is not None and hlim is not None and (float(temp) + float(heat) > float(hlim)):
+        return True, True, why_not or f"thermal limit ({float(temp):.1f}+{float(heat):.1f}K > {float(hlim):.1f}K)"
+
+    if quote.get("warning"):
+        return True, False, str(quote.get("warning"))
+
+    arrival = quote.get("arrival")
+    if arrival is not None and float(arrival) <= 0.0:
+        return True, False, why_not or "arrival=0 (obstructed)"
+
+    if quote.get("castable") is False:
+        return True, False, why_not or "not castable"
+
+    return False, False, ""
+
+
+def _vcross(a: list[float], b: list[float]) -> list[float]:
+    return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+
+
+def build_orthogonal_directions(forward: list[float]) -> list[tuple[str, list[float]]]:
+    """Return 5 unit vectors orthogonal/opposite to `forward` for escape-hop probing."""
+    f = vunit(forward) if vnorm(forward) > 1e-6 else [1.0, 0.0, 0.0]
+    helper = [1.0, 0.0, 0.0] if abs(f[1]) > 0.9 else [0.0, 1.0, 0.0]
+    right = vunit(_vcross(f, helper))
+    up = vunit(_vcross(right, f))
+    return [
+        ("90_right", right),
+        ("180_reverse", [-f[0], -f[1], -f[2]]),
+        ("90_left", [-right[0], -right[1], -right[2]]),
+        ("90_up", up),
+        ("90_down", [-up[0], -up[1], -up[2]]),
+    ]
+
+
+def _vec3(raw: Any, default: list[float]) -> list[float]:
+    if isinstance(raw, dict):
+        return [
+            float(raw.get("x", default[0])),
+            float(raw.get("y", default[1])),
+            float(raw.get("z", default[2])),
+        ]
+    if isinstance(raw, (list, tuple)) and len(raw) >= 3:
+        return [float(raw[0]), float(raw[1]), float(raw[2])]
+    return list(default)
+
+
+def try_emergency_cargo_refuel(
+    char: str,
+    program: str | None = None,
+) -> dict[str, Any]:
+    """Attempt to top up fuel bays from cargo fuel stacks."""
+    before_fuel = 0.0
+    try:
+        before_fuel = float((aoo.call("get_vitals", {}, character=char, program=program) or {}).get("fuel") or 0.0)
+    except Exception:
+        pass
+
+    cargo = aoo.call("list_cargo", {}, character=char, program=program)
+    items = cargo.get("items") if isinstance(cargo, dict) else None
+    if not isinstance(items, list):
+        return {"loaded": False, "added_kg": 0.0, "method": None}
+
+    by_type: list[tuple[int, int | str | None]] = []
+    seen_types: set[int] = set()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        if not (it.get("is_fuel") or it.get("fuel")):
+            continue
+        if float(it.get("quantity") or 0.0) < 1.0:
+            continue
+        tid = int(it.get("type_id") or 0)
+        iid = it.get("item_id")
+        if tid and tid not in seen_types:
+            seen_types.add(tid)
+            by_type.append((tid, iid))
+
+    for tid, iid in by_type:
+        try:
+            res = aoo.call("refuel", {"amount": 0, "type_id": tid}, character=char, program=program)
+            amt = res.get("amount") if isinstance(res, dict) else None
+            if amt is not None and float(amt) > 0.0:
+                return {"loaded": True, "added_kg": float(amt), "type_id": tid, "method": "type_id"}
+            after_fuel = float((aoo.call("get_vitals", {}, character=char, program=program) or {}).get("fuel") or before_fuel)
+            if after_fuel > before_fuel:
+                return {"loaded": True, "added_kg": after_fuel - before_fuel, "type_id": tid, "method": "type_id"}
+        except Exception:
+            pass
+
+        if iid is not None:
+            try:
+                res = aoo.call("refuel", {"amount": 0, "item_id": iid}, character=char, program=program)
+                amt = res.get("amount") if isinstance(res, dict) else None
+                if amt is not None and float(amt) > 0.0:
+                    return {"loaded": True, "added_kg": float(amt), "item_id": iid, "method": "item_id"}
+                after_fuel = float((aoo.call("get_vitals", {}, character=char, program=program) or {}).get("fuel") or before_fuel)
+                if after_fuel > before_fuel:
+                    return {"loaded": True, "added_kg": after_fuel - before_fuel, "item_id": iid, "method": "item_id"}
+            except Exception:
+                continue
+
+    return {"loaded": False, "added_kg": 0.0, "method": None}
+
+
+def find_escape_hop_vector(
+    char: str,
+    distance_m: float = 1_000_000.0,
+    *,
+    program: str | None = None,
+    auto_refuel: bool = False,
+) -> dict[str, Any]:
+    """Probe the current 0° heading and 5 orthogonal directions for a clear escape hop."""
+    dist_m = max(1000.0, float(distance_m))
+    base_args: dict[str, Any] = {"target_id": 0, "distance": dist_m}
+    q0 = aoo.call("get_cast_quote", base_args, character=char, program=program)
+    blocked, ship_level, reason = classify_cast_quote_blocker(q0)
+
+    refuel_result: dict[str, Any] | None = None
+    if blocked and ship_level and isinstance(q0, dict) and q0.get("fuel_short") and auto_refuel:
+        refuel_result = try_emergency_cargo_refuel(char, program=program)
+        if refuel_result.get("loaded"):
+            time.sleep(0.5)
+            q0 = aoo.call("get_cast_quote", base_args, character=char, program=program)
+            blocked, ship_level, reason = classify_cast_quote_blocker(q0)
+
+    if not blocked:
+        out: dict[str, Any] = {
+            "ready": True,
+            "label": "heading_0",
+            "ship_blocked": False,
+            "plot_args": {"target_id": 0, "distance": dist_m, "align": True},
+            "quote": q0,
+        }
+        if refuel_result is not None:
+            out["refuel"] = refuel_result
+        return out
+
+    if ship_level:
+        out = {
+            "ready": False,
+            "ship_blocked": True,
+            "reason": reason,
+            "quote": q0,
+        }
+        if refuel_result is not None:
+            out["refuel"] = refuel_result
+        return out
+
+    state = aoo.call("get_ship_state", {}, character=char, program=program)
+    pos = _vec3((state or {}).get("position"), [0.0, 0.0, 0.0])
+    vel = _vec3((state or {}).get("velocity"), [1.0, 0.0, 0.0])
+    fwd = vunit(vel) if vnorm(vel) > 1e-6 else [1.0, 0.0, 0.0]
+
+    for label, direction in build_orthogonal_directions(fwd):
+        cand_args: dict[str, Any] = {
+            "target_id": 0,
+            "distance": dist_m,
+            "x": pos[0] + direction[0] * dist_m,
+            "y": pos[1] + direction[1] * dist_m,
+            "z": pos[2] + direction[2] * dist_m,
+        }
+        try:
+            qi = aoo.call("get_cast_quote", cand_args, character=char, program=program)
+        except Exception:
+            continue
+        iblocked, iship, _iwhy = classify_cast_quote_blocker(qi)
+        if not iblocked:
+            cand_args["align"] = True
+            return {
+                "ready": True,
+                "label": label,
+                "ship_blocked": False,
+                "plot_args": cand_args,
+                "quote": qi,
+            }
+        if iship:
+            return {
+                "ready": False,
+                "ship_blocked": True,
+                "reason": _iwhy,
+                "quote": qi,
+            }
+
+    return {
+        "ready": False,
+        "ship_blocked": False,
+        "reason": reason or "no clear orthogonal vector",
+        "quote": q0,
+    }
+
+
+def exit_cast_hud_mode(char: str, program: str | None = None) -> bool:
+    """Exit Cast HUD mode by toggling `ready_module` on an online armable module."""
+    abilities = aoo.call("list_abilities", {}, character=char, program=program)
+    mods = abilities.get("modules") if isinstance(abilities, dict) else None
+    if not isinstance(mods, list):
+        return False
+    armable_id = None
+    for m in mods:
+        if (
+            isinstance(m, dict)
+            and m.get("online")
+            and m.get("slot_mode") in ("skill_shot", "scan")
+            and m.get("module_id") is not None
+        ):
+            armable_id = m["module_id"]
+            break
+    if armable_id is None:
+        return False
+    try:
+        aoo.call("ready_module", {"module_id": armable_id, "ready": True}, character=char, program=program)
+        time.sleep(0.25)
+        aoo.call("ready_module", {"module_id": armable_id, "ready": False}, character=char, program=program)
+        return True
+    except Exception:
+        return False
+
+
 def find_gate_cast_target(gate: dict[str, Any], char: str, program: str | None = None) -> int | str | None:
     dest_name = gate["name"].replace("Stargate (", "").rstrip(")")
-    ct = aoo.call("list_cast_targets", {}, character=char, program=program)
-    targets = [t for t in ct.get("targets", []) if t["name"] == dest_name or t["name"] == gate["name"]]
+    all_targets = list_all_cast_targets(char, program=program)
+    targets = [t for t in all_targets if t.get("name") == dest_name or t.get("name") == gate["name"]]
     if targets:
         return targets[0]["target_id"]
     mi = aoo.call("get_map_info", {}, character=char, program=program)
@@ -328,9 +612,13 @@ def wait_for_settle_and_plot(
     charge_s = float(quote.get("charge_s") or 0)
     ship = aoo.call("get_ship_state", {}, character=char, program=program)
     start_pos = ship["position"]
-    plot = aoo.call("cast_plot", args, character=char, program=program)
+    plot_args = dict(args)
+    plot_args.setdefault("align", True)
+    plot = aoo.call("cast_plot", plot_args, character=char, program=program)
     print(f"[PLOT] {label}: {json.dumps(plot)[:280]}", flush=True)
     t0 = time.time()
+    last_off_rad: float | None = None
+    last_realign_ts = t0
     while time.time() - t0 < max(90, charge_s + 45):
         st = aoo.call("get_cast_status", {}, character=char, program=program)
         pinfo = st.get("plot") or {}
@@ -338,6 +626,19 @@ def wait_for_settle_and_plot(
             break
         if st.get("can_commit"):
             break
+        off_raw = pinfo.get("off_rad")
+        off_rad = float(off_raw) if isinstance(off_raw, (int, float)) else None
+        now = time.time()
+        if (
+            off_rad is not None
+            and last_off_rad is not None
+            and (now - last_realign_ts) >= 4.0
+            and off_rad >= last_off_rad - 0.005
+        ):
+            print(f"[ALIGN] {label}: stalled at off_rad={off_rad:.4f}, re-plotting...", flush=True)
+            aoo.call("cast_plot", plot_args, character=char, program=program)
+            last_realign_ts = now
+        last_off_rad = off_rad
         time.sleep(1.5)
     for c_attempt in range(3):
         commit = aoo.call("cast_commit", {}, character=char, program=program)
@@ -525,8 +826,8 @@ def resolve_deploy_target(
     target = matches[0]
     target_id = target["id"]
 
-    ct = aoo.call("list_cast_targets", {}, character=char, program=program)
-    if not any(str(t.get("target_id")) == str(target_id) for t in ct.get("targets") or []):
+    all_targets = list_all_cast_targets(char, program=program)
+    if not any(str(t.get("target_id")) == str(target_id) for t in all_targets):
         aoo.call("add_waypoint", {"system": target["name"]}, character=char, program=program)
 
     map_info = None
@@ -692,6 +993,38 @@ def run_deploy_cast(
     return 1, report
 
 
+def run_escape_hop(
+    char: str,
+    distance_km: float = 1000.0,
+    *,
+    quote_only: bool = False,
+    auto_refuel: bool = True,
+    exit_hud: bool = False,
+    program: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Find a clear heading/orthogonal escape-hop vector and optionally execute it."""
+    dist_m = max(1000.0, float(distance_km) * 1000.0)
+    probe = find_escape_hop_vector(char, dist_m, program=program, auto_refuel=auto_refuel)
+    if quote_only:
+        return (0 if probe.get("ready") else 2), probe
+    if not probe.get("ready"):
+        probe["status"] = "blocked"
+        return 2, probe
+
+    label = str(probe.get("label") or "escape-hop")
+    plot_args = dict(probe["plot_args"])
+    new_ship, temp = wait_for_settle_and_plot(char, plot_args, f"escape-{label}", program=program)
+    hud_exited = exit_cast_hud_mode(char, program=program) if exit_hud else False
+    return 0, {
+        "status": "arrived",
+        "label": label,
+        "distance_km": distance_km,
+        "hud_exited": hud_exited,
+        "ship": new_ship,
+        "temperature": temp,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Guarded Cast, Sun-safe Stargate transit, and Deploy-Kit safety helper.")
     ap.add_argument("--character", required=True)
@@ -704,6 +1037,7 @@ def main() -> int:
     p_go.add_argument("--gate", required=True)
     p_go.add_argument("--force-dogleg", action="store_true")
     p_go.add_argument("--dogleg-offset-gm", type=float, default=None)
+    p_go.add_argument("--exit-cast-hud", action="store_true", help="Exit Cast HUD mode via ready_module toggle on arrival")
 
     p_tr = sub.add_parser("transit-hop", help="Sun-safe cast to gate, approach, and jump.")
     p_tr.add_argument("--gate", required=True)
@@ -715,6 +1049,13 @@ def main() -> int:
     p_pt.add_argument("--y", type=float, required=True)
     p_pt.add_argument("--z", type=float, required=True)
     p_pt.add_argument("--label", default="point")
+    p_pt.add_argument("--exit-cast-hud", action="store_true", help="Exit Cast HUD mode via ready_module toggle on arrival")
+
+    p_eh = sub.add_parser("escape-hop", help="Probe 0° heading and orthogonal vectors for an open-space escape hop.")
+    p_eh.add_argument("--distance-km", type=float, default=1000.0)
+    p_eh.add_argument("--quote-only", action="store_true", help="Only probe and report the clear vector without casting")
+    p_eh.add_argument("--no-refuel", action="store_true", help="Skip emergency cargo refuel when fuel_short blocks the hop")
+    p_eh.add_argument("--exit-cast-hud", action="store_true", help="Exit Cast HUD mode via ready_module toggle on arrival")
 
     p_rt = sub.add_parser("route", help="Execute a multi-gate Sun-safe route.")
     p_rt.add_argument("--gates", required=True, help="Comma-separated gate name substrings")
@@ -763,11 +1104,27 @@ def main() -> int:
             args.label,
             program=args.program,
         )
+        if args.exit_cast_hud:
+            exit_cast_hud_mode(args.character, program=args.program)
         return 0
 
     if args.cmd == "cast-gate":
         do_cast_gate(args.character, args.gate, args.force_dogleg, args.dogleg_offset_gm, args.program)
+        if args.exit_cast_hud:
+            exit_cast_hud_mode(args.character, program=args.program)
         return 0
+
+    if args.cmd == "escape-hop":
+        rc, report = run_escape_hop(
+            args.character,
+            distance_km=args.distance_km,
+            quote_only=args.quote_only,
+            auto_refuel=not args.no_refuel,
+            exit_hud=args.exit_cast_hud,
+            program=args.program,
+        )
+        print(json.dumps(report, indent=2))
+        return rc
 
     if args.cmd == "transit-hop":
         gate, _, _ = do_cast_gate(args.character, args.gate, args.force_dogleg, args.dogleg_offset_gm, args.program)

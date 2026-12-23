@@ -26,7 +26,13 @@ def _make_candidates(base: Path, servers: Iterable[str], bins: Iterable[str]) ->
 
 
 def _clear_cli_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key in ("GHOSTPROTOCOL_CLI", "ARMYOFONE_CLI", "EVE_FRONTIER_SERVER"):
+    for key in (
+        "GHOSTPROTOCOL_CLI",
+        "ARMYOFONE_CLI",
+        "EVE_FRONTIER_SERVER",
+        "FRONTIER_CLIENT_API_REGISTRY",
+        "LOCALAPPDATA",
+    ):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -259,3 +265,51 @@ def test_parse_mcp_tool_response_handles_ok_and_error() -> None:
         )
     assert "No object 1 near your ship" in str(exc_info.value)
     assert exc_info.value.data["data"]["detail"]["reason"] == "unknown_object"
+
+
+def test_registry_cli_discovery_precedence_and_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_cli_env(monkeypatch)
+    monkeypatch.setattr(aoo, "_cli_candidates", lambda server=None: ())
+    monkeypatch.setattr(aoo, "_which_cli", lambda: None)
+
+    reg_dir = tmp_path / "registry"
+    reg_dir.mkdir()
+    (reg_dir / "00_broken.json").write_text("{not-json", encoding="utf-8")
+
+    lim_root = tmp_path / "Custom" / "liminality"
+    still_root = tmp_path / "Custom" / "stillness"
+    (lim_root / "bin64").mkdir(parents=True)
+    (still_root / "bin64").mkdir(parents=True)
+
+    lim_gp = lim_root / "bin64" / ("ghostprotocol.exe" if os.name == "nt" else "ghostprotocol")
+    still_swarm = still_root / "bin64" / ("swarm.exe" if os.name == "nt" else "swarm")
+    still_aoo = still_root / "bin64" / ("armyofone.exe" if os.name == "nt" else "armyofone")
+    still_gp = still_root / "bin64" / ("ghostprotocol.exe" if os.name == "nt" else "ghostprotocol")
+
+    lim_gp.write_text("", encoding="utf-8")
+    still_swarm.write_text("", encoding="utf-8")
+
+    (reg_dir / "10_lim.json").write_text('{"root": ' + repr(str(lim_root)).replace("'", '"') + "}", encoding="utf-8")
+    (reg_dir / "20_still.json").write_text('{"root": ' + repr(str(still_root)).replace("'", '"') + "}", encoding="utf-8")
+
+    # FRONTIER_CLIENT_API_REGISTRY prefers requested server even over higher-precedence binary on another server
+    monkeypatch.setenv("FRONTIER_CLIENT_API_REGISTRY", str(reg_dir))
+    assert aoo.resolve_cli(server="stillness") == still_swarm
+    assert aoo.resolve_cli(server="liminality") == lim_gp
+
+    # Within same server, ghostprotocol > armyofone > swarm
+    still_aoo.write_text("", encoding="utf-8")
+    assert aoo.resolve_cli(server="stillness") == still_aoo
+    still_gp.write_text("", encoding="utf-8")
+    assert aoo.resolve_cli(server="stillness") == still_gp
+
+    # LOCALAPPDATA/frontier-client-api/registry fallback when FRONTIER_CLIENT_API_REGISTRY is unset
+    monkeypatch.delenv("FRONTIER_CLIENT_API_REGISTRY", raising=False)
+    local_app = tmp_path / "localappdata"
+    fallback_reg = local_app / "frontier-client-api" / "registry"
+    fallback_reg.mkdir(parents=True)
+    (fallback_reg / "client.json").write_text('{"root": ' + repr(str(lim_root)).replace("'", '"') + "}", encoding="utf-8")
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    assert aoo.resolve_cli(server="liminality") == lim_gp

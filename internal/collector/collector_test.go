@@ -786,3 +786,81 @@ func TestResolveCLIFromClientExeAndDynamicDetection(t *testing.T) {
 		t.Fatalf("unexpected onCLIDetected callback: called=%v server=%q path=%q", cbCalled, cbServer, cbPath)
 	}
 }
+
+func TestResolveCLIFromRegistry(t *testing.T) {
+	tmp := t.TempDir()
+	regDir := filepath.Join(tmp, "reg")
+	if err := os.MkdirAll(regDir, 0o755); err != nil {
+		t.Fatalf("mkdir reg: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(regDir, "bad.json"), []byte("{invalid"), 0o644); err != nil {
+		t.Fatalf("write bad.json: %v", err)
+	}
+
+	stillRoot := filepath.Join(tmp, "EVE Frontier", "stillness")
+	limRoot := filepath.Join(tmp, "EVE Frontier", "liminality")
+	stillBin := filepath.Join(stillRoot, "bin64", "swarm.exe")
+	stillGP := filepath.Join(stillRoot, "bin64", "ghostprotocol.exe")
+	limGP := filepath.Join(limRoot, "bin64", "ghostprotocol.exe")
+
+	if err := os.WriteFile(filepath.Join(regDir, "a.json"), []byte(fmt.Sprintf(`{"root":%q}`, limRoot)), 0o644); err != nil {
+		t.Fatalf("write a.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(regDir, "b.json"), []byte(fmt.Sprintf(`{"root":%q}`, stillRoot)), 0o644); err != nil {
+		t.Fatalf("write b.json: %v", err)
+	}
+
+	existing := map[string]bool{
+		stillBin: true,
+		limGP:    true,
+	}
+	exists := func(p string) bool { return existing[p] }
+
+	// Explicit FRONTIER_CLIENT_API_REGISTRY prefers requested server tier over binary tier.
+	envReg := func(k string) string {
+		if k == "FRONTIER_CLIENT_API_REGISTRY" {
+			return regDir
+		}
+		return ""
+	}
+	gotStill, ok := resolveCLIFromRegistry("windows", envReg, exists, "stillness")
+	if !ok || !gotStill.Exists || gotStill.Path != stillBin || gotStill.Server != "stillness" {
+		t.Fatalf("expected stillness swarm.exe from registry, got ok=%v res=%+v", ok, gotStill)
+	}
+	gotLim, ok := resolveCLIFromRegistry("windows", envReg, exists, "liminality")
+	if !ok || !gotLim.Exists || gotLim.Path != limGP || gotLim.Server != "liminality" {
+		t.Fatalf("expected liminality ghostprotocol.exe from registry, got ok=%v res=%+v", ok, gotLim)
+	}
+
+	// Within the same server tier, ghostprotocol.exe beats swarm.exe.
+	existing[stillGP] = true
+	gotBest, ok := resolveCLIFromRegistry("windows", envReg, exists, "stillness")
+	if !ok || gotBest.Path != stillGP {
+		t.Fatalf("expected ghostprotocol.exe to beat swarm.exe, got ok=%v res=%+v", ok, gotBest)
+	}
+
+	// LOCALAPPDATA fallback works via resolveCLIInfoWith when standard paths do not exist.
+	localApp := filepath.Join(tmp, "local")
+	fallbackReg := filepath.Join(localApp, "frontier-client-api", "registry")
+	if err := os.MkdirAll(fallbackReg, 0o755); err != nil {
+		t.Fatalf("mkdir fallback reg: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fallbackReg, "c.json"), []byte(fmt.Sprintf(`{"root":%q}`, limRoot)), 0o644); err != nil {
+		t.Fatalf("write c.json: %v", err)
+	}
+	gotFallback := resolveCLIInfoWith(
+		"windows",
+		func(k string) string {
+			if k == "LOCALAPPDATA" {
+				return localApp
+			}
+			return ""
+		},
+		exists,
+		nil,
+		"liminality",
+	)
+	if !gotFallback.Exists || gotFallback.Path != limGP || gotFallback.Server != "liminality" {
+		t.Fatalf("expected LOCALAPPDATA registry fallback to find %q, got %+v", limGP, gotFallback)
+	}
+}

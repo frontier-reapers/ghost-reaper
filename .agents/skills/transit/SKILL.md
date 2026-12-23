@@ -87,7 +87,13 @@ python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" 
 
 # Execute guarded Torch Ejector cast (stops ship, charges torches, re-checks gate, tolerates load transients)
 python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" deploy-cast --system "<SYSTEM>" --lanterns 3
+
+# Probe or execute an open-space escape hop (checks 0° heading, then 5 orthogonal vectors)
+python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" escape-hop --distance-km 1000 --quote-only
+python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" escape-hop --distance-km 1000 --exit-cast-hud
 ```
+
+`cast_transit.py` automatically paginates `list_cast_targets` past 60 targets (`offset` / `truncated`) and re-issues `cast_plot(..., align=True)` if onboard alignment stalls (`plot.off_rad` stops decreasing over ~4 s). `escape-hop` separates ship-level blockers (`fuel_short`, `no_generator`, `over_capacity`, `walled`, `settle_left_s`, `cooldown_s`, thermal limit) from directional blockers (`warning`, `arrival <= 0`, `castable: false`), tries an emergency cargo `refuel` on `fuel_short` (unless `--no-refuel`), and optionally clears Cast HUD mode via `ready_module` toggle (`--exit-cast-hud`, also available on `cast-gate` and `cast-point`).
 
 Safety gates enforced by `quote-deploy` / `deploy-cast` (exit code `2` without touching cargo Torches):
 - `caustic_overshoot_risk`: `landing_spread > max_spread_ratio (0.50) × destination_LS × 0.2998 Gm` (prevents `arrival: 1.0` overshoot into barren `Caustic ########` voids).

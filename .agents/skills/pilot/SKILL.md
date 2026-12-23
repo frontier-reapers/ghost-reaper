@@ -19,7 +19,7 @@ Execute open database objectives first (updating `status`/`notes` as you progres
 
 ## Scripts
 
-- `scripts/aoo.py`: Thin Python client for Ghost Protocol / ARMY OF ONE (`call()`, `stream_events()`, `resolve_cli()`, and `iter_core_modules()`). Respects `--cli`/`--server`/`--resolve-cli`, `GHOSTPROTOCOL_CLI`/`ARMYOFONE_CLI`, `GHOSTPROTOCOL_PROGRAM`/`ARMYOFONE_PROGRAM` (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted), `EVE_FRONTIER_SERVER` (default `stillness`, falling back to `liminality`), running dashboard `/api/overview` (with `--resolve-cli`), and `PATH`; auto-resolves native Windows (`C:\CCP\EVE Frontier\<server>\bin64\ghostprotocol.exe` / `armyofone.exe` / `swarm.exe`), macOS, WSL, and Wine paths.
+- `scripts/aoo.py`: Thin Python client for Ghost Protocol / ARMY OF ONE (`call()`, `stream_events()`, `resolve_cli()`, and `iter_core_modules()`). Respects `--cli`/`--server`/`--resolve-cli`, `GHOSTPROTOCOL_CLI`/`ARMYOFONE_CLI`, `GHOSTPROTOCOL_PROGRAM`/`ARMYOFONE_PROGRAM` (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted), `EVE_FRONTIER_SERVER` (default `stillness`, falling back to `liminality`), running dashboard `/api/overview` (with `--resolve-cli`), client API registry JSONs (`FRONTIER_CLIENT_API_REGISTRY` or `%LOCALAPPDATA%\frontier-client-api\registry`), and `PATH`; auto-resolves native Windows (`C:\CCP\EVE Frontier\<server>\bin64\ghostprotocol.exe` / `armyofone.exe` / `swarm.exe`), macOS, WSL, and Wine paths.
 - `scripts/power_up.py`: Powers on the ship (retrying through post-spawn network sync), brings the generator and core modules online in dependency order, loads any lens in cargo into the `Cutting Laser`, and prints ship readiness.
 - `scripts/scout_system.py`: Runs a fast tactical recon snapshot of the current solar system, ship vitals/cargo, nearby objects, structures, gates, and sites.
 - `scripts/leap_to.py`: Loop 1 multi-hop `Leap` transit controller with pre-flight `Leap` + `Leap Booster` readiness validation (exiting code `2` on Solo/Alone Spawn or unboosted hulls so you never accidentally slowboat), `inflight` view setup, alignment, `look_around` obstacle avoidance, capacitor reserve floor (`--cap-floor-gj` / `--cap-resume-gj`), fuel safety floor (`--fuel-floor`, warning below 15% per the `fuel` skill), hostile abort guard, and `--allow-overheated` thermal evacuation override.
@@ -90,9 +90,9 @@ Avoid schema/argument retries by checking these exact parameter names:
 
 | Tool | Required / Exact Arguments | Common Mistake to Avoid |
 |---|---|---|
-| `list_recipes` | `module_id` (optional `recipe_id`) | Omitting `module_id` or passing output `type_id` |
+| `list_recipes` | `module_id` (optional `recipe_id`, `only_runnable`) | Omitting `module_id` or passing output `type_id` |
 | `preview_recipe` | `module_id`, `recipe_id` | Omitting `module_id` |
-| `start_job` | `module_id`, `recipe_id`, `runs`, optional `item_ids` | Passing `input_items` instead of `item_ids` |
+| `start_job` | `module_id`, `recipe_id`, `runs` (`0` = all covered refine runs), optional `item_ids` | Passing `input_items` instead of `item_ids` |
 | `directional_scan` | `module_id`, `scan_id` OR `x, y, z`, `angle` (`2.5..45`) | Passing `direction` |
 | `describe_command` | `name` | Passing `command` |
 | `set_throttle` | `fraction` (`0.0..1.0`) | Passing `throttle` |
@@ -101,7 +101,8 @@ Avoid schema/argument retries by checking these exact parameter names:
 | `load_charge` | `module_id`, `type_id` | Passing `item_id` instead of `type_id` |
 | `list_fit_spots` / `list_exterior_spots` | `item_id` (plus `tipped` on `list_fit_spots`) | Passing `type_id` instead of cargo `item_id`, or `tip` instead of `tipped` |
 | `fly_to` | `ball_id`, `distance` (or `ball_id=0, x, y, z`) | Passing `stop_distance` instead of `distance` |
-| `cast_plot` (open-space hop) | `target_id=0`, `distance`, `x`, `y`, `z` | Omitting `target_id=0` or passing coordinates as a list |
+| `list_cast_targets` | optional `offset` (60/page when `truncated` is true) | Ignoring pagination in crowded systems |
+| `cast_plot` (open-space hop) | `target_id=0`, `distance`, optional `x`, `y`, `z` (omitted = current heading) | Omitting `target_id=0` or passing coordinates as a list |
 | `memory.py update` | `--id <ID>` (plus fields) | Passing the ID positionally instead of `--id` |
 | `set_flight_input` | `pitch, yaw, roll, horizontal_strafe, vertical_strafe, brake` | Passing `forward` / `strafe` / `vertical` |
 | `look_around` | `directions: "six"` or `"all"` | Passing `"ahead"` |

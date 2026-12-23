@@ -11,6 +11,8 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -125,7 +127,133 @@ func ResolveCLI(serverName string) string {
 
 // ResolveCLIInfo locates the Ghost Protocol / ARMY OF ONE binary and reports server/existence metadata.
 func ResolveCLIInfo(serverName string) ResolvedCLI {
-	return ghostprotocol.ResolveCLIWithEnv("", serverName, procwatch.NewOSChecker())
+	res := ghostprotocol.ResolveCLIWithEnv("", serverName, procwatch.NewOSChecker())
+	if !res.Exists && !res.Explicit {
+		requested := res.RequestedServer
+		if requested == "" {
+			requested = strings.ToLower(strings.TrimSpace(serverName))
+		}
+		if requested == "" {
+			requested = strings.ToLower(strings.TrimSpace(os.Getenv("EVE_FRONTIER_SERVER")))
+		}
+		if requested == "" {
+			requested = "stillness"
+		}
+		isFile := func(p string) bool {
+			info, err := os.Stat(p)
+			return err == nil && info.Mode().IsRegular()
+		}
+		if regRes, ok := resolveCLIFromRegistry(runtime.GOOS, os.Getenv, isFile, requested); ok {
+			return regRes
+		}
+	}
+	return res
+}
+
+func resolveCLIFromRegistry(
+	goos string,
+	getenv func(string) string,
+	exists func(string) bool,
+	requestedServer string,
+) (ResolvedCLI, bool) {
+	if getenv == nil || exists == nil {
+		return ResolvedCLI{}, false
+	}
+	regDir := strings.TrimSpace(getenv("FRONTIER_CLIENT_API_REGISTRY"))
+	if regDir == "" {
+		if localAppData := strings.TrimSpace(getenv("LOCALAPPDATA")); localAppData != "" {
+			regDir = filepath.Join(localAppData, "frontier-client-api", "registry")
+		}
+	}
+	if regDir == "" {
+		return ResolvedCLI{}, false
+	}
+	entries, err := os.ReadDir(regDir)
+	if err != nil {
+		return ResolvedCLI{}, false
+	}
+
+	requested := strings.ToLower(strings.TrimSpace(requestedServer))
+	if requested == "" {
+		requested = "stillness"
+	}
+
+	var bins []string
+	switch goos {
+	case "windows":
+		bins = []string{"ghostprotocol.exe", "armyofone.exe", "swarm.exe"}
+	case "darwin":
+		bins = []string{"ghostprotocol", "armyofone", "swarm"}
+	default:
+		bins = []string{"ghostprotocol", "ghostprotocol.exe", "armyofone", "armyofone.exe", "swarm", "swarm.exe"}
+	}
+
+	type regEntry struct {
+		Root string `json:"root"`
+	}
+
+	bestPath := ""
+	bestTier := 2
+	bestBinIdx := len(bins)
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(regDir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var parsed regEntry
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			continue
+		}
+		root := strings.TrimSpace(parsed.Root)
+		if root == "" {
+			continue
+		}
+
+		roots := []string{root}
+		if goos != "windows" && len(root) >= 3 && root[1] == ':' && (root[2] == '\\' || root[2] == '/') {
+			drive := strings.ToLower(root[:1])
+			if drive >= "a" && drive <= "z" {
+				rest := strings.ReplaceAll(root[3:], `\`, "/")
+				roots = append(roots, "/mnt/"+drive+"/"+rest)
+			}
+		}
+
+		for _, r := range roots {
+			for binIdx, bin := range bins {
+				cand := filepath.Join(r, "bin64", bin)
+				if goos != "windows" && strings.HasPrefix(r, "/mnt/") {
+					cand = r + "/bin64/" + bin
+				}
+				if !exists(cand) {
+					continue
+				}
+				inferred := InferServerFromCLIPath(cand, requested)
+				tier := 1
+				if strings.EqualFold(inferred, requested) {
+					tier = 0
+				}
+				if tier < bestTier || (tier == bestTier && binIdx < bestBinIdx) {
+					bestPath = cand
+					bestTier = tier
+					bestBinIdx = binIdx
+				}
+			}
+		}
+	}
+
+	if bestPath == "" {
+		return ResolvedCLI{}, false
+	}
+	return ResolvedCLI{
+		Path:            bestPath,
+		Server:          InferServerFromCLIPath(bestPath, requested),
+		RequestedServer: requested,
+		Exists:          true,
+	}, true
 }
 
 // ResolveCLIFromClientExe locates a sibling Ghost Protocol CLI next to a running
@@ -170,6 +298,11 @@ func resolveCLIInfoWith(
 	}
 	res := ghostprotocol.ResolveCLIWithDrives(goos, "", requested, home, winePrefix, []string{"C:"}, exists, lookPath)
 	res.RequestedServer = requested
+	if !res.Exists && !res.Explicit {
+		if regRes, ok := resolveCLIFromRegistry(goos, getenv, exists, requested); ok {
+			return regRes
+		}
+	}
 	return res
 }
 

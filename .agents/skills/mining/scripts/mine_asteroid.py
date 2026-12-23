@@ -197,19 +197,30 @@ def _has_hostile_threat(*, character: str | None, program: str | None) -> str | 
     return None
 
 
+SCOOP_IN_FLIGHT_TTL_S = 6.0
+SCOOP_MAX_ATTEMPTS = 2
+
+
 def _scoop_nearby_drops(
     *,
     target_ore: str,
     scooped_ids: set[str],
+    in_flight: dict[str, float] | None = None,
+    scoop_attempts: dict[str, int] | None = None,
     character: str | None,
     program: str | None,
 ) -> int:
+    now = time.time()
+    if in_flight is not None:
+        expired = [bid for bid, ts in in_flight.items() if now - ts >= SCOOP_IN_FLIGHT_TTL_S]
+        for bid in expired:
+            del in_flight[bid]
     nearby = _c("list_nearby", {"distance": 3000}, character=character, program=program).get("objects", [])
     taken_now = 0
     needle = target_ore.strip().lower()
     for obj in nearby:
         bid = str(obj.get("ball_id") or "")
-        if not bid or bid in scooped_ids:
+        if not bid or bid in scooped_ids or (in_flight is not None and bid in in_flight):
             continue
         dist = float(obj.get("distance") or 1e9)
         if dist > 2450.0:
@@ -238,8 +249,17 @@ def _scoop_nearby_drops(
         ):
             try:
                 res = _c("take", {"ball_id": bid}, character=character, program=program)
-                scooped_ids.add(bid)
-                taken_now += 1
+                if in_flight is not None and scoop_attempts is not None:
+                    attempt = scoop_attempts.get(bid, 0) + 1
+                    scoop_attempts[bid] = attempt
+                    in_flight[bid] = time.time()
+                    if attempt == 1:
+                        taken_now += 1
+                    if attempt >= SCOOP_MAX_ATTEMPTS:
+                        scooped_ids.add(bid)
+                else:
+                    scooped_ids.add(bid)
+                    taken_now += 1
                 print(f"[mine] Scooped {obj.get('type_name') or obj.get('name')} ({bid}) at {dist:.0f} m: {res}", flush=True)
             except GameError as exc:
                 msg = str(exc).lower()
@@ -286,6 +306,8 @@ def mine_loop(
     start_qty = _cargo_qty(start_cargo, target_ore)
     run_start_unix = time.time() - 1.0
     scooped_ids: set[str] = set()
+    in_flight: dict[str, float] = {}
+    scoop_attempts: dict[str, int] = {}
     scoops_count = 0
     aim_idx = 0
     miss_streak = 0
@@ -422,6 +444,8 @@ def mine_loop(
             n_scooped = _scoop_nearby_drops(
                 target_ore=target_ore,
                 scooped_ids=scooped_ids,
+                in_flight=in_flight,
+                scoop_attempts=scoop_attempts,
                 character=character,
                 program=program,
             )
@@ -464,6 +488,8 @@ def mine_loop(
     scoops_count += _scoop_nearby_drops(
         target_ore=target_ore,
         scooped_ids=scooped_ids,
+        in_flight=in_flight,
+        scoop_attempts=scoop_attempts,
         character=character,
         program=program,
     )

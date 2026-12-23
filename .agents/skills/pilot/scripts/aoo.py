@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -195,6 +196,76 @@ def _pick_existing_candidate(server: str) -> tuple[Path | None, tuple[Path, ...]
     return None, candidates
 
 
+def _registry_cli_candidates(server: str | None = None) -> tuple[Path, ...]:
+    """Return CLI candidates derived from the client API registry directory."""
+    env_dir = os.environ.get("FRONTIER_CLIENT_API_REGISTRY", "").strip()
+    if env_dir:
+        reg_dir = Path(env_dir)
+    else:
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if not local_app_data:
+            return ()
+        reg_dir = Path(local_app_data) / "frontier-client-api" / "registry"
+    if not reg_dir.is_dir():
+        return ()
+
+    srv = (server or os.environ.get("EVE_FRONTIER_SERVER") or "stillness").strip().lower() or "stillness"
+    if os.name == "nt":
+        bins = ("ghostprotocol.exe", "armyofone.exe", "swarm.exe")
+    elif sys.platform == "darwin":
+        bins = ("ghostprotocol", "armyofone", "swarm")
+    else:
+        bins = ("ghostprotocol", "ghostprotocol.exe", "armyofone", "armyofone.exe", "swarm", "swarm.exe")
+
+    preferred_roots: list[Path] = []
+    other_roots: list[Path] = []
+    for entry in sorted(reg_dir.glob("*.json")):
+        try:
+            data = json.loads(entry.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        raw_root = data.get("root")
+        if not isinstance(raw_root, str) or not raw_root.strip():
+            continue
+        root_str = raw_root.strip()
+        root_paths: list[Path] = [Path(root_str)]
+        if os.name != "nt":
+            m = re.match(r"^([A-Za-z]):[\\/](.*)$", root_str)
+            if m:
+                drive = m.group(1).lower()
+                rest = m.group(2).replace("\\", "/")
+                root_paths.append(Path(f"/mnt/{drive}/{rest}"))
+                root_paths.append(Path(f"/{drive}/{rest}"))
+
+        for rp in root_paths:
+            parts_low = {p.lower() for p in rp.parts}
+            if srv in parts_low:
+                preferred_roots.append(rp)
+            else:
+                other_roots.append(rp)
+
+    out: list[Path] = []
+    seen: set[str] = set()
+    for tier_roots in (preferred_roots, other_roots):
+        for b in bins:
+            for rp in tier_roots:
+                cand = rp / "bin64" / b
+                key = str(cand)
+                if key not in seen:
+                    seen.add(key)
+                    out.append(cand)
+    return tuple(out)
+
+
+def _pick_existing_registry_cli(server: str | None = None) -> Path | None:
+    for candidate in _registry_cli_candidates(server):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def resolve_cli(
     server: str | None = None,
     cli: str | None = None,
@@ -205,9 +276,13 @@ def resolve_cli(
         return Path(cli.strip())
 
     if server and server.strip():
-        found, candidates = _pick_existing_candidate(server.strip())
+        srv = server.strip()
+        found, candidates = _pick_existing_candidate(srv)
         if found is not None:
             return found
+        reg_found = _pick_existing_registry_cli(srv)
+        if reg_found is not None:
+            return reg_found
         which = _which_cli()
         if which is not None:
             return which
@@ -223,6 +298,9 @@ def resolve_cli(
         found, candidates = _pick_existing_candidate(env_server)
         if found is not None:
             return found
+        reg_found = _pick_existing_registry_cli(env_server)
+        if reg_found is not None:
+            return reg_found
         which = _which_cli()
         if which is not None:
             return which
@@ -236,6 +314,9 @@ def resolve_cli(
     found, candidates = _pick_existing_candidate("stillness")
     if found is not None:
         return found
+    reg_found = _pick_existing_registry_cli("stillness")
+    if reg_found is not None:
+        return reg_found
     which = _which_cli()
     if which is not None:
         return which

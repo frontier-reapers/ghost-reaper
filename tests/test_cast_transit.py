@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TRANSIT_SCRIPTS = REPO_ROOT / ".agents" / "skills" / "transit" / "scripts"
@@ -146,3 +149,198 @@ def test_sun_clearance_and_dogleg_waypoint() -> None:
     _, _, _, min_sun_wp, has_dip = cast_transit.pick_dogleg_waypoint(start_pos, end_pos, suns)
     assert has_dip is False
     assert min_sun_wp >= 60e9
+
+
+def test_list_all_cast_targets_paginates(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict] = []
+
+    def fake_call(cmd: str, args: dict, **kw: object) -> dict:
+        assert cmd == "list_cast_targets"
+        calls.append(dict(args))
+        if not args:
+            return {"targets": [{"target_id": 1}, {"target_id": 2}], "truncated": True}
+        assert args == {"offset": 2}
+        return {"targets": [{"target_id": 3}], "truncated": False}
+
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_call)
+    got = cast_transit.list_all_cast_targets("Pilot")
+    assert [t["target_id"] for t in got] == [1, 2, 3]
+    assert len(calls) == 2
+
+
+def test_classify_cast_quote_blocker() -> None:
+    assert cast_transit.classify_cast_quote_blocker(None) == (False, False, "")
+    assert cast_transit.classify_cast_quote_blocker({"castable": True, "arrival": 1.0}) == (False, False, "")
+
+    for quote in (
+        {"fuel_short": True, "fuel_kg": 120.0, "fuel_held_kg": 40.0},
+        {"no_generator": True},
+        {"over_capacity": True},
+        {"walled": True},
+        {"settle_left_s": 5.0},
+        {"cooldown_s": 12.0},
+        {"temperature_k": 450.0, "heat_k": 400.0, "heat_limit_k": 800.0},
+    ):
+        blocked, ship_level, reason = cast_transit.classify_cast_quote_blocker(quote)
+        assert blocked is True and ship_level is True and reason
+
+    for quote in (
+        {"warning": "Line intersects Sun"},
+        {"arrival": 0.0},
+        {"castable": False, "why_not": "Obstructed"},
+    ):
+        blocked, ship_level, reason = cast_transit.classify_cast_quote_blocker(quote)
+        assert blocked is True and ship_level is False and reason
+
+
+def test_build_orthogonal_directions() -> None:
+    for fwd in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 2.0, -2.0]):
+        fn = cast_transit.vunit(fwd)
+        dirs = cast_transit.build_orthogonal_directions(fwd)
+        assert [name for name, _ in dirs] == ["90_right", "180_reverse", "90_left", "90_up", "90_down"]
+        for name, vec in dirs:
+            assert math.isclose(cast_transit.vnorm(vec), 1.0, abs_tol=1e-6)
+            dot = cast_transit.vdot(fn, vec)
+            if name == "180_reverse":
+                assert math.isclose(dot, -1.0, abs_tol=1e-6)
+            else:
+                assert math.isclose(dot, 0.0, abs_tol=1e-6)
+
+
+def test_find_escape_hop_vector_heading_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1. Clear 0° heading omits x/y/z
+    seen_args: list[dict] = []
+
+    def fake_clear(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "get_cast_quote":
+            seen_args.append(dict(args))
+            return {"castable": True, "arrival": 1.0}
+        raise AssertionError(f"unexpected {cmd}")
+
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_clear)
+    res = cast_transit.find_escape_hop_vector("Pilot", 500_000.0)
+    assert res["ready"] is True and res["label"] == "heading_0"
+    assert "x" not in seen_args[0] and "y" not in seen_args[0] and "z" not in seen_args[0]
+    assert res["plot_args"] == {"target_id": 0, "distance": 500_000.0, "align": True}
+
+    # 2. Directional block falls back to orthogonal probe
+    quote_seq = [
+        {"castable": False, "arrival": 0.0, "why_not": "blocked"},
+        {"castable": True, "arrival": 1.0},
+    ]
+
+    def fake_ortho(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "get_cast_quote":
+            return quote_seq.pop(0)
+        if cmd == "get_ship_state":
+            return {"position": [10.0, 20.0, 30.0], "velocity": [100.0, 0.0, 0.0]}
+        raise AssertionError(f"unexpected {cmd}")
+
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_ortho)
+    res2 = cast_transit.find_escape_hop_vector("Pilot", 200_000.0)
+    assert res2["ready"] is True and res2["label"] == "90_right"
+    assert "x" in res2["plot_args"] and res2["plot_args"]["align"] is True
+
+    # 3. Ship-level fuel_short triggers emergency cargo refuel when enabled
+    refuel_calls: list[dict] = []
+    q_fuel = [{"fuel_short": True, "fuel_kg": 100.0, "fuel_held_kg": 0.0}, {"castable": True, "arrival": 1.0}]
+
+    def fake_refuel(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "get_cast_quote":
+            return q_fuel.pop(0)
+        if cmd == "get_vitals":
+            return {"fuel": 0.0}
+        if cmd == "list_cargo":
+            return {"items": [{"is_fuel": True, "type_id": 98667, "item_id": 42, "quantity": 200.0}]}
+        if cmd == "refuel":
+            refuel_calls.append(dict(args))
+            return {"amount": 200.0}
+        raise AssertionError(f"unexpected {cmd}")
+
+    monkeypatch.setattr(cast_transit.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_refuel)
+    res3 = cast_transit.find_escape_hop_vector("Pilot", 200_000.0, auto_refuel=True)
+    assert res3["ready"] is True and res3["refuel"]["loaded"] is True
+    assert refuel_calls == [{"amount": 0, "type_id": 98667}]
+
+    # 4. Ship-level blocker without auto_refuel aborts without probing orthogonal vectors
+    def fake_ship_block(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "get_cast_quote":
+            return {"no_generator": True}
+        raise AssertionError(f"should not call {cmd}")
+
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_ship_block)
+    res4 = cast_transit.find_escape_hop_vector("Pilot", 200_000.0, auto_refuel=False)
+    assert res4["ready"] is False and res4["ship_blocked"] is True
+
+
+def test_wait_for_settle_and_plot_replots_on_off_rad_stall(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    plot_calls: list[dict] = []
+    status_seq = [
+        {"plotted": True, "plot": {"aligned": False, "off_rad": 0.80}},
+        {"plotted": True, "plot": {"aligned": False, "off_rad": 0.80}},
+        {"plotted": True, "plot": {"aligned": True, "off_rad": 0.01}},
+    ]
+
+    def fake_time() -> float:
+        return now[0]
+
+    def fake_sleep(s: float) -> None:
+        now[0] += max(s, 5.0)
+
+    def fake_call(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "get_cast_quote":
+            return {"castable": True, "arrival": 1.0, "charge_s": 5.0, "distance": 10000.0}
+        if cmd == "get_ship_state":
+            return {"position": [0.0, 0.0, 0.0]}
+        if cmd == "cast_plot":
+            plot_calls.append(dict(args))
+            return {"plotted": True}
+        if cmd == "get_cast_status":
+            if status_seq:
+                return status_seq.pop(0)
+            return {"phase": {"name": "transit", "left_s": 1.0}}
+        if cmd == "cast_commit":
+            return {"committed": True}
+        raise AssertionError(f"unexpected {cmd}")
+
+    monkeypatch.setattr(cast_transit.time, "time", fake_time)
+    monkeypatch.setattr(cast_transit.time, "sleep", fake_sleep)
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_call)
+    monkeypatch.setattr(
+        cast_transit,
+        "wait_for_cast_arrival",
+        lambda char, start_pos, timeout_s=180, program=None: ({"position": [10000.0, 0.0, 0.0]}, {}),
+    )
+    monkeypatch.setattr(
+        cast_transit.aoo,
+        "call",
+        lambda cmd, args, **kw: {"external": 10.0, "internal": 20.0} if cmd == "get_temperature" else fake_call(cmd, args, **kw),
+    )
+
+    cast_transit.wait_for_settle_and_plot("Pilot", {"target_id": 0, "distance": 10000.0}, "test-hop")
+    assert len(plot_calls) == 2
+    assert all(c.get("align") is True for c in plot_calls)
+
+
+def test_exit_cast_hud_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict]] = []
+
+    def fake_call(cmd: str, args: dict, **kw: object) -> dict:
+        calls.append((cmd, dict(args)))
+        if cmd == "list_abilities":
+            return {
+                "modules": [
+                    {"module_id": 10, "online": True, "slot_mode": "active"},
+                    {"module_id": 20, "online": False, "slot_mode": "scan"},
+                    {"module_id": 30, "online": True, "slot_mode": "skill_shot"},
+                ]
+            }
+        return {"armed": args.get("ready", False)}
+
+    monkeypatch.setattr(cast_transit.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_call)
+    assert cast_transit.exit_cast_hud_mode("Pilot") is True
+    assert calls[1] == ("ready_module", {"module_id": 30, "ready": True})
+    assert calls[2] == ("ready_module", {"module_id": 30, "ready": False})
