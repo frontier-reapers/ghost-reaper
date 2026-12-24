@@ -412,58 +412,11 @@ def try_emergency_cargo_refuel(
     char: str,
     program: str | None = None,
 ) -> dict[str, Any]:
-    """Attempt to top up fuel bays from cargo fuel stacks."""
-    before_fuel = 0.0
-    try:
-        before_fuel = float((aoo.call("get_vitals", {}, character=char, program=program) or {}).get("fuel") or 0.0)
-    except Exception:
-        pass
+    """Attempt to top up fuel bays from cargo fuel stacks using positive integer amounts."""
+    def _call(cmd: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        return aoo.call(cmd, args or {}, character=char, program=program)
 
-    cargo = aoo.call("list_cargo", {}, character=char, program=program)
-    items = cargo.get("items") if isinstance(cargo, dict) else None
-    if not isinstance(items, list):
-        return {"loaded": False, "added_kg": 0.0, "method": None}
-
-    by_type: list[tuple[int, int | str | None]] = []
-    seen_types: set[int] = set()
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        if not (it.get("is_fuel") or it.get("fuel")):
-            continue
-        if float(it.get("quantity") or 0.0) < 1.0:
-            continue
-        tid = int(it.get("type_id") or 0)
-        iid = it.get("item_id")
-        if tid and tid not in seen_types:
-            seen_types.add(tid)
-            by_type.append((tid, iid))
-
-    for tid, iid in by_type:
-        try:
-            res = aoo.call("refuel", {"amount": 0, "type_id": tid}, character=char, program=program)
-            amt = res.get("amount") if isinstance(res, dict) else None
-            if amt is not None and float(amt) > 0.0:
-                return {"loaded": True, "added_kg": float(amt), "type_id": tid, "method": "type_id"}
-            after_fuel = float((aoo.call("get_vitals", {}, character=char, program=program) or {}).get("fuel") or before_fuel)
-            if after_fuel > before_fuel:
-                return {"loaded": True, "added_kg": after_fuel - before_fuel, "type_id": tid, "method": "type_id"}
-        except Exception:
-            pass
-
-        if iid is not None:
-            try:
-                res = aoo.call("refuel", {"amount": 0, "item_id": iid}, character=char, program=program)
-                amt = res.get("amount") if isinstance(res, dict) else None
-                if amt is not None and float(amt) > 0.0:
-                    return {"loaded": True, "added_kg": float(amt), "item_id": iid, "method": "item_id"}
-                after_fuel = float((aoo.call("get_vitals", {}, character=char, program=program) or {}).get("fuel") or before_fuel)
-                if after_fuel > before_fuel:
-                    return {"loaded": True, "added_kg": after_fuel - before_fuel, "item_id": iid, "method": "item_id"}
-            except Exception:
-                continue
-
-    return {"loaded": False, "added_kg": 0.0, "method": None}
+    return aoo.refuel_from_cargo(_call)
 
 
 def find_escape_hop_vector(
@@ -954,6 +907,137 @@ def check_displacement_shield_clear(
     return True, None
 
 
+def count_cargo_cast_torches(
+    char: str,
+    program: str | None = None,
+) -> int | None:
+    """Return total cargo Cast Torch / Lantern count, or None if unavailable."""
+    try:
+        cargo = aoo.call("list_cargo", {}, character=char, program=program)
+    except Exception:
+        return None
+    if not isinstance(cargo, dict) or not isinstance(cargo.get("items"), list):
+        return None
+    total = 0
+    for item in cargo["items"]:
+        if not isinstance(item, dict):
+            continue
+        tid = int(item.get("type_id") or 0)
+        name = str(item.get("type_name") or "").strip().lower()
+        if tid == 99221 or name in ("cast torch", "lantern"):
+            total += int(float(item.get("quantity") or 0.0))
+    return total
+
+
+def run_sweep_deploy(
+    char: str,
+    *,
+    systems: list[str] | None = None,
+    lanterns: int = 3,
+    max_spread_ratio: float = 0.20,
+    min_arrival: float = 1.0,
+    limit: int = 25,
+    program: str | None = None,
+) -> dict[str, Any]:
+    """Quote candidate destination systems and rank clear escape / stepping-stone routes."""
+    ks = aoo.call("list_known_systems", {"limit": min(25, max(1, int(limit)))}, character=char, program=program)
+    here = ks.get("here") or {}
+    origin_caustic = is_caustic_system(here.get("name"), here.get("id"))
+    if systems:
+        names = [s.strip() for s in systems if s.strip()]
+    else:
+        names = []
+        for s in ks.get("systems") or []:
+            if not isinstance(s, dict):
+                continue
+            sname = str(s.get("name") or "").strip()
+            if not sname or sname.lower() == str(here.get("name") or "").lower():
+                continue
+            dly = s.get("distance_ly")
+            if origin_caustic and dly is not None and float(dly) <= 0.05:
+                continue
+            names.append(sname)
+
+    results: list[dict[str, Any]] = []
+    for name in names:
+        try:
+            rep = run_quote_deploy(
+                char,
+                name,
+                lanterns=lanterns,
+                max_spread_ratio=max_spread_ratio,
+                min_arrival=min_arrival,
+                program=program,
+            )
+            saf = rep["safety"]
+            tgt = rep["target"]
+            results.append(
+                {
+                    "system": tgt.get("name") or name,
+                    "system_id": tgt.get("id"),
+                    "distance_ly": tgt.get("distance_ly"),
+                    "visited": bool(saf.get("destination_visited")),
+                    "safe": bool(saf.get("safe")),
+                    "arrival": saf.get("arrival"),
+                    "break_chance": saf.get("break_chance"),
+                    "spread_tm": round(float(saf["spread_m"]) / 1e12, 3) if saf.get("spread_m") is not None else None,
+                    "spread_ratio": saf.get("spread_ratio"),
+                    "bubble_ls": saf.get("bubble_ls"),
+                    "reasons": saf.get("reasons") or [],
+                    "warnings": saf.get("warnings") or [],
+                }
+            )
+        except Exception as exc:
+            results.append(
+                {
+                    "system": name,
+                    "safe": False,
+                    "visited": False,
+                    "spread_ratio": None,
+                    "distance_ly": None,
+                    "reasons": [str(exc)],
+                }
+            )
+
+    results.sort(
+        key=lambda r: (
+            0 if r.get("safe") else 1,
+            0 if r.get("visited") else 1,
+            float(r["spread_ratio"]) if r.get("spread_ratio") is not None else 9999.0,
+            float(r["distance_ly"]) if r.get("distance_ly") is not None else 9999.0,
+        )
+    )
+    return {
+        "origin": here,
+        "lanterns": lanterns,
+        "max_spread_ratio": max_spread_ratio,
+        "count": len(results),
+        "candidates": results,
+    }
+
+
+def prepare_transit_loadout(char: str, program: str | None = None) -> dict[str, Any]:
+    """Top fuel from cargo and offline non-transit utility modules to stretch multi-gate range."""
+    refuel_res = try_emergency_cargo_refuel(char, program=program)
+    offlined: list[str] = []
+    optional_names = {"cutting laser", "gravity sensor", "emergency printer", "emergency processor"}
+    try:
+        mods = (aoo.call("list_modules", {}, character=char, program=program) or {}).get("modules") or []
+    except Exception:
+        mods = []
+    for m in mods:
+        if not isinstance(m, dict) or not m.get("online"):
+            continue
+        tname = str(m.get("type_name") or "").strip().lower()
+        if tname in optional_names and m.get("module_id") is not None:
+            try:
+                aoo.call("set_module_online", {"module_id": m["module_id"], "online": False}, character=char, program=program)
+                offlined.append(str(m.get("type_name")))
+            except Exception:
+                continue
+    return {"refuel": refuel_res, "offlined": offlined}
+
+
 def run_deploy_cast(
     char: str,
     system_name: str,
@@ -963,6 +1047,8 @@ def run_deploy_cast(
     charge_wait_s: int,
     force: bool,
     program: str | None = None,
+    min_reserve_torches: int = 3,
+    allow_last_shot: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     if int(lanterns) != 3:
         return 2, {
@@ -970,10 +1056,34 @@ def run_deploy_cast(
             "error": "deploy_cast requires lanterns=3 (game rejects any other count with not_the_kit)",
         }
 
+    cargo_torches = count_cargo_cast_torches(char, program=program)
+    if cargo_torches is not None and cargo_torches < int(lanterns):
+        return 2, {
+            "status": "refused_insufficient_cargo_torches",
+            "cargo_torches": cargo_torches,
+            "required": int(lanterns),
+            "error": f"Only {cargo_torches} cargo Cast Torch(es) available; need >= {int(lanterns)}",
+        }
+
     report = run_quote_deploy(char, system_name, lanterns, max_spread_ratio, min_arrival, program=program)
+    if cargo_torches is not None:
+        report["cargo_torches"] = cargo_torches
     if not report["safety"]["safe"] and not force:
         report["status"] = "refused_safety_gate"
         return 2, report
+
+    if not allow_last_shot and not force and cargo_torches is not None:
+        remaining = cargo_torches - int(lanterns)
+        saf = report["safety"]
+        spread_ratio = saf.get("spread_ratio")
+        risky_target = (saf.get("destination_visited") is False) or (
+            spread_ratio is not None and float(spread_ratio) > 0.25
+        )
+        if remaining < int(min_reserve_torches) and risky_target:
+            report["status"] = "refused_golden_reserve"
+            report["remaining_after_cast"] = remaining
+            report["min_reserve_torches"] = int(min_reserve_torches)
+            return 2, report
 
     shield_ok, shield_reason = check_displacement_shield_clear(char, program=program)
     if not shield_ok:
@@ -1174,7 +1284,15 @@ def main() -> int:
     p_rt = sub.add_parser("route", help="Execute a multi-gate Sun-safe route.")
     p_rt.add_argument("--gates", required=True, help="Comma-separated gate name substrings")
     p_rt.add_argument("--fuel-floor-kg", type=float, default=870.0)
+    p_rt.add_argument("--prepare-transit", action="store_true", help="Top fuel from cargo and offline non-transit utility modules")
     p_rt.add_argument("--sync", action="store_true")
+
+    p_sw = sub.add_parser("sweep-deploy", help="Rank candidate interstellar deploy_cast targets/Caustic exits.")
+    p_sw.add_argument("--systems", default=None, help="Optional comma-separated system names (defaults to list_known_systems)")
+    p_sw.add_argument("--lanterns", type=int, default=3)
+    p_sw.add_argument("--max-spread-ratio", type=float, default=0.20)
+    p_sw.add_argument("--min-arrival", type=float, default=1.0)
+    p_sw.add_argument("--limit", type=int, default=25)
 
     p_qd = sub.add_parser("quote-deploy", help="Read-only Torch Ejector quote with Caustic bubble-size safety gate.")
     p_qd.add_argument("--system", required=True, help="Destination solar system name")
@@ -1188,6 +1306,8 @@ def main() -> int:
     p_dc.add_argument("--max-spread-ratio", type=float, default=0.20)
     p_dc.add_argument("--min-arrival", type=float, default=1.0)
     p_dc.add_argument("--charge-wait", type=int, default=180)
+    p_dc.add_argument("--min-reserve-torches", type=int, default=3, help="Golden Reserve kept for catch-system escape")
+    p_dc.add_argument("--allow-last-shot", action="store_true", help="Override Golden Reserve for unvisited/risky targets")
     p_dc.add_argument("--force", action="store_true", help="Bypass Caustic/spread safety gate (operator override only)")
 
     args = ap.parse_args()
@@ -1246,10 +1366,20 @@ def main() -> int:
         return 0
 
     if args.cmd == "route":
+        if args.prepare_transit:
+            prep = prepare_transit_loadout(args.character, args.program)
+            print(f"[PREPARE] {json.dumps(prep)}", flush=True)
         hops = [g.strip() for g in args.gates.split(",") if g.strip()]
+        force_next_dogleg = False
         for idx, gname in enumerate(hops, 1):
             vit = aoo.call("get_vitals", {}, character=args.character, program=args.program)
             fuel = float(vit.get("fuel") or 0)
+            if fuel < args.fuel_floor_kg:
+                rf = try_emergency_cargo_refuel(args.character, args.program)
+                if rf.get("loaded"):
+                    vit = aoo.call("get_vitals", {}, character=args.character, program=args.program)
+                    fuel = float(vit.get("fuel") or 0)
+                    print(f"[REFUEL] Loaded +{rf['added_kg']} kg from cargo -> {fuel:.1f} kg", flush=True)
             if fuel < args.fuel_floor_kg:
                 raise RuntimeError(f"Fuel gate hit before hop {idx} ({gname}): {fuel:.1f} kg < {args.fuel_floor_kg:.1f} kg")
             print(f"\n=== HOP {idx}/{len(hops)}: -> {gname} (fuel={fuel:.1f} kg) ===", flush=True)
@@ -1257,8 +1387,19 @@ def main() -> int:
                 [sys.executable, str(PILOT_SCRIPTS / "activity.py"), "set", "--character", args.character, "--text", f"Transit hop {idx}/{len(hops)}: -> {gname}"],
                 capture_output=True, text=True,
             )
-            gate, _, _ = do_cast_gate(args.character, gname, False, None, args.program)
-            approach_and_jump(args.character, gate, args.program)
+            gate, _, _ = do_cast_gate(args.character, gname, force_next_dogleg, None, args.program)
+            force_next_dogleg = False
+            _, arr_temp, _, _ = approach_and_jump(args.character, gate, args.program)
+            ext_k = float((arr_temp or {}).get("external") or 0.0)
+            int_k = float((arr_temp or {}).get("internal") or 0.0)
+            if idx < len(hops) and ext_k >= 480.0:
+                print(
+                    f"[HOT-SYSTEM] Arrival ext={ext_k:.1f} K int={int_k:.1f} K >= 480 K; "
+                    f"{'forcing dogleg on next hop!' if int_k >= 380.0 else 'monitor heat closely.'}",
+                    flush=True,
+                )
+                if int_k >= 380.0:
+                    force_next_dogleg = True
             if args.sync:
                 sres = subprocess.run(
                     [sys.executable, str(PILOT_SCRIPTS / "sync_galactic_intel.py"), "--character", args.character],
@@ -1266,6 +1407,20 @@ def main() -> int:
                 )
                 print(f"[SYNC] rc={sres.returncode}", flush=True)
         print("\n=== ROUTE COMPLETE ===", flush=True)
+        return 0
+
+    if args.cmd == "sweep-deploy":
+        sys_list = [s.strip() for s in args.systems.split(",") if s.strip()] if args.systems else None
+        report = run_sweep_deploy(
+            args.character,
+            systems=sys_list,
+            lanterns=args.lanterns,
+            max_spread_ratio=args.max_spread_ratio,
+            min_arrival=args.min_arrival,
+            limit=args.limit,
+            program=args.program,
+        )
+        print(json.dumps(report, indent=2))
         return 0
 
     if args.cmd == "quote-deploy":
@@ -1290,6 +1445,8 @@ def main() -> int:
             args.charge_wait,
             args.force,
             program=args.program,
+            min_reserve_torches=args.min_reserve_torches,
+            allow_last_shot=args.allow_last_shot,
         )
         print(json.dumps(report, indent=2))
         return rc

@@ -19,8 +19,17 @@ Execute open database objectives first (updating `status`/`notes` as you progres
 
 ## Scripts
 
-- `scripts/aoo.py`: Thin Python client for Ghost Protocol / ARMY OF ONE (`call()`, `stream_events()`, `resolve_cli()`, and `iter_core_modules()`). Respects `--cli`/`--server`/`--resolve-cli`, `GHOSTPROTOCOL_CLI`/`ARMYOFONE_CLI`, `GHOSTPROTOCOL_PROGRAM`/`ARMYOFONE_PROGRAM` (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted), `EVE_FRONTIER_SERVER` (default `stillness`, falling back to `liminality`), running dashboard `/api/overview` (with `--resolve-cli`), client API registry JSONs (`FRONTIER_CLIENT_API_REGISTRY` or `%LOCALAPPDATA%\frontier-client-api\registry`), and `PATH`; auto-resolves native Windows (`C:\CCP\EVE Frontier\<server>\bin64\ghostprotocol.exe` / `armyofone.exe` / `swarm.exe`), macOS, WSL, and Wine paths.
-- `scripts/power_up.py`: Powers on the ship (retrying through post-spawn network sync), brings the generator and core modules online in dependency order, loads any lens in cargo into the `Cutting Laser`, and prints ship readiness.
+- `scripts/aoo.py`: Thin Python client for Ghost Protocol / ARMY OF ONE (`GhostSession`, `call()`, `stream_events()`, `resolve_cli()`, `iter_core_modules()`, `safe_stop()`, and `refuel_from_cargo()`).
+  ```python
+  import sys; sys.path.insert(0, ".agents/skills/pilot/scripts")
+  import aoo
+  with aoo.GhostSession(character="Scetrov", program="ghost-reaper") as s:
+      state = s.call("get_ship_state")
+  ```
+  Respects `--cli`/`--server`/`--resolve-cli`, `GHOSTPROTOCOL_CLI`/`ARMYOFONE_CLI`, `GHOSTPROTOCOL_PROGRAM`/`ARMYOFONE_PROGRAM` (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted), `EVE_FRONTIER_SERVER` (default `stillness`, falling back to `liminality`), running dashboard `/api/overview` (with `--resolve-cli`), client API registry JSONs (`FRONTIER_CLIENT_API_REGISTRY` or `%LOCALAPPDATA%\frontier-client-api\registry`), and `PATH`; auto-resolves native Windows (`C:\CCP\EVE Frontier\<server>\bin64\ghostprotocol.exe` / `armyofone.exe` / `swarm.exe`), macOS, WSL, and Wine paths.
+- `scripts/power_up.py`: Powers on the ship (retrying through post-spawn network sync), brings the generator and core modules online in dependency order (skipping headlights unless `--include-headlights` is passed), loads any lens in cargo into the `Cutting Laser`, and prints ship readiness plus `temperature` and `shell_vitality`.
+- `scripts/loot_wrecks.py`: Guarded Loop 1 wreck/container sweeper (`GhostSession`, dual 45 km 3D NPC ship+wreck gates, immediate escape-hop on `hostile_alert`, `--mode leap|sublight`, `--keep`/`--exclude`, `--visited-file`, dynamic Leap timeout, close-in retry on `too_far`).
+- `scripts/print_chain.py`: Sequential printer/processor runner via `GhostSession` with `--item-ids` (for dual-input `recipe_id: 69`) and `--max-internal-k` thermal abort guard.
 - `scripts/scout_system.py`: Runs a fast tactical recon snapshot of the current solar system, ship vitals/cargo, nearby objects, structures, gates, and sites.
 - `scripts/leap_to.py`: Loop 1 multi-hop `Leap` transit controller with pre-flight `Leap` + `Leap Booster` readiness validation (exiting code `2` on Solo/Alone Spawn or unboosted hulls so you never accidentally slowboat), `inflight` view setup, alignment, `look_around` obstacle avoidance, capacitor reserve floor (`--cap-floor-gj` / `--cap-resume-gj`), fuel safety floor (`--fuel-floor`, warning below 15% per the `fuel` skill), hostile abort guard, and `--allow-overheated` thermal evacuation override.
 - `scripts/sync_galactic_intel.py`: Persists current-system telemetry, orbitals/locations, orbital-attributed resources, NPC sightings, structures, any sighted Rifts, and all visible star-map systems (`list_known_systems`, `get_map_info`, `get_system_map`) into `data/memory.db`.
@@ -99,11 +108,17 @@ Avoid schema/argument retries by checking these exact parameter names:
 | `list_nearby` | `distance`, optional `group_ids` / `category_ids` | Passing `max_distance` |
 | `list_dock_hold` / `get_dock_services` | *(zero arguments while docked)* | Passing `ball_id` |
 | `load_charge` | `module_id`, `type_id` | Passing `item_id` instead of `type_id` |
-| `list_fit_spots` / `list_exterior_spots` | `item_id` (plus `tipped` on `list_fit_spots`) | Passing `type_id` instead of cargo `item_id`, or `tip` instead of `tipped` |
+| `list_fit_spots` / `list_exterior_spots` | `item_id` (plus `tipped` on `list_fit_spots`) | Passing `type_id` instead of cargo `item_id`, passing an already-installed `module_id` (must be uninstalled cargo item), or `tip` instead of `tipped` |
 | `fly_to` | `ball_id`, `distance` (or `ball_id=0, x, y, z`) | Passing `stop_distance` instead of `distance` |
-| `list_cast_targets` | optional `offset` (60/page when `truncated` is true) | Ignoring pagination in crowded systems |
+| `list_cast_targets` | optional `offset` (60/page when `truncated` is true) | Passing `limit` (unknown) or ignoring pagination in crowded systems |
 | `get_direction` | `ball_id` | Passing `target_id` instead of `ball_id` |
 | `cast_plot` (open-space hop) | `target_id=0`, `distance`, optional absolute world coords `x`, `y`, `z` (omitted = current heading) | Omitting `target_id=0`, passing coordinates as a list, or passing unit vectors (aims at `(0,0,0)` — the Sun!) |
-| `memory.py update` | `--id <ID>` (plus fields) | Passing the ID positionally instead of `--id` |
+| `link_modules` | `source_id`, `target_id` | Passing `from_module_id` / `to_module_id` |
+| `wait_for_event` | `events`, `timeout_s` | Passing `timeout_seconds` |
+| `list_nearby` | `distance`, optional `group_ids` / `category_ids` / `skip_group_ids` | Passing `type_ids` or `max_distance` |
+| `list_modules()` return | keys are `module_id`, `type_name` | Reading `item_id` instead of `module_id` |
+| `intel.py list` | `--system <ID>` | Passing `--system-id` |
+| `memory.py get` / `update` | `--id <ID>` or `--key <KEY>` (`add` uses `--content`) | Passing ID positionally or `--body` |
+| `aoo.py` Python API | `aoo.GhostSession(...)` and `aoo.call(...)` | Calling `aoo.Client` or `aoo.call_tool` |
 | `set_flight_input` | `pitch, yaw, roll, horizontal_strafe, vertical_strafe, brake` | Passing `forward` / `strafe` / `vertical` |
 | `look_around` | `directions: "six"` or `"all"` | Passing `"ahead"` |

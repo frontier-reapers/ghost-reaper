@@ -8,7 +8,7 @@ import json
 import sys
 import time
 
-from aoo import GameError, call, iter_core_modules
+from aoo import CORE_MODULE_PREFIXES, GameError, call, iter_core_modules
 
 
 GENERATOR_PREFIXES: tuple[str, ...] = (
@@ -30,6 +30,7 @@ def power_up(
     *,
     character: str | None = None,
     program: str | None = None,
+    include_headlights: bool = False,
 ) -> dict:
     deadline = time.time() + max_wait
     attempt = 0
@@ -70,7 +71,8 @@ def power_up(
 
     onlined = []
     skipped_budget = []
-    for m in iter_core_modules(mods):
+    prefixes = CORE_MODULE_PREFIXES + ("headlight controller", "headlight") if include_headlights else CORE_MODULE_PREFIXES
+    for m in iter_core_modules(mods, prefixes=prefixes):
         if m.get("power_switch") and not m.get("online"):
             name = m.get("type_name", "unknown")
             draw = float(m.get("power_draw") or 0.0)
@@ -116,6 +118,25 @@ def power_up(
 
     vitals = call("get_vitals", character=character, program=program)
     state = call("get_ship_state", character=character, program=program)
+    temperature = None
+    try:
+        t = call("get_temperature", character=character, program=program)
+        if isinstance(t, dict):
+            temperature = {
+                "external": t.get("external"),
+                "internal": t.get("internal"),
+                "overheat_at": t.get("overheat_at"),
+                "state": t.get("state"),
+            }
+    except GameError:
+        pass
+    shell_vitality = None
+    try:
+        sh = call("get_shell_status", character=character, program=program)
+        if isinstance(sh, dict):
+            shell_vitality = sh.get("vitality")
+    except GameError:
+        pass
     return {
         "onlined": onlined,
         "skipped_power_budget": skipped_budget,
@@ -125,6 +146,8 @@ def power_up(
         "power_load": vitals.get("power_load"),
         "max_speed": state.get("max_speed"),
         "solar_system_id": state.get("solar_system_id"),
+        "temperature": temperature,
+        "shell_vitality": shell_vitality,
     }
 
 
@@ -134,6 +157,7 @@ def main() -> None:
     parser.add_argument("--program", default=None, help="Paired ARMY OF ONE program name")
     parser.add_argument("--max-wait", type=int, default=300, help="Max seconds to wait for network sync")
     parser.add_argument("--poll-interval", type=int, default=20, help="Seconds between retries")
+    parser.add_argument("--include-headlights", action="store_true", help="Also online Headlight Controller and Headlights")
     args = parser.parse_args()
 
     try:
@@ -142,6 +166,7 @@ def main() -> None:
             poll_interval=args.poll_interval,
             character=args.character,
             program=args.program,
+            include_headlights=args.include_headlights,
         )
         print(json.dumps(summary, indent=2))
     except GameError as exc:

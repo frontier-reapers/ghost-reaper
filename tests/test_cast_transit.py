@@ -355,7 +355,7 @@ def test_find_escape_hop_vector_heading_and_fallback(monkeypatch: pytest.MonkeyP
     assert res2["ready"] is True and res2["label"] == "90_right"
     assert "x" in res2["plot_args"] and res2["plot_args"]["align"] is True
 
-    # 3. Ship-level fuel_short triggers emergency cargo refuel when enabled
+    # 3. Ship-level fuel_short triggers emergency cargo refuel with positive integer amount
     refuel_calls: list[dict] = []
     q_fuel = [{"fuel_short": True, "fuel_kg": 100.0, "fuel_held_kg": 0.0}, {"castable": True, "arrival": 1.0}]
 
@@ -363,7 +363,7 @@ def test_find_escape_hop_vector_heading_and_fallback(monkeypatch: pytest.MonkeyP
         if cmd == "get_cast_quote":
             return q_fuel.pop(0)
         if cmd == "get_vitals":
-            return {"fuel": 0.0}
+            return {"fuel": 0.0, "fuel_capacity": 1000.0}
         if cmd == "list_cargo":
             return {"items": [{"is_fuel": True, "type_id": 98667, "item_id": 42, "quantity": 200.0}]}
         if cmd == "refuel":
@@ -375,7 +375,7 @@ def test_find_escape_hop_vector_heading_and_fallback(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(cast_transit.aoo, "call", fake_refuel)
     res3 = cast_transit.find_escape_hop_vector("Pilot", 200_000.0, auto_refuel=True)
     assert res3["ready"] is True and res3["refuel"]["loaded"] is True
-    assert refuel_calls == [{"amount": 0, "type_id": 98667}]
+    assert refuel_calls == [{"item_id": 42, "amount": 200}]
 
     # 4. Ship-level blocker without auto_refuel aborts without probing orthogonal vectors
     def fake_ship_block(cmd: str, args: dict, **kw: object) -> dict:
@@ -528,6 +528,8 @@ def test_run_deploy_cast_selects_charged_torches_and_waits_for_vitals_cap(monkey
     deploy_calls: list[dict] = []
 
     def fake_call(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "list_cargo":
+            return {"items": [{"type_id": 99221, "type_name": "Cast Torch", "quantity": 6}]}
         if cmd == "list_known_systems":
             return {
                 "here": {"id": 30000001, "name": "SYS-A"},
@@ -587,6 +589,8 @@ def test_run_deploy_cast_aborts_on_cap_recharge_timeout(monkeypatch: pytest.Monk
 
     def fake_call(cmd: str, args: dict, **kw: object) -> dict:
         nonlocal deploy_called
+        if cmd == "list_cargo":
+            return {"items": [{"type_id": 99221, "type_name": "Cast Torch", "quantity": 6}]}
         if cmd == "list_known_systems":
             return {
                 "here": {"id": 30000001, "name": "SYS-A"},
@@ -630,3 +634,108 @@ def test_run_deploy_cast_aborts_on_cap_recharge_timeout(monkeypatch: pytest.Monk
     assert rc == 2
     assert report["status"] == "refused_cap_recharge_timeout"
     assert deploy_called is False
+
+
+def test_run_deploy_cast_insufficient_cargo_torches_and_golden_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1. < 3 cargo Torches fails cleanly before quoting (avoids confusing not_the_kit)
+    def fake_low(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "list_cargo":
+            return {"items": [{"type_id": 99221, "type_name": "Cast Torch", "quantity": 2}]}
+        raise AssertionError(f"should not call {cmd}")
+
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_low)
+    rc, rep = cast_transit.run_deploy_cast("Pilot", "E04-SHL", 3, 0.20, 1.0, 10, False)
+    assert rc == 2
+    assert rep["status"] == "refused_insufficient_cargo_torches"
+    assert rep["cargo_torches"] == 2
+
+    # 2. Golden Reserve blocks last-shot on unvisited target (remaining 2 < 3)
+    def _mock_target(*, visited: bool, bubble_ls: str, spread_m: float):
+        def _fn(cmd: str, args: dict, **kw: object) -> dict:
+            if cmd == "list_cargo":
+                return {"items": [{"type_id": 99221, "type_name": "Cast Torch", "quantity": 5}]}
+            if cmd == "list_known_systems":
+                return {
+                    "here": {"id": 39000481, "name": "Caustic 39000481"},
+                    "systems": [{"id": 30020898, "name": "TGT", "distance_ly": 31.5, "visited": visited}],
+                }
+            if cmd == "list_cast_targets":
+                return {"targets": [{"target_id": 30020898}], "truncated": False}
+            if cmd == "get_map_info":
+                return _map_info(bubble_ls, visited=visited)
+            if cmd == "get_cast_quote":
+                return {
+                    "castable": True,
+                    "walled": False,
+                    "arrival": 1.0,
+                    "break_chance": None,
+                    "distance": 31.5 * cast_transit.LY_METERS,
+                    "landing_spread": spread_m,
+                    "charge_need": 100.0,
+                    "charge_held": 200.0,
+                    "temperature_k": 12.0,
+                    "heat_k": 80.0,
+                    "heat_limit_k": 800.0,
+                }
+            if cmd == "list_abilities":
+                return {"modules": []}
+            if cmd == "get_ship_state":
+                return {"speed": 0.0, "in_space": True, "solar_system_id": 30020898}
+            if cmd == "charge_torches":
+                return {"torches": [{"item_id": 1, "charge": 80.0}, {"item_id": 2, "charge": 80.0}, {"item_id": 3, "charge": 80.0}]}
+            if cmd == "get_vitals":
+                return {"capacitor": 240.0}
+            if cmd == "deploy_cast":
+                return {"launched": True}
+            if cmd == "get_cast_status":
+                return {"phase": {"name": "landing", "left_s": 0.0}}
+            raise AssertionError(f"unexpected {cmd}")
+        return _fn
+
+    monkeypatch.setattr(cast_transit.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(cast_transit.aoo, "call", _mock_target(visited=False, bubble_ls="40,000.0 LS", spread_m=0.89e12))
+    rc_gr, rep_gr = cast_transit.run_deploy_cast("Pilot", "TGT", 3, 0.20, 1.0, 10, False)
+    assert rc_gr == 2 and rep_gr["status"] == "refused_golden_reserve"
+
+    # 3. Same 5 Torches ARE allowed to escape to a visited <= 0.25x catch system
+    monkeypatch.setattr(cast_transit.aoo, "call", _mock_target(visited=True, bubble_ls="40,000.0 LS", spread_m=0.89e12))
+    rc_ok, rep_ok = cast_transit.run_deploy_cast("Pilot", "TGT", 3, 0.20, 1.0, 10, False)
+    assert rc_ok == 0 and rep_ok["status"] == "arrived"
+
+    # 4. --allow-last-shot overrides Golden Reserve on unvisited target
+    monkeypatch.setattr(cast_transit.aoo, "call", _mock_target(visited=False, bubble_ls="40,000.0 LS", spread_m=0.89e12))
+    rc_ov, rep_ov = cast_transit.run_deploy_cast("Pilot", "TGT", 3, 0.20, 1.0, 10, False, allow_last_shot=True)
+    assert rc_ov == 0 and rep_ov["status"] == "arrived"
+
+
+def test_run_sweep_deploy_skips_zero_ly_caustic_parent_and_sorts(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_call(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "list_known_systems":
+            q = args.get("query")
+            all_sys = [
+                {"id": 30020892, "name": "PARENT", "distance_ly": 0.0, "visited": True},
+                {"id": 30020898, "name": "UNVISITED", "distance_ly": 31.5, "visited": False},
+                {"id": 30020359, "name": "CATCH", "distance_ly": 95.1, "visited": True},
+                {"id": 30020999, "name": "BLOCKED", "distance_ly": 40.0, "visited": True},
+            ]
+            if q:
+                return {"here": {"id": 39000481, "name": "Caustic 39000481"}, "systems": [s for s in all_sys if s["name"] == q]}
+            return {"here": {"id": 39000481, "name": "Caustic 39000481"}, "systems": all_sys}
+        if cmd == "list_cast_targets":
+            return {"targets": [{"target_id": 30020898}, {"target_id": 30020359}, {"target_id": 30020999}], "truncated": False}
+        if cmd == "get_map_info":
+            name = args.get("system")
+            return _map_info("40,000.0 LS", visited=(name != "UNVISITED"))
+        if cmd == "get_cast_quote":
+            tid = str(args.get("target_id"))
+            if tid == "30020999":
+                return {"castable": True, "walled": False, "arrival": 1.0, "break_chance": 0.2, "distance": 40.0 * cast_transit.LY_METERS, "landing_spread": 5.0e14, "temperature_k": 10.0, "heat_k": 50.0, "heat_limit_k": 800.0}
+            spread = 0.89e12 if tid == "30020898" else 1.5e12
+            return {"castable": True, "walled": False, "arrival": 1.0, "break_chance": None, "distance": 35.0 * cast_transit.LY_METERS, "landing_spread": spread, "temperature_k": 10.0, "heat_k": 50.0, "heat_limit_k": 800.0}
+        raise AssertionError(f"unexpected {cmd}")
+
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_call)
+    rep = cast_transit.run_sweep_deploy("Pilot", max_spread_ratio=0.20)
+    names = [c["system"] for c in rep["candidates"]]
+    assert "PARENT" not in names
+    assert names == ["CATCH", "UNVISITED", "BLOCKED"]

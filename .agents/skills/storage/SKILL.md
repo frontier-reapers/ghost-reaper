@@ -64,7 +64,7 @@ Stock at least **one full replacement kit** in storage before venturing into dee
 ## 4. Operational Cadence & Shared `MemoryDB` Manifest
 
 1. **Before risky runs** (new system exploration, combat grids, Rift harvesting, `> 480 K` solar zones): dock at your storage depot, deposit surplus ores/intermediates and duplicate modules, verify fuel is Green (`>= 35%`, `fuel` skill), and undock lean.
-2. **After every deposit or withdrawal:** Record/update the depot location and inventory in `MemoryDB` so every character in the fleet knows where to restock after a loss:
+2. **After every deposit or withdrawal (upsert hygiene):** Use **one canonical key per base** (`storage:<SYSTEM>:<BASE_NAME>`) so stale manifests never linger after a rename, rebuild, or withdrawal. Immediately update or delete (`memory.py delete --id <ID>`) any superseded `storage:` entry so every character in the fleet sees accurate inventory:
    ```bash
    python .agents/skills/pilot/scripts/memory.py add --category intel --key "storage:<SYSTEM>:<LABEL>" --title "Spares cache in <SYSTEM>" --content "Location: <SYSTEM> (<SYSTEM_ID>), ball_id=<BALL_ID>, near <CAST_TARGET> pos=[x,y,z], shield/fuel status, stocked spares: ..." --character "<CHARACTER>"
    ```

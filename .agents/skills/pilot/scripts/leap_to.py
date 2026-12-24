@@ -24,7 +24,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from aoo import GameError, call  # noqa: E402
+from aoo import GameError, GhostSession, call, safe_stop  # noqa: E402
 
 ZERO_INPUT: dict[str, float] = {
     "pitch": 0.0,
@@ -34,6 +34,9 @@ ZERO_INPUT: dict[str, float] = {
     "vertical_strafe": 0.0,
     "brake": 0.0,
 }
+
+_ACTIVE_SESSION: GhostSession | None = None
+DEFAULT_HOSTILE_RANGE_M = 80_000.0
 
 
 PREFLIGHT_ABORT_PREFIXES: tuple[str, ...] = (
@@ -45,7 +48,12 @@ PREFLIGHT_ABORT_PREFIXES: tuple[str, ...] = (
 
 
 def _c(cmd: str, args: dict[str, Any] | None = None, *, character: str | None, program: str | None) -> dict[str, Any]:
+    if _ACTIVE_SESSION is not None:
+        return _ACTIVE_SESSION.call(cmd, args or {}, character=character, timeout=20.0)
     return call(cmd, args or {}, character=character, program=program, timeout=20.0)
+
+
+_DEFAULT_C = _c
 
 
 def _check_leap_readiness(*, character: str | None, program: str | None) -> tuple[int | str | None, str | None]:
@@ -128,11 +136,20 @@ def _ahead_clear(*, min_clear_m: float = 1500.0, character: str | None, program:
     return True, None
 
 
-def _hostile_alert(*, character: str | None, program: str | None) -> str | None:
+def _hostile_alert(
+    *,
+    character: str | None,
+    program: str | None,
+    hostile_range_m: float = DEFAULT_HOSTILE_RANGE_M,
+) -> str | None:
     ships = _c("list_ships", character=character, program=program).get("ships", [])
     for s in ships:
-        if s.get("attacking_me") or s.get("targeting_me"):
-            return f"{s.get('type_name') or 'Ship'} ({s.get('ball_id')}) locking/attacking at {s.get('distance', 0):.0f} m"
+        dist = float(s.get("distance") or 0.0)
+        if s.get("attacking_me"):
+            return f"{s.get('type_name') or 'Ship'} ({s.get('ball_id')}) attacking at {dist:.0f} m"
+        if s.get("targeting_me"):
+            if hostile_range_m <= 0 or dist <= 0.0 or dist <= hostile_range_m:
+                return f"{s.get('type_name') or 'Ship'} ({s.get('ball_id')}) locking at {dist:.0f} m"
     return None
 
 
@@ -179,10 +196,7 @@ def _disengage_leap(leap_id: int | str | None, *, character: str | None, program
         _c("set_throttle", {"fraction": 0.0}, character=character, program=program)
     except GameError:
         pass
-    try:
-        _c("stop", character=character, program=program)
-    except GameError:
-        pass
+    safe_stop(lambda cmd, args=None: _c(cmd, args, character=character, program=program))
 
 
 def leap_to(
@@ -193,7 +207,7 @@ def leap_to(
     xyz: tuple[float, float, float] | None,
     stop_distance: float,
     final_distance: float,
-    max_seconds: int,
+    max_seconds: int | None = 180,
     cap_floor_gj: float,
     cap_resume_gj: float,
     fuel_floor: float = 50.0,
@@ -201,6 +215,56 @@ def leap_to(
     ignore_hostiles: bool = False,
     leap_verify_seconds: float = 6.0,
     overheated_max_seconds: float = 60.0,
+    hostile_range_m: float = DEFAULT_HOSTILE_RANGE_M,
+    max_obstacles: int = 3,
+) -> dict[str, Any]:
+    global _ACTIVE_SESSION
+    session_cm = GhostSession(character=character, program=program) if _c is _DEFAULT_C else None
+    if session_cm is not None:
+        _ACTIVE_SESSION = session_cm.__enter__()
+    try:
+        return _leap_to_impl(
+            character=character,
+            program=program,
+            ball_id=ball_id,
+            xyz=xyz,
+            stop_distance=stop_distance,
+            final_distance=final_distance,
+            max_seconds=max_seconds,
+            cap_floor_gj=cap_floor_gj,
+            cap_resume_gj=cap_resume_gj,
+            fuel_floor=fuel_floor,
+            allow_overheated=allow_overheated,
+            ignore_hostiles=ignore_hostiles,
+            leap_verify_seconds=leap_verify_seconds,
+            overheated_max_seconds=overheated_max_seconds,
+            hostile_range_m=hostile_range_m,
+            max_obstacles=max_obstacles,
+        )
+    finally:
+        if session_cm is not None:
+            _ACTIVE_SESSION = None
+            session_cm.__exit__(None, None, None)
+
+
+def _leap_to_impl(
+    *,
+    character: str | None,
+    program: str | None,
+    ball_id: str | None,
+    xyz: tuple[float, float, float] | None,
+    stop_distance: float,
+    final_distance: float,
+    max_seconds: int | None,
+    cap_floor_gj: float,
+    cap_resume_gj: float,
+    fuel_floor: float,
+    allow_overheated: bool,
+    ignore_hostiles: bool,
+    leap_verify_seconds: float,
+    overheated_max_seconds: float,
+    hostile_range_m: float,
+    max_obstacles: int,
 ) -> dict[str, Any]:
     view = _c("get_view", character=character, program=program)
     if view.get("view") != "inflight":
@@ -226,7 +290,10 @@ def leap_to(
     last_fuel_pct: float | None = None
     abort_reason: str | None = None
     moved = False
-    deadline = time.time() + max_seconds
+    obstacle_hits = 0
+    best_clear_dist: float | None = None
+    effective_max_seconds = int(max_seconds) if max_seconds is not None else 180
+    deadline = time.time() + effective_max_seconds
 
     def _start_fly_to(dist_gap: float, go_around: bool = True) -> None:
         nonlocal moved
@@ -247,6 +314,10 @@ def leap_to(
 
     try:
         dist, angle = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
+        best_clear_dist = dist
+        if max_seconds is None:
+            effective_max_seconds = max(180, int(dist / 1200.0) + 90)
+            deadline = time.time() + effective_max_seconds
         leap_id, readiness_err = _check_leap_readiness(character=character, program=program)
         sublight_max_speed = max(
             45.0,
@@ -264,7 +335,7 @@ def leap_to(
             align_wait_since = time.time()
             while time.time() < deadline:
                 if not ignore_hostiles:
-                    alert = _hostile_alert(character=character, program=program)
+                    alert = _hostile_alert(character=character, program=program, hostile_range_m=hostile_range_m)
                     if alert:
                         abort_reason = f"hostile_alert: {alert}"
                         break
@@ -353,9 +424,13 @@ def leap_to(
 
                     clear, blocker = _ahead_clear(min_clear_m=max(1500.0, speed * 1.5), character=character, program=program)
                     if not clear:
-                        print(f"[leap_to] Obstacle ahead ({blocker}); disengaging Leap!", flush=True)
+                        obstacle_hits += 1
+                        print(f"[leap_to] Obstacle ahead ({blocker}, hit {obstacle_hits}); disengaging Leap!", flush=True)
                         _disengage_leap(leap_id, character=character, program=program)
                         leap_engaged = False
+                        if max_obstacles > 0 and obstacle_hits >= max_obstacles:
+                            abort_reason = f"obstacle_blocked: {obstacle_hits} consecutive obstacle disengages ({blocker})"
+                            break
                         _start_fly_to(final_distance, go_around=True)
                         align_wait_since = time.time()
                     elif cap < cap_floor_gj or angle > 25.0:
@@ -364,6 +439,9 @@ def leap_to(
                         leap_engaged = False
                         _start_fly_to(final_distance, go_around=True)
                         align_wait_since = time.time()
+                    elif best_clear_dist is not None and dist <= best_clear_dist - 20_000.0:
+                        best_clear_dist = dist
+                        obstacle_hits = 0
                 else:
                     if angle <= 10.0 and cap >= cap_resume_gj and dist > stop_distance + 2000.0:
                         clear, blocker = _ahead_clear(min_clear_m=2000.0, character=character, program=program)
@@ -403,7 +481,7 @@ def leap_to(
             print(f"[leap_to] Final fly_to to {final_distance:.0f} m...", flush=True)
             while time.time() < deadline:
                 if not ignore_hostiles:
-                    alert = _hostile_alert(character=character, program=program)
+                    alert = _hostile_alert(character=character, program=program, hostile_range_m=hostile_range_m)
                     if alert:
                         abort_reason = f"hostile_alert: {alert}"
                         break
@@ -417,18 +495,11 @@ def leap_to(
         if leap_engaged:
             _disengage_leap(leap_id, character=character, program=program)
         if moved:
-            try:
-                _c("set_flight_input", ZERO_INPUT, character=character, program=program)
-            except GameError:
-                pass
-            try:
-                _c("stop", character=character, program=program)
-            except GameError:
-                pass
+            safe_stop(lambda cmd, args=None: _c(cmd, args, character=character, program=program))
 
     final_dist, _ = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
     if abort_reason is None and time.time() >= deadline and final_dist > final_distance + 100.0:
-        abort_reason = f"timeout: exceeded max_seconds ({max_seconds}s) with {final_dist:.0f} m remaining"
+        abort_reason = f"timeout: exceeded max_seconds ({effective_max_seconds}s) with {final_dist:.0f} m remaining"
     try:
         end_vitals = _c("get_vitals", character=character, program=program)
         last_fuel = float(end_vitals.get("fuel") or 0.0)
@@ -457,7 +528,9 @@ def main() -> int:
     parser.add_argument("--z", type=float, default=None)
     parser.add_argument("--stop-distance", type=float, default=5000.0, help="Disengage Leap at this distance (m)")
     parser.add_argument("--final-distance", type=float, default=1000.0, help="Final fly_to standoff (m)")
-    parser.add_argument("--max-seconds", type=int, default=180, help="Timeout (s)")
+    parser.add_argument("--max-seconds", type=int, default=None, help="Timeout (s); auto-sized from distance if omitted")
+    parser.add_argument("--hostile-range-m", type=float, default=DEFAULT_HOSTILE_RANGE_M, help="Ignore stale targeting_me locks beyond this distance (m); attacking_me always aborts")
+    parser.add_argument("--max-obstacles", type=int, default=3, help="Abort as obstacle_blocked after N consecutive obstacle disengages (0 = unlimited)")
     parser.add_argument("--cap-floor-gj", type=float, default=75.0)
     parser.add_argument("--cap-resume-gj", type=float, default=105.0)
     parser.add_argument("--fuel-floor", type=float, default=50.0, help="Abort transit if fuel drops to or below this kg")
@@ -497,6 +570,8 @@ def main() -> int:
             ignore_hostiles=args.ignore_hostiles,
             leap_verify_seconds=max(1.0, args.leap_verify_seconds),
             overheated_max_seconds=max(5.0, args.overheated_max_seconds),
+            hostile_range_m=args.hostile_range_m,
+            max_obstacles=max(0, args.max_obstacles),
         )
         print(json.dumps(res, indent=2))
         abort_reason = str(res.get("abort_reason") or "")

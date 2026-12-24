@@ -230,3 +230,79 @@ def test_leap_to_sets_timeout_abort_reason_when_deadline_expires(monkeypatch: py
     assert res["abort_reason"] is not None
     assert str(res["abort_reason"]).startswith("timeout:")
     assert "559887 m remaining" in str(res["abort_reason"])
+
+
+def test_hostile_alert_filters_phantom_locks_beyond_range(monkeypatch: pytest.MonkeyPatch) -> None:
+    ships = [
+        {"ball_id": "1", "type_name": "Watcher", "targeting_me": True, "attacking_me": False, "distance": 160_000.0}
+    ]
+    monkeypatch.setattr(leap_to, "_c", lambda cmd, args=None, **kw: {"ships": ships})
+    assert leap_to._hostile_alert(character="P", program="g", hostile_range_m=80_000.0) is None
+
+    # attacking_me always aborts regardless of distance
+    ships[0]["attacking_me"] = True
+    alert = leap_to._hostile_alert(character="P", program="g", hostile_range_m=80_000.0)
+    assert alert is not None and "attacking" in alert
+
+    # targeting_me within hostile_range_m aborts
+    ships[0]["attacking_me"] = False
+    ships[0]["distance"] = 30_000.0
+    alert2 = leap_to._hostile_alert(character="P", program="g", hostile_range_m=80_000.0)
+    assert alert2 is not None and "locking" in alert2
+
+
+def test_leap_to_aborts_after_max_consecutive_obstacles(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = {"t": 100.0}
+    monkeypatch.setattr(leap_to.time, "time", lambda: now["t"])
+    monkeypatch.setattr(leap_to.time, "sleep", lambda s: now.__setitem__("t", now["t"] + max(0.5, float(s))))
+
+    look_state = {"calls": 0}
+
+    def fake_c(cmd: str, args: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        if cmd == "get_view":
+            return {"view": "inflight"}
+        if cmd == "get_direction":
+            return {"distance": 200_000.0, "angle_off_nose": 0.0}
+        if cmd == "list_modules":
+            return {
+                "ship_powered": True,
+                "modules": [
+                    {"module_id": 10, "type_name": "Leap", "online": True},
+                    {"module_id": 11, "type_name": "Leap Booster", "online": True},
+                ],
+            }
+        if cmd == "get_ship_state":
+            return {"speed": 0.0, "max_speed": 77.7}
+        if cmd == "list_ships":
+            return {"ships": []}
+        if cmd == "get_temperature":
+            return {"external": 50.0, "internal": 100.0, "overheat_at": 500.0, "state": "frozen"}
+        if cmd == "get_vitals":
+            return {"capacitor": 250.0, "fuel": 1000.0, "fuel_capacity": 1997.8}
+        if cmd == "look_around":
+            look_state["calls"] += 1
+            # Odd calls clear (engage Leap), even calls blocked (disengage Leap)
+            if look_state["calls"] % 2 == 1:
+                return {"looks": [{"name": "ahead", "distance": None}]}
+            return {"looks": [{"name": "ahead", "distance": 500.0, "type_name": "Inferno Tube"}]}
+        if cmd == "activate_module":
+            return {"held": True, "active": True}
+        if cmd == "get_flight_input":
+            return {"guided": {"flight": True}}
+        return {}
+
+    monkeypatch.setattr(leap_to, "_c", fake_c)
+    res = leap_to.leap_to(
+        character="Pilot01",
+        program="ghost-reaper",
+        ball_id="9223372036800000009",
+        xyz=None,
+        stop_distance=5000.0,
+        final_distance=1000.0,
+        max_seconds=180,
+        cap_floor_gj=75.0,
+        cap_resume_gj=105.0,
+        max_obstacles=3,
+    )
+    assert res["leaps_used"] == 3
+    assert str(res["abort_reason"]).startswith("obstacle_blocked: 3 consecutive")

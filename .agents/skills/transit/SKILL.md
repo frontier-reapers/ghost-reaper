@@ -79,13 +79,16 @@ python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" 
 # Sun-safe cast to a Stargate (auto-doglegs if occluded), approach, and jump
 python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" transit-hop --gate "<DEST_SYSTEM>"
 
-# Multi-gate route with fuel floor and optional intel sync
-python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" route --gates "SYS1,SYS2" --fuel-floor-kg 870 --sync
+# Multi-gate route with transit prep (cargo refuel + offline idle modules), fuel floor, and hot-system guard
+python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" route --gates "SYS1,SYS2" --fuel-floor-kg 870 --prepare-transit --sync
+
+# Rank candidate interstellar deploy_cast targets / Caustic exits (skips 0.0 ly parent)
+python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" sweep-deploy --lanterns 3
 
 # Read-only Torch Ejector quote enforcing the Caustic bubble-size gate (exit 0=safe, 2=blocked)
 python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" quote-deploy --system "<SYSTEM>" --lanterns 3
 
-# Execute guarded Torch Ejector cast (stops ship, charges torches, re-checks gate, tolerates load transients)
+# Execute guarded Torch Ejector cast (enforces Golden Reserve --min-reserve-torches 3 for unvisited/risky targets)
 python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" deploy-cast --system "<SYSTEM>" --lanterns 3
 
 # Probe or execute an open-space escape hop (checks 0° heading, then 5 orthogonal vectors)
@@ -96,8 +99,11 @@ python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" 
 `cast_transit.py` automatically paginates `list_cast_targets` past 60 targets (`offset` / `truncated`), clears stale routes (`clear_route`) before `add_waypoint` (tolerating `WaypointAlreadySet`), chooses the **shortest** dip-free Sun dogleg (avoiding `> 2,000 Gm` Power-Wall detours), and re-issues `cast_plot(..., align=True)` if onboard alignment stalls (`plot.off_rad` stops decreasing over ~4 s). `escape-hop` separates ship-level blockers (`fuel_short`, `no_generator`, `over_capacity`, `walled`, `settle_left_s`, `cooldown_s`, thermal limit) from directional blockers (`warning`, `arrival <= 0`, `castable: false`), tries an emergency cargo `refuel` on `fuel_short` (unless `--no-refuel`), and optionally clears Cast HUD mode via `ready_module` toggle (`--exit-cast-hud`, also available on `cast-gate` and `cast-point`).
 
 Safety gates enforced by `quote-deploy` / `deploy-cast` (exit code `2` without touching cargo Torches):
-- `refused_invalid_kit`: rejects `lanterns != 3` (the game requires strictly `lanterns=3` or fails with `not_the_kit`).
+- `refused_invalid_kit`: rejects `lanterns != 3` (the game requires strictly `lanterns=3` when `cargo_torches >= 3`, or fails with `not_the_kit`).
+- `refused_insufficient_cargo_torches`: checks `list_cargo()` before quoting so `< 3` cargo Torches fails cleanly instead of returning `not_the_kit`.
+- `refused_golden_reserve`: enforces `--min-reserve-torches 3` when firing at an unvisited or `spread_ratio > 0.25` target (visited safe catch systems like `ECC-DKL` remain allowed even on the final `3` Torches; override only with `--allow-last-shot`).
 - `ray_obstructed` / `ray_obstructed_spread_anomaly`: blocks when `break_chance > 0` (even `1e-15`, which inflates spread `1,400×–8,000×`) OR when `landing_spread > 10 × (3.0e-6 × distance_m)` clear-ray baseline (catches `break_chance: None` obstructed outliers). Bypass intervening stars (`~12–20 ly` off the ray) via free NPC stargate hops.
+- `leap_to.py` guards: `--hostile-range-m 80000` ignores stale `targeting_me` phantom locks past `80 km` (`attacking_me` always aborts); `--max-obstacles 3` aborts cleanly with `obstacle_blocked` instead of looping inside an asteroid tube; omitting `--max-seconds` auto-sizes timeout from distance.
 - `caustic_overshoot_risk`: `landing_spread > max_spread_ratio (0.20) × destination_LS × 0.2998 Gm` (conservative default absorbing observed `4–5×` tail landing offsets inside visited bubbles).
 - `unvisited_destination_size_placeholder` *(warning)*: emitted when `destination_visited == false` or `get_map_info` lacks `body`/`celestials`, because unvisited `LS` values are inflated placeholders that can shrink `> 4×` on arrival (e.g., `~35,000 LS → ~8,000 LS`).
 - `caustic_zero_ly_trap`: blocks `deploy_cast` from a Caustic system to its `0.0 ly` parent (executes `within_system: true` without leaving the Caustic).

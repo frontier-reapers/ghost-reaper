@@ -90,8 +90,6 @@ CORE_MODULE_PREFIXES: tuple[str, ...] = (
     "emergency processor",
     "emergency printer",
     "chista",
-    "headlight controller",
-    "headlight",
     "hatch",
 )
 
@@ -658,6 +656,119 @@ ZERO_FLIGHT_INPUT: dict[str, float] = {
     "vertical_strafe": 0.0,
     "brake": 0.0,
 }
+
+
+def is_throttle_error(exc: Exception) -> bool:
+    """Return True if an exception represents a server ThrottleGeneric cooldown."""
+    return "throttlegeneric" in str(exc).lower()
+
+
+def safe_stop(
+    call_fn: Any,
+    *,
+    retries: int = 2,
+    wait_s: float = 1.5,
+) -> bool:
+    """Zero flight inputs and call `stop()`, tolerating ThrottleGeneric cooldowns."""
+    try:
+        call_fn("set_flight_input", ZERO_FLIGHT_INPUT)
+    except GameError:
+        pass
+    attempts = max(1, int(retries))
+    for i in range(attempts):
+        try:
+            call_fn("stop")
+            return True
+        except GameError as exc:
+            if is_throttle_error(exc) and i + 1 < attempts:
+                time.sleep(wait_s)
+                continue
+            return False
+    return False
+
+
+def refuel_from_cargo(
+    call_fn: Any,
+    *,
+    chunk_kg: int = 450,
+    max_calls: int = 12,
+) -> dict[str, Any]:
+    """Load fuel from cargo stacks using explicit positive integer `amount` per `item_id`."""
+    try:
+        vit = call_fn("get_vitals") or {}
+    except GameError:
+        vit = {}
+    before_fuel = float(vit.get("fuel") or 0.0)
+    fuel_cap = float(vit.get("fuel_capacity") or 0.0)
+    need_kg = (fuel_cap - before_fuel) if fuel_cap > 0 else float(chunk_kg)
+    if fuel_cap > 0 and need_kg < 1.0:
+        return {"loaded": False, "added_kg": 0.0, "calls": 0, "method": None}
+
+    cargo = call_fn("list_cargo") or {}
+    items = cargo.get("items") if isinstance(cargo, dict) else None
+    if not isinstance(items, list):
+        return {"loaded": False, "added_kg": 0.0, "calls": 0, "method": None}
+
+    fuel_stacks = [
+        it
+        for it in items
+        if isinstance(it, dict)
+        and (it.get("is_fuel") or it.get("fuel"))
+        and it.get("item_id") is not None
+        and float(it.get("quantity") or 0.0) >= 1.0
+    ]
+    if not fuel_stacks:
+        return {"loaded": False, "added_kg": 0.0, "calls": 0, "method": None}
+
+    calls_made = 0
+    total_added = 0.0
+    max_chunk = max(1, int(chunk_kg))
+    last_item_id: int | str | None = None
+
+    for it in fuel_stacks:
+        qty_left = int(float(it.get("quantity") or 0.0))
+        iid = it["item_id"]
+        while qty_left >= 1 and calls_made < max_calls:
+            if fuel_cap > 0 and need_kg < 1.0:
+                break
+            amt = min(qty_left, max_chunk)
+            if fuel_cap > 0:
+                amt = min(amt, max(1, int(need_kg)))
+            if amt < 1:
+                break
+            try:
+                res = call_fn("refuel", {"item_id": iid, "amount": int(amt)})
+            except GameError:
+                break
+            calls_made += 1
+            last_item_id = iid
+            reported = res.get("amount") if isinstance(res, dict) else None
+            if reported is not None and float(reported) > 0.0:
+                added = float(reported)
+            else:
+                try:
+                    now_fuel = float((call_fn("get_vitals") or {}).get("fuel") or before_fuel)
+                except GameError:
+                    now_fuel = before_fuel + total_added
+                added = max(0.0, now_fuel - (before_fuel + total_added))
+            if added <= 0.0:
+                break
+            total_added += added
+            qty_left -= max(1, int(added))
+            if fuel_cap > 0:
+                need_kg = max(0.0, fuel_cap - (before_fuel + total_added))
+        if fuel_cap > 0 and need_kg < 1.0:
+            break
+        if calls_made >= max_calls:
+            break
+
+    return {
+        "loaded": total_added > 0.0,
+        "added_kg": round(total_added, 2),
+        "calls": calls_made,
+        "item_id": last_item_id if total_added > 0.0 else None,
+        "method": "item_id" if total_added > 0.0 else None,
+    }
 
 
 def _clamp(val: float, lo: float = -1.0, hi: float = 1.0) -> float:

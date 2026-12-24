@@ -21,6 +21,9 @@ While `list_objectives()` shows `0 / 0` (no tutorial guidance) and unboosted fli
 | **`Abandoned Wreck`** (`98664`) → **`Access Dock`** (`99591`, `kind: "dock"`) | `~48–49 km` | Guarded by **`3 × Quarrier`** Conservator Drones (and a second `Abandoned` / loose **`Assembly`**); `Access Dock` / wreck shadow offers `2.7 K` shade once clear | **`Access Dock`**: `2 × Thermal Salve`, `1 × Directional Scanner`, `D-Fuel` refueling. **Salvage**: `Mummified Corpse`s (`take`), `Cuttable Container Debris` (`Salvageable Section`/`Scrap`/`Debris`), plus loose **`Assembly`** (`--lane dock` merge). |
 | **`Slingshot`** | `~98.8 km` | Static keeper Assembly | Outer grid anchor & transit landmark. |
 
+### When to Pick Solo Spawn Over Public Spawn
+Solo Spawn starts with **`4× Fuel Bay` (`1,997.8 kg`)** and a free **`Displacement Shield` (`99034`)** at `Supply Dock`, making it strictly better than a 3-bay (`1,498 kg`) Public Spawn for **long 10–12 gate transits + interstellar builds** once `2× Leap Booster`s are bootstrapped (~5 min). On Cycle 8 Stillness, both `Access Dock` and `Supply Dock` expose berths on `--lane quay` (pass `--no-go-around` if `cancelled` near `160 m`); after undocking flush (`3.4 m`), fly `~470 m` straight out (`go_around=False`) before calling `leap_to.py`.
+
 ### Recommended Run Order
 
 1. **Triage & bore-mine in asteroid umbra (`~2.5 km`):** Cool `< 150 K`, bore `Bloom`, run `bootstrap_boosters.py` (`2 × Leap Booster` on propulsion `y-`).

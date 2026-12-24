@@ -313,3 +313,62 @@ def test_registry_cli_discovery_precedence_and_fallback(
     (fallback_reg / "client.json").write_text('{"root": ' + repr(str(lim_root)).replace("'", '"') + "}", encoding="utf-8")
     monkeypatch.setenv("LOCALAPPDATA", str(local_app))
     assert aoo.resolve_cli(server="liminality") == lim_gp
+
+
+def test_core_module_prefixes_exclude_headlights() -> None:
+    assert "headlight" not in aoo.CORE_MODULE_PREFIXES
+    assert "headlight controller" not in aoo.CORE_MODULE_PREFIXES
+    mods = [
+        {"module_id": 1, "type_name": "Fuel Bay"},
+        {"module_id": 2, "type_name": "Headlight Controller"},
+        {"module_id": 3, "type_name": "Headlight"},
+        {"module_id": 4, "type_name": "Emergency Generator"},
+    ]
+    names = [m["type_name"] for m in aoo.iter_core_modules(mods)]
+    assert names == ["Fuel Bay", "Emergency Generator"]
+
+
+def test_safe_stop_tolerates_throttle_generic(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(aoo.time, "sleep", lambda _s: None)
+    calls: list[str] = []
+
+    def fake_call(cmd: str, args: dict | None = None) -> dict:
+        calls.append(cmd)
+        if cmd == "stop":
+            raise aoo.GameError("The game refused it (ThrottleGeneric: remainingTime 1234)")
+        return {}
+
+    assert aoo.safe_stop(fake_call, retries=2, wait_s=0.1) is False
+    assert calls == ["set_flight_input", "stop", "stop"]
+
+
+def test_refuel_from_cargo_chunks_integer_amounts_and_skips_fractional() -> None:
+    refuel_calls: list[dict] = []
+
+    def fake_call(cmd: str, args: dict | None = None) -> dict:
+        if cmd == "get_vitals":
+            return {"fuel": 100.0, "fuel_capacity": 800.0}
+        if cmd == "list_cargo":
+            return {
+                "items": [
+                    {"item_id": 1, "is_fuel": True, "quantity": 0.7},
+                    {"item_id": 2, "is_fuel": True, "quantity": 600.4},
+                    {"item_id": 3, "is_fuel": True, "quantity": 250.0},
+                ]
+            }
+        if cmd == "refuel":
+            assert args is not None
+            assert isinstance(args["amount"], int) and args["amount"] >= 1
+            refuel_calls.append(dict(args))
+            return {"amount": float(args["amount"])}
+        raise AssertionError(f"unexpected {cmd}")
+
+    res = aoo.refuel_from_cargo(fake_call, chunk_kg=450)
+    assert res["loaded"] is True
+    assert res["added_kg"] == 700.0
+    assert res["method"] == "item_id"
+    assert refuel_calls == [
+        {"item_id": 2, "amount": 450},
+        {"item_id": 2, "amount": 150},
+        {"item_id": 3, "amount": 100},
+    ]
