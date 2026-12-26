@@ -588,7 +588,7 @@ def main() -> int:
     parser.add_argument("--mode", default="auto", choices=["auto", "fight", "evade"])
     parser.add_argument("--max-seconds", type=float, default=20.0, help="Max reflex execution seconds")
     parser.add_argument("--cap-floor", type=float, default=70.0, help="Capacitor floor in GJ")
-    parser.add_argument("--bail-hull-pct", type=float, default=50.0, help="Bail out to evade below this hull %")
+    parser.add_argument("--bail-hull-pct", type=float, default=50.0, help="Bail out to evade below this hull percentage")
     parser.add_argument("--json", action="store_true", help="Emit JSON summary")
     args = parser.parse_args()
 
