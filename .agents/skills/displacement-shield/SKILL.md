@@ -58,7 +58,8 @@ Print **`Mass Displacement Shield`** (`recipe_id: 342`) on an `Emergency Printer
   ```
 - Harvest `Crude Matter` (`type_id: 99388`) from a **Crude Rift** using an exterior **`Crude Matter Extractor`** (`95503`):
   - Printed on `Emergency Printer` via `Crude Extractor` (`recipe_id: 102`, `100 s`): `1× Extractor Beam Head` (`recipe_id: 46`) + `83× Structural Plate` + `3× Control Frame` + `18× Signal Wiring` (`recipe_id: 65`).
-  - Loads a **Rift Mining Lens** (`charge group 4763`), **not** `Recycled M-Lens` (`83463`, which only fits `Cutting Laser`).
+  - Loads a **Rift Mining Lens** (`charge group 4763`), **not** `Recycled M-Lens` (`83463`, which only fits `Cutting Laser`). **No `Emergency Printer`, `Emergency Assembler`, or Tier-2 `Assembler` has a recipe to craft a `Rift Mining Lens`.**
+- Without a looted `Rift Mining Lens`, lootable **`Brine` (`99483`)** comes from **`Insulated Tank` (`99616`)** containers at `SIG` anomalies (**keep `Gravity Sensor` online** so `list_signatures()` detects them) and starter/salvage hub wreck clusters (`Freighter`/`Miner`/`Cache` wrecks drop `C-Salt`, not `Brine`).
 
 ### Build & Install Steps
 
@@ -70,12 +71,19 @@ Print **`Mass Displacement Shield`** (`recipe_id: 342`) on an `Emergency Printer
 
 ## Pre-Logout / Going-Offline Invulnerability Checklist
 
-1. **Park in a safe, cool location:** Confirm `get_temperature()` shows safe shade (`external < 200 K`, never near a `Sun` or above `overheat_at`) and `list_ships()` shows `0` hostiles able to attack during the 60-second spool-up. Avoid parking starter assemblies inside the Crèche (`Scavenger Drones`).
+1. **Park OUTSIDE orbital sites in deep cool space (mandatory):** Relocate **`~400 ls` (`~120 Gm`) off-ecliptic** via an open-space `cast_plot(target_id=0, ...)` hop — **never** park a static base or idle/handed-back active ship inside an orbital site (`Garden`, `Grove`, `Shale`, belt, or beacon), where roaming NPC patrols (`Shambler`, `Ostler`) spawn and players can camp unshielded transfer windows. Confirm `get_temperature()` shows safe shade (`external < 200 K`, never near a `Sun` or above `overheat_at`) and `list_ships()` shows `0` hostiles able to attack during the 60-second spool-up. Avoid parking starter assemblies inside the Crèche (`Scavenger Drones`).
 2. **Top off fuel & verify burn runway:** Check `get_vitals()` (`fuel`, per-tank breakdown, and fuel burn rate). Refuel (`refuel` / `refuel_at_dock`) so online `Fuel Bay`(s) cover your entire planned offline duration. Keep at least one `Fuel Bay` and a matching generator (`Emergency Generator` = `C-Fuel`/`D-Fuel`, `Crude Generator` = `C-Fuel`, `Field Generator` = `D-Fuel`) online — **never take all `Fuel Bay`s offline** (deadlocks breaker restart).
 3. **Shed non-essential power load:** Because the `Displacement Shield` draws only `0.01 MW` and locks out all other modules while raised anyway, offline high-draw optional modules (industry, sensors, scanner, headlights, lasers, propulsion/`Leap`, Cast controller/torches, `Docking Clamp`, `Anchor`) via `set_module_online(module_id, online=false)` while keeping **ship power ON**, `Command Pod`, at least one **`Fuel Bay`** online, and your **`Generator`** online. Benchmark: shedding load cuts `power_load` from `~0.293 MW` to `~0.034 MW` and D-Fuel burn from `~0.84 kg/min` to `~0.126 kg/min` (`~1,645 kg` D-Fuel across 4 bays ≈ `~218 hours` / `~9.1 days` of continuous shielded protection).
 4. **Confirm ship power stays ON:** Verify `list_modules().ship_powered == true` and `power_load <= power_output` so the main breaker cannot trip.
 5. **Raise the shield & wait the full 60 seconds:** Inspect `list_modules()` and `list_abilities()` for the fitted `Displacement Shield` — switch it on via `set_module_online(module_id, online=true)` (if controlled by `power_switch`) and/or `activate_module(module_id)` (if it exposes an active ability) — then wait the full **60 seconds**. Confirm `list_abilities()` reports `ship_powered: true`, `active: true`, and `deactivate_effect` `usable: true` (and `get_ship_state()` shows `mode_name: "stop"`, `max_speed: 0.0`) before logging out or ending the session. Your ship remains vulnerable during the 60-second rise.
 6. **Resuming after login:** Check `get_vitals()`, `get_temperature()`, and `list_ships()` while still protected; once ready to maneuver or work, lower the shield (`deactivate_module`), **wait until `list_abilities()` reports both `active: false` AND `cooldown: false` (`~70 s` spin-down)** before casting or maneuvering (see Pitfalls below), bring required modules back online, call `open_view(view="inflight")`, and resume operations.
+
+## Scheduled Server Restart / Pre-Shutdown Lockdown
+
+- Enforce a hard cutoff **6–8 minutes before scheduled server restarts**: stop transits, merges, and module/industrial swaps immediately.
+- Cast to cool (`< 200 K`), `0`-NPC off-ecliptic open space (`~150–500 ls` away from gates, sites, and Suns).
+- Shed non-essential load, verify `>= 2+ days` `D-Fuel` runway, and raise `Displacement Shield` — confirming `ship_powered: true`, `active: true`, `cooldown: false`, and `deactivate_effect usable: true` past `60 s`.
+- Record exact coordinates, IDs, fuel, and cargo in `MemoryDB`, and set rider activity to `idle`.
 
 ## Pitfalls & Guardrails
 
@@ -83,6 +91,8 @@ Print **`Mass Displacement Shield`** (`recipe_id: 342`) on an `Emergency Printer
 - **Zero-fuel drops protection & locks recovery:** Running a `Fuel Bay` to `0.0` drops the shield and triggers `Breaker tripped: No fuel`, blocking power-on and movement until refueled (`take`) or respawned.
 - **~70 s spin-down cooldown still immobilizes the ship & fizzles `deploy_cast`:** After `deactivate_module(Displacement Shield)`, `list_modules().active` flips to `false` immediately, **but** `list_abilities().cooldown` stays `true` for **`~70 s`** while still holding the ship stationary (`max_speed: 0.0`). Calling `deploy_cast` during that cooldown fizzles (`"The Cast Torch formation fizzled: The Displacement Shield holds this ship still"`) and permanently expends the laid `Cast Torch`es in space as non-takeable / non-lootable objects. Always wait until `list_abilities()` confirms `active == false` AND `cooldown == false` before casting!
 - **60 s rise is not an instant panic button:** You take full damage during the 60-second spool-up — relocate or clear hostiles first.
+- **`Displacement Shield` does NOT prevent Shell Heat expiration:** Lethal solar flux (`> 1,500 K`, e.g., dropping short near a Sun) still kills your Shell (`Shell Expired`, cause `"Heat"`) even while `Displacement Shield` is `active=true, usable=true` and the ship hull stays at `100%` HP. Always check Sun clearance via `cast_transit.py cast-point` / `cast-gate` before casting!
 - **`Crude Ore processing` (`298`) runs on `Emergency Printer`:** Calling it on `Emergency Processor` fails with `unknown_recipe`.
 - **Never leave `Anchor` online for long logoffs:** `Anchor` (`~2.91–3.39 MW`, `~9.1–10.6 kg/min` total burn) drains fuel ~70–85× faster than a load-shed `Displacement Shield`; switch `Anchor` offline unless intentionally fueled for high burn.
+- **Never leave an active ship unshielded when pausing, going idle, or handing control back:** Always raise `Displacement Shield` (`active=True` AND `deactivate_effect usable=True` past `60 s`) even for short hand-backs or UI tests — waiting `~70 s` to lower it later is far safer than losing an outfitted ship to a roaming `Shambler`/`Ostler` patrol.
 - **Never auto-online in `power_up.py`:** Do not add `Displacement Shield` to `CORE_MODULE_PREFIXES` in `.agents/skills/pilot/scripts/aoo.py`, because raising it locks out propulsion and all other modules on startup.

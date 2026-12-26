@@ -193,3 +193,25 @@ def test_thermal_and_fuel_abort_gates() -> None:
         call_fn=make_call(100.0, 150.0), character="Tester", types={"Miner Wrecks"}, fuel_floor_kg=250.0
     )
     assert rc_f == 1 and rep_f["status"] == "fuel_abort"
+
+
+def test_default_escape_places_program_before_subcommand(monkeypatch) -> None:
+    captured: list[list[str]] = []
+
+    class _DummyProc:
+        returncode = 0
+        stdout = '{"status": "arrived"}'
+        stderr = ""
+
+    def _fake_run(cmd, **_kwargs):
+        captured.append(list(cmd))
+        return _DummyProc()
+
+    monkeypatch.setattr(loot_wrecks.subprocess, "run", _fake_run)
+    res = loot_wrecks._default_escape("Tester", "ghost-reaper")
+    assert res["ok"] is True
+    assert len(captured) == 1
+    cmd = captured[0]
+    assert cmd.index("--program") < cmd.index("escape-hop")
+    assert cmd[cmd.index("--program") + 1] == "ghost-reaper"
+    assert cmd[cmd.index("--character") + 1] == "Tester"

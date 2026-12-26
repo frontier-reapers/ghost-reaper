@@ -644,7 +644,7 @@ def test_run_deploy_cast_insufficient_cargo_torches_and_golden_reserve(monkeypat
         raise AssertionError(f"should not call {cmd}")
 
     monkeypatch.setattr(cast_transit.aoo, "call", fake_low)
-    rc, rep = cast_transit.run_deploy_cast("Pilot", "E04-SHL", 3, 0.20, 1.0, 10, False)
+    rc, rep = cast_transit.run_deploy_cast("Pilot", "SYS-TGT", 3, 0.20, 1.0, 10, False)
     assert rc == 2
     assert rep["status"] == "refused_insufficient_cargo_torches"
     assert rep["cargo_torches"] == 2
@@ -656,11 +656,11 @@ def test_run_deploy_cast_insufficient_cargo_torches_and_golden_reserve(monkeypat
                 return {"items": [{"type_id": 99221, "type_name": "Cast Torch", "quantity": 5}]}
             if cmd == "list_known_systems":
                 return {
-                    "here": {"id": 39000481, "name": "Caustic 39000481"},
-                    "systems": [{"id": 30020898, "name": "TGT", "distance_ly": 31.5, "visited": visited}],
+                    "here": {"id": 39000001, "name": "Caustic 39000001"},
+                    "systems": [{"id": 30000101, "name": "TGT", "distance_ly": 31.5, "visited": visited}],
                 }
             if cmd == "list_cast_targets":
-                return {"targets": [{"target_id": 30020898}], "truncated": False}
+                return {"targets": [{"target_id": 30000101}], "truncated": False}
             if cmd == "get_map_info":
                 return _map_info(bubble_ls, visited=visited)
             if cmd == "get_cast_quote":
@@ -680,7 +680,7 @@ def test_run_deploy_cast_insufficient_cargo_torches_and_golden_reserve(monkeypat
             if cmd == "list_abilities":
                 return {"modules": []}
             if cmd == "get_ship_state":
-                return {"speed": 0.0, "in_space": True, "solar_system_id": 30020898}
+                return {"speed": 0.0, "in_space": True, "solar_system_id": 30000101}
             if cmd == "charge_torches":
                 return {"torches": [{"item_id": 1, "charge": 80.0}, {"item_id": 2, "charge": 80.0}, {"item_id": 3, "charge": 80.0}]}
             if cmd == "get_vitals":
@@ -713,24 +713,24 @@ def test_run_sweep_deploy_skips_zero_ly_caustic_parent_and_sorts(monkeypatch: py
         if cmd == "list_known_systems":
             q = args.get("query")
             all_sys = [
-                {"id": 30020892, "name": "PARENT", "distance_ly": 0.0, "visited": True},
-                {"id": 30020898, "name": "UNVISITED", "distance_ly": 31.5, "visited": False},
-                {"id": 30020359, "name": "CATCH", "distance_ly": 95.1, "visited": True},
-                {"id": 30020999, "name": "BLOCKED", "distance_ly": 40.0, "visited": True},
+                {"id": 30000100, "name": "PARENT", "distance_ly": 0.0, "visited": True},
+                {"id": 30000101, "name": "UNVISITED", "distance_ly": 31.5, "visited": False},
+                {"id": 30000102, "name": "CATCH", "distance_ly": 95.1, "visited": True},
+                {"id": 30000103, "name": "BLOCKED", "distance_ly": 40.0, "visited": True},
             ]
             if q:
-                return {"here": {"id": 39000481, "name": "Caustic 39000481"}, "systems": [s for s in all_sys if s["name"] == q]}
-            return {"here": {"id": 39000481, "name": "Caustic 39000481"}, "systems": all_sys}
+                return {"here": {"id": 39000001, "name": "Caustic 39000001"}, "systems": [s for s in all_sys if s["name"] == q]}
+            return {"here": {"id": 39000001, "name": "Caustic 39000001"}, "systems": all_sys}
         if cmd == "list_cast_targets":
-            return {"targets": [{"target_id": 30020898}, {"target_id": 30020359}, {"target_id": 30020999}], "truncated": False}
+            return {"targets": [{"target_id": 30000101}, {"target_id": 30000102}, {"target_id": 30000103}], "truncated": False}
         if cmd == "get_map_info":
             name = args.get("system")
             return _map_info("40,000.0 LS", visited=(name != "UNVISITED"))
         if cmd == "get_cast_quote":
             tid = str(args.get("target_id"))
-            if tid == "30020999":
+            if tid == "30000103":
                 return {"castable": True, "walled": False, "arrival": 1.0, "break_chance": 0.2, "distance": 40.0 * cast_transit.LY_METERS, "landing_spread": 5.0e14, "temperature_k": 10.0, "heat_k": 50.0, "heat_limit_k": 800.0}
-            spread = 0.89e12 if tid == "30020898" else 1.5e12
+            spread = 0.89e12 if tid == "30000101" else 1.5e12
             return {"castable": True, "walled": False, "arrival": 1.0, "break_chance": None, "distance": 35.0 * cast_transit.LY_METERS, "landing_spread": spread, "temperature_k": 10.0, "heat_k": 50.0, "heat_limit_k": 800.0}
         raise AssertionError(f"unexpected {cmd}")
 
@@ -739,3 +739,114 @@ def test_run_sweep_deploy_skips_zero_ly_caustic_parent_and_sorts(monkeypatch: py
     names = [c["system"] for c in rep["candidates"]]
     assert "PARENT" not in names
     assert names == ["CATCH", "UNVISITED", "BLOCKED"]
+
+
+def test_run_deploy_cast_tops_up_partially_charged_torches(monkeypatch: pytest.MonkeyPatch) -> None:
+    charge_calls: list[dict] = []
+    cap_seq = iter([250.0, 250.0, 250.0])
+
+    def fake_call(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "list_cargo":
+            return {"items": [{"type_id": 99221, "type_name": "Cast Torch", "quantity": 6}]}
+        if cmd == "list_known_systems":
+            return {
+                "here": {"id": 30000001, "name": "ORIGIN"},
+                "systems": [{"id": 30000002, "name": "CATCH", "distance_ly": 35.0, "visited": True}],
+            }
+        if cmd == "list_cast_targets":
+            return {"targets": [{"target_id": 30000002}], "truncated": False}
+        if cmd == "get_map_info":
+            return _map_info("40,000.0 LS", visited=True)
+        if cmd == "get_cast_quote":
+            return {
+                "castable": True,
+                "walled": False,
+                "arrival": 1.0,
+                "break_chance": None,
+                "distance": 35.0 * cast_transit.LY_METERS,
+                "landing_spread": 0.99e12,
+                "charge_need": 100.0,
+                "charge_held": 250.0,
+                "temperature_k": 12.0,
+                "heat_k": 80.0,
+                "heat_limit_k": 800.0,
+            }
+        if cmd == "list_abilities":
+            return {"modules": []}
+        if cmd == "get_ship_state":
+            return {"speed": 0.0, "in_space": True, "solar_system_id": 30000002}
+        if cmd == "charge_torches":
+            charge_calls.append(dict(args))
+            if len(charge_calls) == 1:
+                return {
+                    "torches": [
+                        {"item_id": 101, "charge": 85.7, "capacity": 137.88},
+                        {"item_id": 102, "charge": 85.7, "capacity": 137.88},
+                        {"item_id": 103, "charge": 85.7, "capacity": 137.88},
+                    ]
+                }
+            return {
+                "torches": [
+                    {"item_id": 101, "charge": 137.88, "capacity": 137.88},
+                    {"item_id": 102, "charge": 137.88, "capacity": 137.88},
+                    {"item_id": 103, "charge": 137.88, "capacity": 137.88},
+                ]
+            }
+        if cmd == "get_vitals":
+            return {"capacitor": next(cap_seq, 250.0)}
+        if cmd == "deploy_cast":
+            assert len(charge_calls) == 2
+            return {"launched": True}
+        if cmd == "get_cast_status":
+            return {"phase": {"name": "landing", "left_s": 0.0}}
+        raise AssertionError(f"unexpected {cmd}")
+
+    monkeypatch.setattr(cast_transit.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_call)
+    rc, rep = cast_transit.run_deploy_cast("Pilot", "CATCH", 3, 0.20, 1.0, 30, False)
+    assert rc == 0
+    assert rep["status"] == "arrived"
+    assert rep["charge_passes"] == 2
+    assert charge_calls == [{}, {"lantern_ids": [101, 102, 103]}]
+
+
+def test_do_cast_point_auto_doglegs_around_sun(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict]] = []
+
+    def fake_aoo(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "get_ship_state":
+            return {"position": [50e9, 0.0, 0.0]}
+        if cmd == "list_landmarks":
+            return {
+                "solar_system_name": "SYS-001",
+                "landmarks": [{"kind": "Sun", "name": "SYS-001", "position": [0.0, 0.0, 0.0]}],
+            }
+        raise AssertionError(f"unexpected {cmd}")
+
+    def fake_plot(char: str, plot_args: dict, label: str, program: str | None = None):
+        calls.append((label, dict(plot_args)))
+        return {"position": [plot_args["x"], plot_args["y"], plot_args["z"]]}, {"internal": 90.0}
+
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_aoo)
+    monkeypatch.setattr(cast_transit, "wait_for_settle_and_plot", fake_plot)
+
+    # Blocked across [0,0,0] Sun -> dogleg first, then target
+    cast_transit.do_cast_point("Pilot", [-75e9, -10e9, 0.0], label="base")
+    assert [c[0] for c in calls] == ["dogleg-base", "base"]
+
+    # Clear path -> single direct hop
+    calls.clear()
+
+    def fake_aoo_clear(cmd: str, args: dict, **kw: object) -> dict:
+        if cmd == "get_ship_state":
+            return {"position": [0.0, 100e9, 0.0]}
+        if cmd == "list_landmarks":
+            return {
+                "solar_system_name": "SYS-001",
+                "landmarks": [{"kind": "Sun", "name": "SYS-001", "position": [0.0, 0.0, 0.0]}],
+            }
+        raise AssertionError(f"unexpected {cmd}")
+
+    monkeypatch.setattr(cast_transit.aoo, "call", fake_aoo_clear)
+    cast_transit.do_cast_point("Pilot", [50e9, 100e9, 0.0], label="base")
+    assert [c[0] for c in calls] == ["base"]

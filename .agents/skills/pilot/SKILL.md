@@ -23,7 +23,7 @@ Execute open database objectives first (updating `status`/`notes` as you progres
   ```python
   import sys; sys.path.insert(0, ".agents/skills/pilot/scripts")
   import aoo
-  with aoo.GhostSession(character="Scetrov", program="ghost-reaper") as s:
+  with aoo.GhostSession(character="<CHARACTER>", program="ghost-reaper") as s:
       state = s.call("get_ship_state")
   ```
   Respects `--cli`/`--server`/`--resolve-cli`, `GHOSTPROTOCOL_CLI`/`ARMYOFONE_CLI`, `GHOSTPROTOCOL_PROGRAM`/`ARMYOFONE_PROGRAM` (auto-selecting `ghost-reaper` if multiple programs are paired and `--program` was omitted), `EVE_FRONTIER_SERVER` (default `stillness`, falling back to `liminality`), running dashboard `/api/overview` (with `--resolve-cli`), client API registry JSONs (`FRONTIER_CLIENT_API_REGISTRY` or `%LOCALAPPDATA%\frontier-client-api\registry`), and `PATH`; auto-resolves native Windows (`C:\CCP\EVE Frontier\<server>\bin64\ghostprotocol.exe` / `armyofone.exe` / `swarm.exe`), macOS, WSL, and Wine paths.

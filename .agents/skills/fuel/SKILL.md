@@ -14,7 +14,7 @@ Check `get_vitals()` (`fuel`, `fuel_capacity`, `fuel_burn_per_minute`, `fuel_min
 | **Green (Nominal)** | `>= 35%` capacity AND `>= 400 kg` (`>= 250 kg` single-bay starter hull) AND `>= 45 min` runway | Normal operations |
 | **Yellow (Caution)** | `< 35%` capacity OR `< 400 kg` (`< 200 kg` single-bay) OR `< 30 min` runway OR cannot cover round-trip Cast + 25% reserve | **Stop starting new expeditions.** Finish current safe step and refuel before any new Cast, stargate jump, combat, or long industrial job |
 | **Red (Critical Emergency)** | `< 15%` capacity (matches Ghost Reaper `fuel_low` alert and client `fuel_low` event) OR `< 200 kg` multi-bay (`< 100 kg` single-bay) OR `< 15 min` runway | **Immediate autonomous priority override (do NOT pause to ask permission):** preempt all non-survival objectives, update rider status (`python .agents/skills/pilot/scripts/activity.py set --character "<CHARACTER>" --text "CRITICAL FUEL: sourcing fuel in <SYSTEM>"`), shed non-essential modules (and `jettison(item_ids=[...])` heavy common bulk ore if `payload_kg` makes a fuel-site Cast unaffordable), and make sourcing fuel the #1 goal until above Yellow |
-| **Black (Zero Fuel / Stranded)** | `fuel == 0` (`Breaker tripped: No fuel`) | Run immediate dead-ship checks: cargo `refuel`, offline `Fuel Bay` recovery, fitted `Stellar Array` with free cargo space, unpowered `take` within `2.5 km`, or confirmed swarm mutual aid; if none apply, transition immediately to the `self-destruct` skill |
+| **Black (Zero Fuel / Stranded)** | `fuel == 0` (`Breaker tripped: No fuel`) | Run immediate dead-ship checks: cargo `refuel`, offline `Fuel Bay` recovery, fitted `Stellar Array` with free cargo space, unpowered `take` within `2.5 km`, or confirmed swarm mutual aid. If carrying valuable cargo/modules in safe cool space, `detach_section` works while unpowered at `0` fuel for zero-loss stash-and-reset recovery (`storage` skill); otherwise transition to the `self-destruct` skill |
 
 ### Mandatory Fuel Checkpoints
 
@@ -28,8 +28,8 @@ Check `get_vitals()` (`fuel`, `fuel_capacity`, `fuel_burn_per_minute`, `fuel_min
 
 | Fuel (`type_id`) | Properties (`show_info`) | Compatible Generators | Source |
 | --- | --- | --- | --- |
-| **`D-Fuel`** (`98667`) | Basic dead fuel; Impulse `21.0`, Volatility `8.4`, Thermal Inefficiency `26.25`, Containment Burden `5.0` | `Field Generator`, `Emergency Generator` | `Emergency Printer` (`Field Fuel` `recipe_id: 300`), `Stellar Array` (`96055`), wreck loot, refueling docks |
-| **`C-Fuel`** (`98666`) | Advanced active fuel; Impulse `49.48`, Volatility `54.05`, Thermal Inefficiency `50.38`, Containment Burden `50.0` | `Crude Generator`, `Emergency Generator` | `Emergency Printer` (`Crude Ore processing` `recipe_id: 298` from `Crude Matter`) |
+| **`D-Fuel`** (`98667`) | Basic dead fuel; Impulse `21.0`, Volatility `8.4`, Thermal Inefficiency `26.25`, Containment Burden `5.0` | `Field Generator`, `Emergency Generator`, **`D-Reactor` (`18 MW`, `98996`)** | `Emergency Printer` (`Field Fuel` `recipe_id: 300`), `Stellar Array` (`96055`), wreck loot, refueling docks |
+| **`C-Fuel`** (`98666`) | Advanced active fuel; Impulse `49.48`, Volatility `54.05`, Thermal Inefficiency `50.38`, Containment Burden `50.0` | `Crude Generator`, `Emergency Generator`, **`C-Reactor` (`54 MW`, `98997`)** | `Emergency Printer` (`Crude Ore processing` `recipe_id: 298` from `Crude Matter`) |
 | **Network Node Fuel** (`D1 Fuel`+) | Printed node fuels listed by `get_node_fuel()` | Player Network Nodes | Deposit from cargo via `deposit_fuel(item_id, fuel_item_id, quantity)` (wallet-signed, range-checked; `wrong_fuel` otherwise) |
 
 ### `Fuel Bay` (`type_id: 95324`, `recipe_id: 85`) Mechanics
@@ -43,13 +43,13 @@ Check `get_vitals()` (`fuel`, `fuel_capacity`, `fuel_burn_per_minute`, `fuel_min
 
 A powered ship burns fuel **continuously** — while flying, parked in space, **and even while docked at a port** (`get_vitals()` notes docked ports keep the ship in space):
 
-- **Base hull burn + generator `power_load`:** Every online module increases burn. **Capacitor recharge spikes burn** after `Cutting Laser`, `Needle`, `Hull Repairer`, or `Leap` drains, so `fuel_minutes_left` is valid only at the current load.
+- **Base hull burn + generator `power_load`:** Every online module increases burn. **Capacitor recharge spikes burn** after `Cutting Laser`, `Needle`, `Hull Repairer`, or `Leap` drains, so `fuel_minutes_left` is valid only at the current load. **Live-verified `D-Reactor` (`98996`) burn rule:** Idle fuel burn tracks active `power_load`, NOT rated `power_output` — bringing an `18.56 MW` `D-Reactor` online adds **zero extra idle D-Fuel burn** (`0.120 kg/min` ON or OFF at base idle; note `D-Reactor` consumes D-Fuel only, whereas `C-Reactor` `98997` consumes C-Fuel).
 - **`Leap` / Overdrive burn:** Accelerating with `Leap` sharply increases fuel burn while active.
 - **Cast / warp burn:** `warp_burn_per_second` plus `get_cast_quote().fuel_kg` / `fuel_travel_kg` (scales with ship `payload_kg` and distance). Casting with `arrival == 0.0` burns fuel while leaving the ship in place — always verify `arrival >= 1.0`.
 - **Powering off (`set_ship_power(on=false)`):** Stops fuel burn completely, **but** immediately drops a `Mass Displacement Shield` and leaves starter assemblies exposed to Crèche `Scavenger Drones`. Only power down when unshielded in verified safe, cool shade (`external < 200 K`, `0` hostiles).
 
 ### Multi-Gate Sprint Fuel Budget Rule
-- On a **3-bay Public Spawn hull (`1,498 kg`)**, a 10–12 NPC stargate sprint **will run dry** unless you (a) jettison/leave heavy bulk ores (`payload_kg` inflates per-hop Cast fuel), (b) run `cast_transit.py route --prepare-transit` to offline `Cutting Laser`/`Gravity Sensor`/`Emergency Printer`/`Emergency Processor`, and (c) carry `>= 500 kg` spare `D-Fuel` in cargo or plan a mid-route refuel stop (`Z1A|621` / `DRI|I21`).
+- On a **3-bay Public Spawn hull (`1,498 kg`)**, a 10–12 NPC stargate sprint **will run dry** unless you (a) jettison/leave heavy bulk ores (`payload_kg` inflates per-hop Cast fuel), (b) run `cast_transit.py route --prepare-transit` to offline `Cutting Laser`/`Gravity Sensor`/`Emergency Printer`/`Emergency Processor`, and (c) carry `>= 500 kg` spare `D-Fuel` in cargo or plan a mid-route refuel stop (verify live asteroid/dock supply first — stale `MemoryDB`/intel asteroid entries can be depleted/empty).
 - For long gate sprints and interstellar builds, a **4-bay Solo Spawn hull (`1,997.8 kg`)** clears 12 gates comfortably once `2× Leap Booster`s are fitted.
 
 ### Emergency Burn-Reduction & Mass-Shedding Checklist

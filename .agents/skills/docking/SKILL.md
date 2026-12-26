@@ -16,7 +16,7 @@ Before initiating a dock:
 - **Exact 64-bit IDs:** Always pass `ball_id`, `port_ball_id`, `section_id`, and `connector_id` as **exact decimal strings** (never floats).
 - **Dock & merge ranges:**
   - `list_dock_ports(ball_id)` and `dock(ball_id)` require **`<= 250 m`**.
-  - Assembly merges (`--lane dock --merge`, because Cycle 8 normalizes ready assembly connectors under `lanes["dock"]`) should approach to **`<= 50 m`** first so section ports align cleanly.
+  - Assembly merges should approach to **`<= 50 m`** first so section ports align cleanly. When **both** assemblies carry `Docking Clamp`s, `--lane dock --merge` binds clamp-to-clamp and fails with `CreationError_MergeNotSectionPorts: "Docking Modules do not merge."` — use `--lane connect --merge` whenever `lanes["connect"]` is present, falling back to `--lane dock` only when `lanes["connect"]` returns `no_ready_ports`.
   - Inside `Creche 01`, use `--no-go-around` on clear straight approaches if `go_around` stalls on surrounding mesh.
 
 ## 2. Docking Lanes & Port Selection (`list_dock_ports`)
@@ -27,7 +27,7 @@ Within `250 m`, `list_dock_ports(ball_id)` groups ports by **lane**:
 |---|---|---|
 | `dock` | Your ship's `Docking Clamp` ↔ target berth, or `dock_assembly.py`'s normalized port map | `Access Dock`, `Supply Dock` (`kind: "quay"`), `Supply Station`, parked depot transfer, and Cycle 8 loose `Assembly` merges |
 | `quay` | Quay-side berths (`list_dock_ports` `kind: "quay"`) | `Supply Dock` (`dock_assembly.py` exposes `Supply Dock` under `--lane dock` or `--lane quay`) and Crèche `Fueling Dock` (`97524`, requires `--lane quay`; refueling only, `list_dock_hold()` returns `no_hold`) |
-| `connect` | Section-to-Section structural ports (`list_dock_ports` `kind: "connect"`) | Merging Crèche companion `Assembly` (`Exclave Mobility Extension 01`) or loose `Section`s when `lanes["connect"]` exists; if `--lane connect` returns `no_ready_ports`, use `--lane dock` |
+| `connect` | Section-to-Section structural ports (`list_dock_ports` `kind: "connect"`) | Merging Crèche companion `Assembly` (`Exclave Mobility Extension 01`), loose `Section`s, or **two clamped assemblies** (use `--lane connect --merge` whenever `lanes["connect"]` exists; `--lane dock --merge` fails clamp-to-clamp with `CreationError_MergeNotSectionPorts`); fall back to `--lane dock` only if `--lane connect` returns `no_ready_ports` |
 
 Each port reports `[section_id, connector_id]`, `mark` (`ready`, `offline`, or `blocked`), `facing` (`x+`, `x-`, `y+`, `y-`, `up`, `down`), and local coordinates.
 - If `mark == "offline"` on your ship's `Docking Clamp`, online it with `set_module_online(module_id, online=true)` before docking.

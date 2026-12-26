@@ -290,12 +290,10 @@ def _default_escape(character: str, program: str | None) -> dict[str, Any]:
         str(TRANSIT_SCRIPTS / "cast_transit.py"),
         "--character",
         character,
-        "escape-hop",
-        "--distance-km",
-        "1000",
     ]
     if program:
         cmd.extend(["--program", program])
+    cmd.extend(["escape-hop", "--distance-km", "1000"])
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         return {

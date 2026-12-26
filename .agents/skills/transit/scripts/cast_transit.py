@@ -730,6 +730,49 @@ def do_cast_gate(
     return gate, new_ship, temp
 
 
+def do_cast_point(
+    char: str,
+    target_pos: list[float],
+    label: str = "point",
+    force_dogleg: bool = False,
+    dogleg_offset_gm: float | None = None,
+    program: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    ship = aoo.call("get_ship_state", {}, character=char, program=program)
+    lm = aoo.call("list_landmarks", {}, character=char, program=program)
+    suns = [x for x in lm.get("landmarks", []) if x.get("kind") == "Sun"]
+
+    worst, issues = check_route_sun_clearance(ship["position"], target_pos, suns)
+    print(f"[SUN-CHECK] {lm.get('solar_system_name')} -> {label}: worst={worst} issues={issues}", flush=True)
+    if force_dogleg or issues:
+        wp, w1, w2, min_sun_wp, has_dip = pick_dogleg_waypoint(
+            ship["position"], target_pos, suns, extra_offset_gm=dogleg_offset_gm
+        )
+        print(
+            f"[DOGLEG] chosen wp={wp} sun_dist_gm={min_sun_wp/1e9:.2f} has_dip={has_dip} leg1={w1} leg2={w2}",
+            flush=True,
+        )
+        if has_dip:
+            raise RuntimeError(f"No dip-free dogleg found! leg1={w1} leg2={w2}")
+        hop_dist = vnorm(vsub(wp, ship["position"]))
+        ship, temp = wait_for_settle_and_plot(
+            char,
+            {"target_id": 0, "distance": hop_dist, "x": float(wp[0]), "y": float(wp[1]), "z": float(wp[2])},
+            f"dogleg-{label}",
+            program=program,
+        )
+        if (temp.get("internal") or 0) > 480:
+            raise RuntimeError(f"Arrived at dogleg HOT: {temp}")
+
+    dist = vnorm(vsub(target_pos, ship["position"]))
+    return wait_for_settle_and_plot(
+        char,
+        {"target_id": 0, "distance": dist, "x": float(target_pos[0]), "y": float(target_pos[1]), "z": float(target_pos[2])},
+        label,
+        program=program,
+    )
+
+
 def approach_and_jump(
     char: str,
     gate: dict[str, Any],
@@ -1110,12 +1153,54 @@ def run_deploy_cast(
     charged_candidates.sort(key=lambda t: float(t.get("charge") or 0.0), reverse=True)
     lantern_ids = [t["item_id"] for t in charged_candidates[: int(lanterns)]]
     report["selected_lantern_ids"] = lantern_ids
+    report["charge_passes"] = 1
     if len(lantern_ids) < int(lanterns):
         report["status"] = "refused_insufficient_charged_torches"
         return 2, report
 
-    time.sleep(2.0)
     deadline = time.time() + charge_wait_s
+    selected_set = {str(lid) for lid in lantern_ids}
+    # Top up partially charged Torches (e.g., 2x Capacitor hulls only fill 3 Torches to ~62% on pass 1).
+    for _pass in range(3):
+        selected_torches = [
+            t for t in (charged.get("torches") or [])
+            if isinstance(t, dict) and str(t.get("item_id")) in selected_set
+        ]
+        deficits = [
+            max(0.0, float(t.get("capacity") or 0.0) - float(t.get("charge") or 0.0))
+            for t in selected_torches
+            if float(t.get("capacity") or 0.0) > 0.0
+        ]
+        remaining_deficit = sum(deficits)
+        if not deficits or max(deficits) <= 1.0 or time.time() >= deadline:
+            break
+        target_cap = min(100.0, remaining_deficit)
+        while time.time() < deadline:
+            vitals = aoo.call("get_vitals", {}, character=char, program=program)
+            ship_cap = float((vitals or {}).get("capacitor") or 0.0)
+            if ship_cap >= target_cap:
+                break
+            time.sleep(5.0)
+        if time.time() >= deadline:
+            break
+        prev_total = sum(float(t.get("charge") or 0.0) for t in selected_torches)
+        charged = aoo.call(
+            "charge_torches",
+            {"lantern_ids": lantern_ids},
+            character=char,
+            program=program,
+        )
+        report["charge_torches"] = charged
+        report["charge_passes"] += 1
+        new_selected = [
+            t for t in (charged.get("torches") or [])
+            if isinstance(t, dict) and str(t.get("item_id")) in selected_set
+        ]
+        new_total = sum(float(t.get("charge") or 0.0) for t in new_selected)
+        if new_total <= prev_total + 0.5:
+            break
+
+    time.sleep(2.0)
     quote = report["quote"]
     cap_ready = False
     while time.time() < deadline:
@@ -1268,11 +1353,13 @@ def main() -> int:
     p_tr.add_argument("--force-dogleg", action="store_true")
     p_tr.add_argument("--dogleg-offset-gm", type=float, default=None)
 
-    p_pt = sub.add_parser("cast-point", help="Open-space pinpoint cast hop to world coordinates.")
+    p_pt = sub.add_parser("cast-point", help="Sun-safe open-space pinpoint cast hop to world coordinates.")
     p_pt.add_argument("--x", type=float, required=True)
     p_pt.add_argument("--y", type=float, required=True)
     p_pt.add_argument("--z", type=float, required=True)
     p_pt.add_argument("--label", default="point")
+    p_pt.add_argument("--force-dogleg", action="store_true")
+    p_pt.add_argument("--dogleg-offset-gm", type=float, default=None)
     p_pt.add_argument("--exit-cast-hud", action="store_true", help="Exit Cast HUD mode via ready_module toggle on arrival")
 
     p_eh = sub.add_parser("escape-hop", help="Probe 0° heading and orthogonal vectors for an open-space escape hop.")
@@ -1329,13 +1416,12 @@ def main() -> int:
         return 0
 
     if args.cmd == "cast-point":
-        ship = aoo.call("get_ship_state", {}, character=args.character, program=args.program)
-        pt = [args.x, args.y, args.z]
-        dist = vnorm(vsub(pt, ship["position"]))
-        wait_for_settle_and_plot(
+        do_cast_point(
             args.character,
-            {"target_id": 0, "distance": dist, "x": float(pt[0]), "y": float(pt[1]), "z": float(pt[2])},
-            args.label,
+            [args.x, args.y, args.z],
+            label=args.label,
+            force_dogleg=args.force_dogleg,
+            dogleg_offset_gm=args.dogleg_offset_gm,
             program=args.program,
         )
         if args.exit_cast_hud:
