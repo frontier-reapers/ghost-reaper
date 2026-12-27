@@ -850,3 +850,72 @@ def test_do_cast_point_auto_doglegs_around_sun(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(cast_transit.aoo, "call", fake_aoo_clear)
     cast_transit.do_cast_point("Pilot", [50e9, 100e9, 0.0], label="base")
     assert [c[0] for c in calls] == ["base"]
+
+
+def test_estimate_deploy_torches_scaling_law() -> None:
+    d_long = 100.0
+    expected_ui_3_long = (
+        d_long * cast_transit.LY_METERS * cast_transit.CLEAR_RAY_SPREAD_FRACTION
+        / cast_transit.LS_METERS
+        * cast_transit.UI_TO_MCP_SPREAD_RATIO
+    )
+    expected_ui_12_long = expected_ui_3_long / math.sqrt(55.0)
+    long_est = cast_transit.estimate_deploy_torches(distance_ly=d_long)
+    assert abs(long_est["ui_spread_3_ls"] - expected_ui_3_long) <= 0.2
+    assert abs(long_est["ui_spread_12_ls"] - expected_ui_12_long) <= 0.2
+    assert long_est["recommended_torches"] is None
+    assert long_est["min_safe_bubble_ls_3"] is not None
+    assert long_est["min_safe_bubble_ls_12"] is not None
+
+    half_est = cast_transit.estimate_deploy_torches(distance_ly=d_long / 2.0)
+    assert abs(half_est["ui_spread_3_ls"] - long_est["ui_spread_3_ls"] * 0.5) <= 0.2
+    assert abs(half_est["ui_spread_12_ls"] - long_est["ui_spread_12_ls"] * 0.5) <= 0.2
+
+
+def test_estimate_deploy_torches_small_bubble_and_obstructed() -> None:
+    small = cast_transit.estimate_deploy_torches(
+        distance_ly=30.0,
+        bubble_ls=3000.0,
+        max_spread_ratio=0.20,
+    )
+    assert small["recommended_torches"] == 9
+    assert small["achievable_in_mcp"] is False
+    assert small["achievable_in_ui"] is True
+    assert small["landing_confidence_3"] == "low"
+    assert small["landing_confidence_12"] == "high"
+
+    blocked = cast_transit.estimate_deploy_torches(
+        distance_ly=30.0,
+        bubble_ls=3000.0,
+        ray_obstructed=True,
+    )
+    assert blocked["recommended_torches"] is None
+    assert blocked["achievable_in_mcp"] is False
+    assert blocked["achievable_in_ui"] is False
+    assert blocked["landing_confidence_3"] == "very_low"
+    assert blocked["landing_confidence_12"] == "very_low"
+
+
+def test_interstellar_safety_includes_torch_estimate() -> None:
+    quote = {
+        "castable": True,
+        "walled": False,
+        "arrival": 1.0,
+        "break_chance": None,
+        "distance": 30.0 * cast_transit.LY_METERS,
+        "landing_spread": 30.0 * cast_transit.LY_METERS * cast_transit.CLEAR_RAY_SPREAD_FRACTION,
+        "temperature_k": 12.0,
+        "heat_k": 100.0,
+        "heat_limit_k": 800.0,
+    }
+    res = cast_transit.check_interstellar_safety(
+        quote,
+        _map_info("3,000.0 LS", visited=True),
+        distance_ly=30.0,
+    )
+    assert res["safe"] is False
+    te = res["torch_estimate"]
+    assert te["recommended_torches"] == 9
+    assert te["achievable_in_ui"] is True
+    assert te["landing_confidence_12"] == "high"
+

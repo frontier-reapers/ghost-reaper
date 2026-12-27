@@ -38,6 +38,9 @@ import aoo  # noqa: E402
 LS_METERS = 299_792_458.0
 LY_METERS = 9.4607304725808e15
 CLEAR_RAY_SPREAD_FRACTION = 3.0e-6
+UI_TO_MCP_SPREAD_RATIO = 1.61394  # Live-verified: UI N=3 +-LS (~4.842e-6 * d) / MCP N=3 (3.000e-6 * d)
+UI_DEPLOY_MIN_TORCHES = 3
+UI_DEPLOY_MAX_TORCHES = 12
 _LS_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*LS\b", re.IGNORECASE)
 
 
@@ -94,6 +97,103 @@ def parse_system_size_ls(map_info: dict[str, Any] | None) -> float | None:
             except ValueError:
                 continue
     return None
+
+
+def _confidence_band(mcp_ratio: float, max_spread_ratio: float) -> str:
+    if mcp_ratio <= max_spread_ratio:
+        return "high"
+    if mcp_ratio <= 0.50:
+        return "moderate"
+    if mcp_ratio <= 1.00:
+        return "low"
+    return "very_low"
+
+
+def estimate_deploy_torches(
+    *,
+    distance_m: float | None = None,
+    distance_ly: float | None = None,
+    mcp_spread_m: float | None = None,
+    bubble_ls: float | None = None,
+    max_spread_ratio: float = 0.20,
+    max_torches: int = UI_DEPLOY_MAX_TORCHES,
+    ray_obstructed: bool = False,
+) -> dict[str, Any]:
+    """Estimate Deploy-mode landing spread and Torch count needed (N=3..12).
+
+    Uses the live-verified closed-form law (Cycle 8, mass-independent):
+      Spread_UI(d, N) = 1.61394 * Spread_MCP(d, 3) / sqrt((N-1)(N-2)/2)
+    where clear-ray `Spread_MCP(d, 3) = 3.0e-6 * d`.
+    """
+    max_n = max(UI_DEPLOY_MIN_TORCHES, min(UI_DEPLOY_MAX_TORCHES, int(max_torches)))
+    if mcp_spread_m is not None:
+        base_mcp_spread_m = float(mcp_spread_m)
+    else:
+        eff_dist_m = float(distance_m) if distance_m and distance_m > 0 else (
+            float(distance_ly) * LY_METERS if distance_ly and distance_ly > 0 else 0.0
+        )
+        base_mcp_spread_m = eff_dist_m * CLEAR_RAY_SPREAD_FRACTION
+
+    base_mcp_spread_ls = base_mcp_spread_m / LS_METERS
+    ui_spread_3_ls = base_mcp_spread_ls * UI_TO_MCP_SPREAD_RATIO
+
+    ui_spread_by_torches: dict[str, float] = {}
+    mcp_spread_ls_by_torches: dict[str, float] = {}
+    for n in range(UI_DEPLOY_MIN_TORCHES, max_n + 1):
+        factor = math.sqrt((n - 1) * (n - 2) / 2.0)
+        ui_spread_by_torches[str(n)] = round(ui_spread_3_ls / factor, 1)
+        mcp_spread_ls_by_torches[str(n)] = round(base_mcp_spread_ls / factor, 1)
+
+    factor_max = math.sqrt((max_n - 1) * (max_n - 2) / 2.0)
+    min_safe_bubble_ls_3 = round(base_mcp_spread_ls / max_spread_ratio, 1) if max_spread_ratio > 0 else None
+    min_safe_bubble_ls_12 = (
+        round((base_mcp_spread_ls / factor_max) / max_spread_ratio, 1) if max_spread_ratio > 0 else None
+    )
+
+    recommended_torches: int | None = None
+    achievable_in_mcp = False
+    achievable_in_ui = False
+    landing_confidence_3: str | None = None
+    landing_confidence_12: str | None = None
+
+    if bubble_ls is not None and bubble_ls > 0:
+        if ray_obstructed:
+            landing_confidence_3 = "very_low"
+            landing_confidence_12 = "very_low"
+        else:
+            mcp_ratio_3 = base_mcp_spread_ls / bubble_ls
+            mcp_ratio_max = (base_mcp_spread_ls / factor_max) / bubble_ls
+            landing_confidence_3 = _confidence_band(mcp_ratio_3, max_spread_ratio)
+            landing_confidence_12 = _confidence_band(mcp_ratio_max, max_spread_ratio)
+            for n in range(UI_DEPLOY_MIN_TORCHES, max_n + 1):
+                factor = math.sqrt((n - 1) * (n - 2) / 2.0)
+                if (base_mcp_spread_ls / factor) / bubble_ls <= max_spread_ratio:
+                    recommended_torches = n
+                    break
+            achievable_in_mcp = recommended_torches == UI_DEPLOY_MIN_TORCHES
+            achievable_in_ui = recommended_torches is not None
+
+    return {
+        "ray_obstructed": ray_obstructed,
+        "max_spread_ratio": max_spread_ratio,
+        "bubble_ls": bubble_ls,
+        "mcp_spread_3_ls": round(base_mcp_spread_ls, 1),
+        "ui_spread_3_ls": round(ui_spread_3_ls, 1),
+        "ui_spread_12_ls": ui_spread_by_torches[str(max_n)],
+        "min_safe_bubble_ls_3": min_safe_bubble_ls_3,
+        "min_safe_bubble_ls_12": min_safe_bubble_ls_12,
+        "recommended_torches": recommended_torches,
+        "achievable_in_mcp": achievable_in_mcp,
+        "achievable_in_ui": achievable_in_ui,
+        "landing_confidence_3": landing_confidence_3,
+        "landing_confidence_12": landing_confidence_12,
+        "ui_spread_by_torches": ui_spread_by_torches,
+        "mcp_spread_ls_by_torches": mcp_spread_ls_by_torches,
+        "note": (
+            "Ghost Protocol deploy_cast caps at N=3; N=4..12 requires manual client Deploy UI. "
+            "Unvisited bubble_ls is a placeholder; observed tail landings reach ~3x UI spread (~5x MCP)."
+        ),
+    }
 
 
 def check_interstellar_safety(
@@ -174,6 +274,16 @@ def check_interstellar_safety(
                 f"{max_spread_ratio:.2f} x bubble {bubble_m/1e9:.1f} Gm ({spread_ratio:.2f}x)"
             )
 
+    ray_obstructed = any(r.startswith("ray_obstructed") for r in reasons)
+    torch_estimate = estimate_deploy_torches(
+        distance_m=dist_m if dist_m > 0 else None,
+        distance_ly=distance_ly,
+        mcp_spread_m=spread_m,
+        bubble_ls=size_ls,
+        max_spread_ratio=max_spread_ratio,
+        ray_obstructed=ray_obstructed,
+    )
+
     return {
         "safe": len(reasons) == 0,
         "reasons": reasons,
@@ -186,6 +296,7 @@ def check_interstellar_safety(
         "spread_ratio": round(spread_ratio, 4) if spread_ratio is not None else None,
         "arrival": arrival_val,
         "is_caustic_origin": origin_caustic,
+        "torch_estimate": torch_estimate,
     }
 
 
@@ -584,8 +695,9 @@ def wait_for_settle_and_plot(
     program: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     quote: dict[str, Any] = {}
+    quote_args = {k: v for k, v in args.items() if k != "align"}
     for _ in range(20):
-        quote = aoo.call("get_cast_quote", args, character=char, program=program)
+        quote = aoo.call("get_cast_quote", quote_args, character=char, program=program)
         dist = quote.get("distance") or 0
         why_not = quote.get("why_not") or ""
         settle = float(quote.get("settle_left_s") or 0)
@@ -1014,6 +1126,7 @@ def run_sweep_deploy(
             )
             saf = rep["safety"]
             tgt = rep["target"]
+            te = saf.get("torch_estimate") or {}
             results.append(
                 {
                     "system": tgt.get("name") or name,
@@ -1026,6 +1139,12 @@ def run_sweep_deploy(
                     "spread_tm": round(float(saf["spread_m"]) / 1e12, 3) if saf.get("spread_m") is not None else None,
                     "spread_ratio": saf.get("spread_ratio"),
                     "bubble_ls": saf.get("bubble_ls"),
+                    "ui_spread_3_ls": te.get("ui_spread_3_ls"),
+                    "ui_spread_12_ls": te.get("ui_spread_12_ls"),
+                    "recommended_torches": te.get("recommended_torches"),
+                    "achievable_in_ui": te.get("achievable_in_ui"),
+                    "landing_confidence_3": te.get("landing_confidence_3"),
+                    "landing_confidence_12": te.get("landing_confidence_12"),
                     "reasons": saf.get("reasons") or [],
                     "warnings": saf.get("warnings") or [],
                 }
@@ -1336,9 +1455,15 @@ def run_escape_hop(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Guarded Cast, Sun-safe Stargate transit, and Deploy-Kit safety helper.")
-    ap.add_argument("--character", required=True)
+    ap.add_argument("--character", default=None)
     ap.add_argument("--program", default=None)
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_et = sub.add_parser("estimate-torches", help="Estimate Deploy-mode spread (N=3..12) and required Torches offline.")
+    p_et.add_argument("--distance-ly", type=float, required=True, help="Clear-ray distance in light-years")
+    p_et.add_argument("--bubble-ls", type=float, default=None, help="Destination bubble radius in light-seconds (optional)")
+    p_et.add_argument("--max-spread-ratio", type=float, default=0.20, help="Conservative MCP spread/bubble safety ratio")
+    p_et.add_argument("--max-torches", type=int, default=UI_DEPLOY_MAX_TORCHES, help="Max UI Torches (default 12)")
 
     sub.add_parser("check", help="Check Sun clearance along direct routes to all Stargates.")
 
@@ -1398,6 +1523,17 @@ def main() -> int:
     p_dc.add_argument("--force", action="store_true", help="Bypass Caustic/spread safety gate (operator override only)")
 
     args = ap.parse_args()
+    if args.cmd == "estimate-torches":
+        est = estimate_deploy_torches(
+            distance_ly=args.distance_ly,
+            bubble_ls=args.bubble_ls,
+            max_spread_ratio=args.max_spread_ratio,
+            max_torches=args.max_torches,
+        )
+        print(json.dumps(est, indent=2))
+        return 0
+    if not args.character:
+        ap.error("--character is required for this command")
     if args.cmd == "check":
         ship = aoo.call("get_ship_state", {}, character=args.character, program=args.program)
         lm = aoo.call("list_landmarks", {}, character=args.character, program=args.program)
