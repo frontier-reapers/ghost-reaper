@@ -4,7 +4,7 @@ Thank you for your interest in contributing to Ghost Reaper!
 
 ## Prerequisites
 
-- **Go 1.26+**
+- **Go 1.27.5+**
 - **Python 3.10+** with **`pytest`** (`pip install pytest`)
 
 ## Install the Commit Hook

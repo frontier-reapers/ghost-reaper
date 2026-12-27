@@ -55,7 +55,7 @@ Download the binary for your OS plus `SHA256SUMS.txt` and `SHA3-256SUMS.txt` fro
 - **Linux (x86_64, best-effort):** `ghost-reaper-linux-amd64`
 - **Linux (ARM64, best-effort):** `ghost-reaper-linux-arm64`
 
-*(Or clone this repo and run from source with Go 1.26+; see [Building from Source](#building-from-source).)*
+*(Or clone this repo and run from source with Go 1.27.5+; see [Building from Source](#building-from-source).)*
 
 ### Step 3 — Verify Your Download & Provenance
 
@@ -181,7 +181,7 @@ ghost-reaper recall --query "silicate"
 
 ### Building & Testing from Source
 
-Requires **Go 1.26+** and **Python 3** with **`pytest`** (`pip install pytest`) for the Python test suite:
+Requires **Go 1.27.5+** and **Python 3** with **`pytest`** (`pip install pytest`) for the Python test suite:
 
 ```bash
 # Run from source
