@@ -83,6 +83,10 @@
           <span class="nav-name">LIVE CHARACTERS</span>
           <span class="nav-count tech" id="navCountCharacters">0/0</span>
         </button>
+        <button class="nav-item" data-tab="radar" role="tab" aria-selected="false" aria-controls="tab-radar" id="nav-radar" type="button">
+          <span class="nav-name">RADAR</span>
+          <span class="nav-count tech" id="navCountRadar">0</span>
+        </button>
         <button class="nav-item" data-tab="objectives" role="tab" aria-selected="false" aria-controls="tab-objectives" id="nav-objectives" type="button">
           <span class="nav-name">OBJECTIVES</span>
           <span class="nav-count tech" id="navCountObjectives">0/0</span>
@@ -170,6 +174,128 @@
         <div id="charactersGrid" class="characters-grid"></div>
         <div id="charactersEmpty" class="empty-state hidden">
           No characters observed yet. Launch an EVE Frontier client with <strong>Allow external programs</strong> enabled, or activate <strong>POLL NOW</strong>.
+        </div>
+      </section>
+
+      <!-- MODULE: Tactical Radar -->
+      <section id="tab-radar" class="module-section" role="tabpanel" aria-labelledby="nav-radar">
+        <div class="section-header">
+          <h2>TACTICAL RADAR</h2>
+          <div class="badge-row">
+            <span id="radarStatusBadge" class="badge badge-muted tech">STANDBY</span>
+            <span id="radarPinnedBadge" class="badge badge-muted tech">0/4 PINNED</span>
+            <button id="radarScanNowBtn" class="btn btn-primary btn-xs" type="button">SCAN NOW</button>
+            <button id="radarClearLinesBtn" class="btn btn-ghost btn-xs" type="button" title="Clear all debug lines drawn by Ghost Reaper in the game client">CLEAR LINES</button>
+          </div>
+        </div>
+
+        <div id="radarErrorBanner" class="banner banner-error hidden" role="alert"></div>
+
+        <div class="radar-controls surface-block">
+          <div class="radar-control-group">
+            <label for="radarCharacter">Pilot</label>
+            <select id="radarCharacter">
+              <option value="">No connected pilots</option>
+            </select>
+          </div>
+          <div class="radar-control-group">
+            <label for="radarInterval">Interval</label>
+            <select id="radarInterval">
+              <option value="2000">2s</option>
+              <option value="5000" selected>5s</option>
+              <option value="10000">10s</option>
+              <option value="15000">15s</option>
+              <option value="30000">30s</option>
+            </select>
+          </div>
+          <div class="radar-control-group">
+            <label for="radarRange">Range</label>
+            <select id="radarRange">
+              <option value="50000">50 km</option>
+              <option value="100000">100 km</option>
+              <option value="250000" selected>250 km</option>
+              <option value="500000">500 km</option>
+              <option value="1000000">1,000 km</option>
+            </select>
+          </div>
+          <div class="radar-control-group">
+            <label for="radarCategoryFilter">Filter</label>
+            <select id="radarCategoryFilter">
+              <option value="all">All categories</option>
+              <option value="hostile">Hostile</option>
+              <option value="ship">Ships</option>
+              <option value="rift">Rifts</option>
+              <option value="structure">Structures</option>
+              <option value="container">Containers / Wrecks</option>
+              <option value="asteroid">Asteroids</option>
+              <option value="celestial">Celestials</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div class="radar-control-group radar-control-search">
+            <label for="radarSearch">Search</label>
+            <input id="radarSearch" type="search" placeholder="Name, type, owner, ball_id..." />
+          </div>
+          <div class="radar-control-checks">
+            <label class="checkbox-row small" for="radarAutoScan">
+              <input id="radarAutoScan" type="checkbox" checked />
+              <span>Auto-scan</span>
+            </label>
+            <label class="checkbox-row small" for="radarSkipAsteroids">
+              <input id="radarSkipAsteroids" type="checkbox" />
+              <span>Hide asteroids</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="radar-layout">
+          <div class="surface-block radar-scope-panel">
+            <div class="block-header">
+              <h3>SHIP-RELATIVE SCOPE</h3>
+              <span id="radarScopeMeta" class="tech muted small">NOSE UP · LOG SCALE</span>
+            </div>
+            <div class="radar-scope-wrap">
+              <canvas id="radarCanvas" width="420" height="420" aria-label="2D ship-relative tactical radar scope"></canvas>
+              <div id="radarTooltip" class="radar-tooltip hidden" role="status"></div>
+            </div>
+            <div class="radar-legend">
+              <span class="radar-legend-item"><span class="radar-dot cat-hostile"></span>Hostile</span>
+              <span class="radar-legend-item"><span class="radar-dot cat-ship"></span>Ship</span>
+              <span class="radar-legend-item"><span class="radar-dot cat-rift"></span>Rift</span>
+              <span class="radar-legend-item"><span class="radar-dot cat-structure"></span>Structure</span>
+              <span class="radar-legend-item"><span class="radar-dot cat-container"></span>Container</span>
+              <span class="radar-legend-item"><span class="radar-dot cat-asteroid"></span>Asteroid</span>
+            </div>
+            <div id="radarSelectedMeta" class="radar-selected-meta tech small muted">Click any blip on the scope or row in the table to highlight it in-game (3D box + pointer line).</div>
+          </div>
+
+          <div class="surface-block radar-table-panel">
+            <div class="block-header">
+              <h3>CONTACTS</h3>
+              <span id="radarContactsMeta" class="tech muted small">0 contacts</span>
+            </div>
+            <div id="radarTruncatedWarn" class="radar-truncated-warn small hidden">
+              Range returned the 100-object client cap. Enable <strong>Hide asteroids</strong> or tighten range to reveal distant ships and structures.
+            </div>
+            <div class="radar-table-wrap">
+              <table class="radar-table">
+                <thead>
+                  <tr>
+                    <th>CAT</th>
+                    <th>NAME / TYPE</th>
+                    <th>DIST</th>
+                    <th>BEARING</th>
+                    <th>OWNER</th>
+                    <th>IN-GAME</th>
+                  </tr>
+                </thead>
+                <tbody id="radarTableBody"></tbody>
+              </table>
+            </div>
+            <div id="radarEmpty" class="empty-state">
+              No contacts scanned yet. Select a live pilot and click <strong>SCAN NOW</strong> (or keep Auto-scan enabled).
+            </div>
+          </div>
         </div>
       </section>
 
@@ -984,6 +1110,7 @@
   </dialog>
 
   <script src="/static/skills.js"></script>
+  <script src="/static/radar.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

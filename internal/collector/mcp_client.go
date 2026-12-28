@@ -356,9 +356,11 @@ func (s *mcpSession) CallCommand(ctx context.Context, character, command string,
 		dec := json.NewDecoder(strings.NewReader(text))
 		dec.UseNumber()
 		if err := dec.Decode(&errPayload); err == nil && errPayload != nil {
+			var errCode string
 			if dataMap, ok := errPayload["data"].(map[string]any); ok {
-				code, _ := dataMap["code"].(string)
-				if code == "pipe_error" {
+				errCode, _ = dataMap["code"].(string)
+				errCode = strings.TrimSpace(errCode)
+				if errCode == "pipe_error" {
 					msg, _ := errPayload["message"].(string)
 					return nil, fmt.Errorf("%w: %s", errMCPTransport, firstNonEmpty(msg, text))
 				}
@@ -369,7 +371,13 @@ func (s *mcpSession) CallCommand(ctx context.Context, character, command string,
 				}
 			}
 			if msg, ok := errPayload["message"].(string); ok && msg != "" {
+				if errCode != "" && !strings.Contains(strings.ToLower(msg), strings.ToLower(errCode)) {
+					return nil, fmt.Errorf("%s: %s", errCode, msg)
+				}
 				return nil, fmt.Errorf("%s", msg)
+			}
+			if errCode != "" && !strings.Contains(strings.ToLower(text), strings.ToLower(errCode)) {
+				return nil, fmt.Errorf("%s: %s", errCode, text)
 			}
 		}
 		return nil, fmt.Errorf("%s", text)

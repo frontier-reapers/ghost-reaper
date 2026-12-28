@@ -180,7 +180,10 @@ async function fetchJSON(url, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
+    throw Object.assign(new Error(data.error || `HTTP ${res.status}`), {
+      status: res.status,
+      code: data.code || "",
+    });
   }
   return data;
 }
@@ -969,6 +972,9 @@ function renderOverview() {
   renderEvents(ov.events || []);
   syncAgentCharacterOptions(ov.characters || []);
   syncObjectiveCharacterDatalist(ov.characters || []);
+  if (typeof syncRadarCharacters === "function") {
+    syncRadarCharacters(ov.characters || []);
+  }
 }
 
 const ALERT_SVG_PATHS = {
@@ -4423,6 +4429,9 @@ function switchTab(target, skillsOptions) {
   if (target === "mcps") {
     loadMcps();
   }
+  if (typeof onRadarTabActive === "function") {
+    onRadarTabActive(target === "radar");
+  }
 }
 
 function setupTabs() {
@@ -6722,6 +6731,9 @@ function setupTopbarHeightSync() {
 setupTopbarHeightSync();
 setupTabs();
 setupSkills();
+if (typeof setupRadar === "function") {
+  setupRadar();
+}
 function openSkillsFromHash() {
   const [fragment, query] = location.hash.split("?", 2);
   if (["#skills", "#skills-auth-error"].includes(fragment)) {
