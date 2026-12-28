@@ -404,6 +404,16 @@ def _leap_to_impl(
                 if leap_engaged:
                     if speed > sublight_max_speed + 40.0:
                         leap_confirmed_boost = True
+                    elif leap_confirmed_boost:
+                        print(
+                            f"[leap_to] Leap #{leaps_used} ended on its own at dist={dist:.0f} m speed={speed:.1f} m/s; re-arming...",
+                            flush=True,
+                        )
+                        leap_engaged = False
+                        leap_confirmed_boost = False
+                        _start_fly_to(final_distance, go_around=True)
+                        align_wait_since = time.time()
+                        continue
                     elif (
                         not leap_confirmed_boost
                         and leap_engaged_at is not None

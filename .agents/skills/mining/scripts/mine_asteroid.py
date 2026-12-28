@@ -197,6 +197,45 @@ def _has_hostile_threat(*, character: str | None, program: str | None) -> str | 
     return None
 
 
+def _has_shell_hazard(
+    *,
+    character: str | None,
+    program: str | None,
+    allow_strain: bool = False,
+    strain_grace_abort: float = 0.15,
+) -> str | None:
+    try:
+        shell = _c("get_shell_status", character=character, program=program)
+    except GameError:
+        return None
+    vitality = shell.get("vitality")
+    for eff in shell.get("effects") or []:
+        key = eff.get("key")
+        armed = bool(eff.get("armed"))
+        triggered = bool(eff.get("triggered"))
+        immune = bool(eff.get("immune"))
+        grace = float(eff.get("grace") or 0.0)
+        if key == "temporal_drift" and not allow_strain:
+            if triggered or (armed and not immune and grace >= strain_grace_abort):
+                return (
+                    f"shell_strain: temporal_drift armed={armed} triggered={triggered} "
+                    f"grace={grace:.2f} vitality={vitality}"
+                )
+        elif key == "feralization":
+            if triggered or (armed and not immune):
+                return (
+                    f"shell_corruption: feralization armed={armed} triggered={triggered} "
+                    f"grace={grace:.2f} vitality={vitality}"
+                )
+        elif key == "heat":
+            if triggered or (armed and not immune and grace >= 0.50):
+                return (
+                    f"shell_heat: heat armed={armed} triggered={triggered} "
+                    f"grace={grace:.2f} vitality={vitality}"
+                )
+    return None
+
+
 SCOOP_IN_FLIGHT_TTL_S = 6.0
 SCOOP_MAX_ATTEMPTS = 2
 
@@ -290,6 +329,7 @@ def mine_loop(
     cap_resume_gj: float,
     fuel_floor: float = 50.0,
     idle_expected_s: float = 20.0,
+    allow_strain: bool = False,
 ) -> dict[str, Any]:
     _ensure_inflight_and_settle(character=character, program=program)
 
@@ -330,6 +370,15 @@ def mine_loop(
             threat = _has_hostile_threat(character=character, program=program)
             if threat:
                 abort_reason = f"threat_detected: {threat}"
+                break
+
+            shell_hazard = _has_shell_hazard(
+                character=character,
+                program=program,
+                allow_strain=allow_strain,
+            )
+            if shell_hazard:
+                abort_reason = shell_hazard
                 break
 
             temp = _c("get_temperature", character=character, program=program)
@@ -528,6 +577,7 @@ def main() -> int:
     parser.add_argument("--cap-resume-gj", type=float, default=130.0, help="Resume mining above this capacitor GJ")
     parser.add_argument("--fuel-floor", type=float, default=50.0, help="Abort mining if fuel drops to or below this kg")
     parser.add_argument("--idle-expected-s", type=float, default=20.0, help="Expected seconds to first yield; exit with idle_error after 3x with no cargo gain/scoop (0 disables)")
+    parser.add_argument("--allow-strain", action="store_true", help="Do not abort on temporal_drift Shell Strain (use only when protected by Phase Reagent)")
     args = parser.parse_args()
 
     try:
@@ -543,6 +593,7 @@ def main() -> int:
             cap_resume_gj=args.cap_resume_gj,
             fuel_floor=args.fuel_floor,
             idle_expected_s=args.idle_expected_s,
+            allow_strain=args.allow_strain,
         )
         print(json.dumps(summary, indent=2))
         if str(summary.get("abort_reason") or "").startswith("idle_error"):

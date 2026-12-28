@@ -306,3 +306,74 @@ def test_leap_to_aborts_after_max_consecutive_obstacles(monkeypatch: pytest.Monk
     )
     assert res["leaps_used"] == 3
     assert str(res["abort_reason"]).startswith("obstacle_blocked: 3 consecutive")
+
+
+def test_leap_to_rearms_when_leap_burst_ends_automatically(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = {"t": 100.0}
+    monkeypatch.setattr(leap_to.time, "time", lambda: now["t"])
+    monkeypatch.setattr(leap_to.time, "sleep", lambda s: now.__setitem__("t", now["t"] + max(0.5, float(s))))
+
+    state = {"dist": 140_000.0, "speed": 0.0, "leaps": 0, "phase": 0}
+
+    def fake_c(cmd: str, args: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        if cmd == "get_view":
+            return {"view": "inflight"}
+        if cmd == "get_direction":
+            return {"distance": state["dist"], "angle_off_nose": 0.0}
+        if cmd == "list_modules":
+            return {
+                "ship_powered": True,
+                "modules": [
+                    {"module_id": 10, "type_name": "Leap", "online": True},
+                    {"module_id": 11, "type_name": "Leap Booster", "online": True},
+                ],
+            }
+        if cmd == "get_ship_state":
+            return {"speed": state["speed"], "max_speed": 77.7}
+        if cmd == "list_ships":
+            return {"ships": []}
+        if cmd == "get_temperature":
+            return {"external": 30.0, "internal": 40.0, "overheat_at": 500.0, "state": "frozen"}
+        if cmd == "get_vitals":
+            # Progress state each tick once Leap #1 / #2 activates
+            if state["phase"] == 1:
+                state["dist"] = 78_000.0
+                state["speed"] = 2500.0
+                state["phase"] = 2
+            elif state["phase"] == 2:
+                # Leap #1 ends automatically back to sublight speed
+                state["speed"] = 77.7
+                state["phase"] = 3
+            elif state["phase"] == 4:
+                state["dist"] = 850.0
+                state["speed"] = 2500.0
+                state["phase"] = 5
+            return {"capacitor": 250.0, "fuel": 1000.0, "fuel_capacity": 1997.8}
+        if cmd == "look_around":
+            return {"looks": [{"name": "ahead", "distance": None}]}
+        if cmd == "activate_module":
+            state["leaps"] += 1
+            state["phase"] = 1 if state["leaps"] == 1 else 4
+            return {"held": True, "active": True}
+        if cmd == "deactivate_module":
+            state["speed"] = 0.0
+            return {"active": False}
+        if cmd == "get_flight_input":
+            return {"guided": {"flight": False}}
+        return {}
+
+    monkeypatch.setattr(leap_to, "_c", fake_c)
+    res = leap_to.leap_to(
+        character="Pilot01",
+        program="ghost-reaper",
+        ball_id="9223372036800000009",
+        xyz=None,
+        stop_distance=2000.0,
+        final_distance=850.0,
+        max_seconds=180,
+        cap_floor_gj=75.0,
+        cap_resume_gj=105.0,
+    )
+    assert res["leaps_used"] >= 2
+    assert res["final_distance_m"] == 850.0
+    assert res["abort_reason"] is None

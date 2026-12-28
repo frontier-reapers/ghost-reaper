@@ -25,6 +25,29 @@ description: EVE Frontier beam combat tactics, threat profiles (Mycena, Armilla,
 - **Ammo Racks & Handling Rooms:** Four rack types store ammunition (**M-lens**, **C-lens**, **chemical ammo**, and **slug**). Linked **Handling Rooms** (up to `6` per assembly) feed turrets automatically (`get_room_ammo`, `set_room_ammo`, `load_turret_from_rack`, `clear_spent_charges`, `swap_worn_charges`). Without a working Handling Room, turrets are hand-loaded and only **one manual turret** can fire at a time.
 - **Fire Control Unit & Targeting Computer:** Group compatible turrets into batteries (cannot mix projectile types), arm them (`ready_module`), and fire together. A linked **Targeting Computer** adds predicted impact point, track gate, and target walk-on; turrets hold fire beyond pitch limits. **Propellant Grain** in a chemical ammo rack boosts Stuttergun rate of fire by ~**20%** (quality-dependent).
 - **Railgun:** **45 km** range, **600 kinetic damage per slug** (moving targets need lead). Feeds from a slug rack, heats with use, uses coolant, and crafts via digital chemistry (**50 slugs per job**).
+- **`EM Scrambler` (`95763`, `r83`):** **Self-EM signature suppression** (masks the ship's own EM signature to reduce detectability/tracking — **NOT** warp tackle). Countered by stacking **`Gravity Sensor` (`95718`)** for stronger active detection.
+- **`Structural Brace` (`95759`, `r149`):** Interior raw hull HP buffer (`+8×` braces ≈ **`+3,000 HP`**, `~375 HP`/brace).
+
+## Cycle 8 PvP Combat Ship Archetype (`35 km` C-Fuel Kiter)
+
+> [!IMPORTANT]
+> Because the **`15` exterior module cap is fixed** while **interior volume scales with section count**, competitive Cycle 8 PvP ships are **`30–31` section, `~5,000–5,140 t`, `~192–193` module bricks** — never expect a lean `2–3` section ship (`~2,100 HP`) to survive a `6× Stuttergun` volley. Keep **Exploration/Scouting** hulls strictly separate from shipyard **PvP Combat** hulls.
+
+Two active meta variants share a 93% identical core (`179` identical modules, `15/15` externals):
+
+- **Shared Core Loadout:**
+  - **Weapons & Fire Control:** `6× Stuttergun` (`95753`, `35 km` range), `2× Fire Control Unit` (`99061`)
+  - **Propulsion & Handling:** `1× Propulsion Engine R10` (`95320` — **not** `R25`/`R50`, removing `Catalytic Dust` as a blocker), `4–5× Leap` (`95319`), `5× Leap Twin Booster` (`98873`), `3–4× Handling Room` (`95303`)
+  - **Fuel & Capacitor:** `5× Fuel Bay` on **`C-Fuel`** (`98666`), `33–38× Capacitor` (`95325`)
+  - **Defense & Hull:** `104–112× Structural Brace` (`95759`), `6× SRU` (`95316`), `1× Displacement Shield` (`99034`)
+  - **Logistics & Casting:** `3× Cargo Hold` (`98308`) + `Hatch` (`98838`), `2× Cast Torch` (`99221`), **`0× Quench`** (`~5,000 t` thermal mass + `Handling Room` Coolant absorb heat), full command & sensor suite.
+- **Variant A — Signature Suppression & Hull Buffer (`30` sections | `193` modules | `~5,002 t` | `2× C-Reactor`, `~101 MW`):**
+  - Deltas vs. Variant B: **`+3× EM Scrambler` (`95763`)** (self-EM stealth), **`+8× Structural Brace` (`112` total, `+3,000 HP`)**, **`+1× Targeting Computer` (`99420`, `2` total)**.
+  - Trade-off: lower power headroom, capacitor depth, and mobility in exchange for lower mass, higher raw HP, and signature suppression.
+- **Variant B — Power, Mobility & Active Detection (`31` sections | `192` modules | `~5,138 t` | `3× C-Reactor`, `~140 MW`):**
+  - Deltas vs. Variant A: **`+1× C-Reactor` (`3` total, `+39 MW`)**, **`+5× Capacitor` (`38` total)**, **`+1× Leap` (`5` total)**, **`+1× Handling Room` (`4` total)**, **`+3× Gravity Sensor` (`4` total)**, **`+1× Emergency Printer` (`95302`)**.
+  - Secondary config: twin 31-section hull swapping `1× Stuttergun` → `1× Cutting Laser` (`95317`).
+  - Trade-off: slightly higher mass and lower raw HP/stealth for sustained capacitor/power output, mobility, and active detection.
 
 ## Threat Profiles & Tactics
 
