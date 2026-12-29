@@ -527,6 +527,128 @@ func TestPrepareMCPForAgyAuthoritativeRulesAndProgramEnv(t *testing.T) {
 	}
 }
 
+func TestBuildManagedArsenalMCPServerAndAgyRules(t *testing.T) {
+	if _, ok := BuildManagedArsenalMCPServer("", "secret", "https://arsenal-dev.reapers.win", "mcp:read"); ok {
+		t.Fatal("expected empty proxyURL to return ok=false")
+	}
+	if _, ok := BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", "", "https://arsenal-dev.reapers.win", "mcp:read"); ok {
+		t.Fatal("expected empty proxyToken to return ok=false")
+	}
+
+	const proxySecret = "super-secret-proxy-token"
+	srv, ok := BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", proxySecret, "https://arsenal-dev.reapers.win", "mcp:read mcp:write")
+	if !ok {
+		t.Fatal("expected ok=true for valid Arsenal MCP config")
+	}
+	if srv.Name != ManagedArsenalMCPName || srv.Transport != "http" || srv.URL != "http://127.0.0.1:8787/mcp/reapers-arsenal" {
+		t.Fatalf("unexpected managed Arsenal server: %+v", srv)
+	}
+	if srv.Headers["Authorization"] != "Bearer "+proxySecret {
+		t.Fatalf("unexpected Authorization header: %+v", srv.Headers)
+	}
+	if !reflect.DeepEqual(srv.Scopes, []string{"mcp:read", "mcp:write"}) {
+		t.Fatalf("unexpected Scopes: %+v", srv.Scopes)
+	}
+
+	// agy receives the full quick guide via rules/AGENTS.md, not PromptPrefix.
+	prep, err := prepareMCPForRunnerWithContext("agy", []MCPServerConfig{srv}, "Pilot01")
+	if err != nil {
+		t.Fatalf("prepareMCPForRunnerWithContext(agy): %v", err)
+	}
+	defer prep.Cleanup()
+	if prep.PromptPrefix != "" {
+		t.Fatalf("expected empty PromptPrefix for agy, got:\n%s", prep.PromptPrefix)
+	}
+	rulesBytes, err := os.ReadFile(filepath.Join(prep.ExtraArgs[1], ".agents", "plugins", "ghost-reaper-mcps", "rules", "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read agy rules/AGENTS.md: %v", err)
+	}
+	rules := string(rulesBytes)
+	for _, needle := range []string{
+		"Authoritative Reapers Arsenal MCP",
+		"ghost-reaper-mcps_reapers-arsenal",
+		"search_systems",
+		"includePosition=true",
+		"list_cast_assemblies",
+		"search_kills",
+		"list_industry_yields",
+		"submit_system_survey",
+		".agents/skills/reapers-arsenal/SKILL.md",
+	} {
+		if !strings.Contains(rules, needle) {
+			t.Fatalf("expected %q in agy rules:\n%s", needle, rules)
+		}
+	}
+	if strings.Contains(rules, proxySecret) || strings.Contains(rules, "Authorization") {
+		t.Fatalf("proxy secret must never appear in agy rules:\n%s", rules)
+	}
+
+	// Read-only grant tailors guidance for agy.
+	roSrv, ok := BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", proxySecret, "https://arsenal-dev.reapers.win", "mcp:read")
+	if !ok {
+		t.Fatal("BuildManagedArsenalMCPServer(ro) failed")
+	}
+	roAgy, err := prepareMCPForRunnerWithContext("agy", []MCPServerConfig{roSrv}, "Pilot01")
+	if err != nil {
+		t.Fatalf("prepareMCPForRunnerWithContext(agy ro): %v", err)
+	}
+	defer roAgy.Cleanup()
+	roRulesBytes, err := os.ReadFile(filepath.Join(roAgy.ExtraArgs[1], ".agents", "plugins", "ghost-reaper-mcps", "rules", "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read agy ro rules/AGENTS.md: %v", err)
+	}
+	roRules := string(roRulesBytes)
+	if !strings.Contains(roRules, "read-only (`mcp:read`)") || strings.Contains(roRules, "Contributing intel back") {
+		t.Fatalf("expected read-only guidance in agy ro rules:\n%s", roRules)
+	}
+
+	// Non-agy runners receive PromptPrefix with the quick guide (read+write and read-only).
+	for _, runnerID := range []string{"claude", "codex", "pi", "gemini", "opencode", "grok"} {
+		t.Run("prefix_"+runnerID, func(t *testing.T) {
+			rwPrep, err := prepareMCPForRunnerWithContext(runnerID, []MCPServerConfig{srv}, "Pilot01")
+			if err != nil {
+				t.Fatalf("prepareMCPForRunnerWithContext(%s rw): %v", runnerID, err)
+			}
+			defer rwPrep.Cleanup()
+			for _, needle := range []string{
+				"## Reapers Arsenal MCP (`reapers-arsenal`)",
+				"whoami",
+				"search_systems",
+				"list_connections",
+				"list_accepted_sitreps",
+				"list_fittings",
+				"submit_system_survey",
+				".agents/skills/reapers-arsenal/SKILL.md",
+			} {
+				if !strings.Contains(rwPrep.PromptPrefix, needle) {
+					t.Fatalf("%s rw PromptPrefix missing %q:\n%s", runnerID, needle, rwPrep.PromptPrefix)
+				}
+			}
+			if strings.Contains(rwPrep.PromptPrefix, proxySecret) || strings.Contains(rwPrep.PromptPrefix, "Authorization") {
+				t.Fatalf("%s PromptPrefix leaked proxy secret:\n%s", runnerID, rwPrep.PromptPrefix)
+			}
+
+			roPrep, err := prepareMCPForRunnerWithContext(runnerID, []MCPServerConfig{roSrv}, "Pilot01")
+			if err != nil {
+				t.Fatalf("prepareMCPForRunnerWithContext(%s ro): %v", runnerID, err)
+			}
+			defer roPrep.Cleanup()
+			if !strings.Contains(roPrep.PromptPrefix, "read-only (`mcp:read`)") || strings.Contains(roPrep.PromptPrefix, "Contributing intel back") {
+				t.Fatalf("%s ro PromptPrefix missing read-only guidance:\n%s", runnerID, roPrep.PromptPrefix)
+			}
+
+			nonePrep, err := prepareMCPForRunnerWithContext(runnerID, []MCPServerConfig{{Name: "other", Transport: "stdio", Command: "echo"}}, "Pilot01")
+			if err != nil {
+				t.Fatalf("prepareMCPForRunnerWithContext(%s none): %v", runnerID, err)
+			}
+			defer nonePrep.Cleanup()
+			if nonePrep.PromptPrefix != "" {
+				t.Fatalf("%s expected empty PromptPrefix without reapers-arsenal, got:\n%s", runnerID, nonePrep.PromptPrefix)
+			}
+		})
+	}
+}
+
 func TestCharacterMCPServersProviderAndProgramEnv(t *testing.T) {
 	mgr := newTestManager(t, "decision_turn1")
 

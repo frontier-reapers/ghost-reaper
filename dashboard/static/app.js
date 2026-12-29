@@ -12,6 +12,7 @@ const state = {
   prompts: [],
   mcps: [],
   managedMcps: [],
+  arsenalMcp: null,
   objectives: [],
   runs: [],
   selectedRunId: null,
@@ -5868,9 +5869,89 @@ function resetMcpForm() {
   toggleMcpTransportFields();
 }
 
+function setArsenalMcpError(message) {
+  const errEl = document.getElementById("arsenalMcpError");
+  if (!errEl) return;
+  errEl.textContent = message || "";
+  errEl.classList.toggle("hidden", !message);
+}
+
+async function refreshArsenalMcpConnection() {
+  const statusEl = document.getElementById("arsenalMcpStatus");
+  const connectBtn = document.getElementById("arsenalMcpConnectBtn");
+  const disconnectBtn = document.getElementById("arsenalMcpDisconnectBtn");
+  if (!statusEl || !connectBtn || !disconnectBtn) return false;
+
+  const info = await fetchJSON("/api/arsenal/mcp/connection").catch((error) => {
+    if (error.status === 503) return null;
+    throw error;
+  });
+  state.arsenalMcp = info;
+
+  if (!info) {
+    statusEl.textContent = "Reapers Arsenal MCP is unavailable (Arsenal origin not configured).";
+    connectBtn.classList.add("hidden");
+    disconnectBtn.classList.add("hidden");
+    return false;
+  }
+
+  if (info.connected) {
+    const scopeDesc = info.can_write ? "read and write" : "read only";
+    const overrideNote = info.overridden
+      ? " Overridden by a manual reapers-arsenal entry below."
+      : " Auto-injected into every Agent Runner session.";
+    statusEl.textContent = `Connected to ${info.endpoint} (${scopeDesc}).${overrideNote}`;
+    connectBtn.textContent = "ENABLE WRITE ACCESS";
+    connectBtn.classList.toggle("hidden", Boolean(info.can_write));
+    disconnectBtn.classList.remove("hidden");
+    return true;
+  }
+
+  statusEl.textContent = `Not connected to ${info.endpoint}. Connect once to inject Reapers Arsenal intel tools into every Agent Runner session (tokens refresh automatically in memory).`;
+  connectBtn.textContent = "CONNECT REAPERS ARSENAL MCP";
+  connectBtn.classList.remove("hidden");
+  disconnectBtn.classList.add("hidden");
+  return false;
+}
+
+async function connectArsenalMcp() {
+  const connectBtn = document.getElementById("arsenalMcpConnectBtn");
+  setArsenalMcpError("");
+  if (connectBtn) connectBtn.disabled = true;
+  try {
+    const { authorization_url } = await fetchJSON("/api/arsenal/mcp/connection", {
+      method: "POST",
+      body: JSON.stringify({ write: true }),
+    });
+    window.location.assign(authorization_url);
+  } catch (err) {
+    setArsenalMcpError(err.message);
+    if (connectBtn) connectBtn.disabled = false;
+  }
+}
+
+async function disconnectArsenalMcp() {
+  const disconnectBtn = document.getElementById("arsenalMcpDisconnectBtn");
+  setArsenalMcpError("");
+  if (disconnectBtn) disconnectBtn.disabled = true;
+  try {
+    await fetchJSON("/api/arsenal/mcp/connection", { method: "DELETE" });
+    showToast("DISCONNECTED REAPERS ARSENAL MCP");
+  } catch (err) {
+    setArsenalMcpError(err.message);
+  } finally {
+    if (disconnectBtn) disconnectBtn.disabled = false;
+    await refreshArsenalMcpConnection().catch(() => {});
+    await loadMcps();
+  }
+}
+
 async function loadMcps() {
   try {
-    const data = await fetchJSON("/api/mcps");
+    const [data] = await Promise.all([
+      fetchJSON("/api/mcps"),
+      refreshArsenalMcpConnection().catch(() => false),
+    ]);
     state.mcps = data.mcps || [];
     state.managedMcps = data.managed || [];
     renderMcps();
@@ -5907,8 +5988,11 @@ function renderAgentMcpSummary() {
     chipsEl.appendChild(el("span", { class: "muted small", text: "None configured/enabled in MCPS tab." }));
   } else {
     for (const m of managedEnabled) {
-      const cmdLine = [m.command, ...(m.args || [])].filter(Boolean).join(" ");
-      const titleParts = [cmdLine, m.description].filter(Boolean).join(" — ");
+      const endpointDesc =
+        (m.transport || "stdio") === "stdio"
+          ? [m.command, ...(m.args || [])].filter(Boolean).join(" ")
+          : maskUrlSecrets(m.url || "");
+      const titleParts = [endpointDesc, m.description].filter(Boolean).join(" — ");
       chipsEl.appendChild(
         el("span", {
           class: "chip tech",
@@ -5965,6 +6049,9 @@ function renderMcps() {
       m.transport,
       m.command,
       (m.args || []).join(" "),
+      m.url,
+      m.origin,
+      Array.isArray(m.scopes) ? m.scopes.join(" ") : "",
       m.program,
       m.description,
       "managed auto",
@@ -6002,21 +6089,39 @@ function renderMcps() {
   emptyEl.classList.add("hidden");
 
   for (const srv of filteredManaged) {
-    const endpoint = [srv.command, ...(srv.args || [])].filter(Boolean).join(" ");
+    const isStdio = (srv.transport || "stdio") === "stdio";
+    const endpoint = isStdio
+      ? [srv.command, ...(srv.args || [])].filter(Boolean).join(" ")
+      : maskUrlSecrets(srv.url || "");
     const statusBadgeClass = srv.overridden ? "badge-muted" : "badge-ok";
     const statusBadgeText = srv.overridden ? "OVERRIDDEN" : "AUTO-INJECTED";
-    const noteText = srv.overridden
-      ? "Overridden by a user-configured eve-frontier entry below. Delete that entry to restore Ghost Reaper automatic binding."
-      : "Automatically injected for every agent run with the character's paired Ghost Protocol program. Add a custom \"eve-frontier\" entry on the left to override.";
+    const isArsenal = String(srv.name || "").toLowerCase() === "reapers-arsenal";
+    const noteText = isArsenal
+      ? srv.overridden
+        ? "Overridden by a user-configured reapers-arsenal entry below. Delete that entry to restore Ghost Reaper's managed OAuth proxy."
+        : "Automatically injected for every agent run through Ghost Reaper's authenticated loopback proxy (OAuth tokens stay in server memory and refresh automatically). Add a custom \"reapers-arsenal\" entry on the left to override."
+      : srv.overridden
+        ? "Overridden by a user-configured eve-frontier entry below. Delete that entry to restore Ghost Reaper automatic binding."
+        : "Automatically injected for every agent run with the character's paired Ghost Protocol program. Add a custom \"eve-frontier\" entry on the left to override.";
+
+    const badges = [
+      el("span", { class: "badge badge-info", text: "MANAGED" }),
+      el("span", { class: "badge badge-info", text: (srv.transport || "stdio").toUpperCase() }),
+    ];
+    if (Array.isArray(srv.scopes) && srv.scopes.length) {
+      badges.push(
+        el("span", {
+          class: `badge ${srv.can_write ? "badge-info" : "badge-muted"}`,
+          text: srv.can_write ? "READ & WRITE" : "READ ONLY",
+        })
+      );
+    }
+    badges.push(el("span", { class: `badge ${statusBadgeClass}`, text: statusBadgeText }));
 
     const card = el("article", { class: `mcp-card ${srv.enabled ? "" : "disabled"}`.trim() }, [
       el("div", { class: "memory-card-top" }, [
         el("h3", { class: "memory-title", text: srv.name }),
-        el("div", { class: "badge-row" }, [
-          el("span", { class: "badge badge-info", text: "MANAGED" }),
-          el("span", { class: "badge badge-info", text: (srv.transport || "stdio").toUpperCase() }),
-          el("span", { class: `badge ${statusBadgeClass}`, text: statusBadgeText }),
-        ]),
+        el("div", { class: "badge-row" }, badges),
       ]),
       el("pre", { class: "mcp-endpoint tech", text: endpoint || "--" }),
       srv.description ? el("p", { class: "memory-content", text: srv.description }) : null,
@@ -6190,6 +6295,11 @@ function setupMcpControls() {
   const statusEl = document.getElementById("mcpFilterStatus");
   const importBtn = document.getElementById("mcpImportBtn");
   if (!form) return;
+
+  const arsenalConnectBtn = document.getElementById("arsenalMcpConnectBtn");
+  const arsenalDisconnectBtn = document.getElementById("arsenalMcpDisconnectBtn");
+  if (arsenalConnectBtn) arsenalConnectBtn.addEventListener("click", connectArsenalMcp);
+  if (arsenalDisconnectBtn) arsenalDisconnectBtn.addEventListener("click", disconnectArsenalMcp);
 
   toggleMcpTransportFields();
   transportSel.addEventListener("change", toggleMcpTransportFields);
@@ -6734,7 +6844,7 @@ setupSkills();
 if (typeof setupRadar === "function") {
   setupRadar();
 }
-function openSkillsFromHash() {
+function handleOAuthCallbackHash() {
   const [fragment, query] = location.hash.split("?", 2);
   if (["#skills", "#skills-auth-error"].includes(fragment)) {
     switchTab("skills", {
@@ -6742,10 +6852,20 @@ function openSkillsFromHash() {
       localId: new URLSearchParams(query).get("local"),
     });
     history.replaceState(null, "", location.pathname + location.search);
+    return;
+  }
+  if (["#mcps", "#mcps-auth-error"].includes(fragment)) {
+    switchTab("mcps");
+    if (fragment === "#mcps-auth-error") {
+      setArsenalMcpError("Reapers Arsenal MCP authorization did not complete. Try connecting again.");
+    } else {
+      setArsenalMcpError("");
+    }
+    history.replaceState(null, "", location.pathname + location.search);
   }
 }
-window.addEventListener("hashchange", openSkillsFromHash);
-openSkillsFromHash();
+window.addEventListener("hashchange", handleOAuthCallbackHash);
+handleOAuthCallbackHash();
 setupDeleteDialog();
 setupRiderActivityDialog();
 setupFormsAndControls();

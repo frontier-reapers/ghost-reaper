@@ -107,16 +107,22 @@ func buildEffectiveMCPServers(
 	store *db.MemoryDB,
 	col *collector.Collector,
 	cliPath, eveServer, explicitProgram, charName string,
+	managedArsenal *runner.MCPServerConfig,
 ) ([]runner.MCPServerConfig, error) {
 	list, err := store.ListMCPServers(false)
 	if err != nil {
 		return nil, err
 	}
 	hasUserEVEMCP := false
-	out := make([]runner.MCPServerConfig, 0, len(list)+1)
+	hasUserArsenalMCP := false
+	out := make([]runner.MCPServerConfig, 0, len(list)+2)
 	for _, s := range list {
-		if strings.EqualFold(strings.TrimSpace(s.Name), runner.ManagedEVEMCPName) {
+		trimmedName := strings.TrimSpace(s.Name)
+		if strings.EqualFold(trimmedName, runner.ManagedEVEMCPName) {
 			hasUserEVEMCP = true
+		}
+		if strings.EqualFold(trimmedName, runner.ManagedArsenalMCPName) {
+			hasUserArsenalMCP = true
 		}
 		if !s.Enabled {
 			continue
@@ -143,6 +149,9 @@ func buildEffectiveMCPServers(
 		if managed, ok := runner.BuildManagedEVEMCPServer(cliPath, prog, eveServer, charName); ok {
 			out = append([]runner.MCPServerConfig{managed}, out...)
 		}
+	}
+	if !hasUserArsenalMCP && managedArsenal != nil {
+		out = append(out, *managedArsenal)
 	}
 	return out, nil
 }
@@ -286,6 +295,10 @@ func runServe(args []string) int {
 			})
 		}
 	})
+	srv := server.New(store, col, broker, runnerMgr)
+	if err := srv.ConfigureArsenal(os.Getenv("GHOST_REAPER_ARSENAL_ORIGIN"), defaultCwd); err != nil {
+		log.Printf("Skills unavailable: %v", err)
+	}
 	runnerMgr.SetCharacterMCPServersProvider(func(charName string) ([]runner.MCPServerConfig, error) {
 		activeCLI := ""
 		if col != nil {
@@ -304,7 +317,11 @@ func runServe(args []string) int {
 				activeCLI = info.Path
 			}
 		}
-		return buildEffectiveMCPServers(store, col, activeCLI, collector.InferServerFromCLIPath(activeCLI, effectiveServer), effectiveProgram, charName)
+		var managedArsenal *runner.MCPServerConfig
+		if cfg, ok := srv.ManagedArsenalMCPConfig(); ok {
+			managedArsenal = &cfg
+		}
+		return buildEffectiveMCPServers(store, col, activeCLI, collector.InferServerFromCLIPath(activeCLI, effectiveServer), effectiveProgram, charName, managedArsenal)
 	})
 
 	upd := updater.New(updater.Config{
@@ -319,10 +336,6 @@ func runServe(args []string) int {
 		defer upd.Stop()
 	}
 
-	srv := server.New(store, col, broker, runnerMgr)
-	if err := srv.ConfigureArsenal(os.Getenv("GHOST_REAPER_ARSENAL_ORIGIN"), defaultCwd); err != nil {
-		log.Printf("Skills unavailable: %v", err)
-	}
 	srv.SetAlerts(alertEngine)
 	srv.SetVersion(version)
 	srv.SetUpdater(upd)
@@ -353,6 +366,7 @@ func runServe(args []string) int {
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
 		srv.SetAllowedPort(tcpAddr.Port)
 	}
+	srv.SetListenAddr(ln.Addr().String())
 	httpSrv := &http.Server{
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,

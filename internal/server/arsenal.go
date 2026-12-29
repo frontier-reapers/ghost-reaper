@@ -22,17 +22,26 @@ import (
 const (
 	defaultArsenalOrigin = "https://arsenal-dev.reapers.win"
 	arsenalCallbackPath  = "/oauth/arsenal/callback"
+	arsenalAPIResource   = "/api"
+	arsenalMCPResource   = "/api/mcp"
 )
+
+type arsenalGrant struct {
+	pending       *arsenalConsent
+	token         arsenalToken
+	tokenClientID string
+	expires       time.Time
+}
 
 type arsenalConnection struct {
 	origin         string
 	client         *http.Client
+	mcpTransport   http.RoundTripper
+	mcpProxySecret string
 	mu             sync.Mutex // Serializes OAuth exchanges, including rotating refresh tokens.
 	clientID, host string
-	pending        *arsenalConsent
-	token          arsenalToken
-	tokenClientID  string
-	expires        time.Time
+	arsenalGrant   // Skills API grant (promoted fields preserve existing references).
+	mcp            arsenalGrant
 }
 
 type arsenalConsent struct {
@@ -60,13 +69,35 @@ func (s *Server) ConfigureArsenal(origin, workspace string) error {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || origin != "https://"+u.Host {
 		return errors.New("GHOST_REAPER_ARSENAL_ORIGIN must be an HTTPS origin without a path or credentials")
 	}
+	secret, err := oauthNonce()
+	if err != nil {
+		return err
+	}
+	var mcpTransport http.RoundTripper
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := dt.Clone()
+		cloned.ResponseHeaderTimeout = 60 * time.Second
+		mcpTransport = cloned
+	}
 	s.arsenal = &arsenalConnection{
-		origin: origin,
+		origin:         origin,
+		mcpTransport:   mcpTransport,
+		mcpProxySecret: secret,
 		client: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
 	}
 	return nil
+}
+
+func (a *arsenalConnection) mcpRoundTripper() http.RoundTripper {
+	if a.client != nil && a.client.Transport != nil {
+		return a.client.Transport
+	}
+	if a.mcpTransport != nil {
+		return a.mcpTransport
+	}
+	return http.DefaultTransport
 }
 
 func oauthNonce() (string, error) {
@@ -116,9 +147,25 @@ func (a *arsenalConnection) request(ctx context.Context, method, path, contentTy
 }
 
 func (a *arsenalConnection) start(ctx context.Context, host string, publish bool, returnSkill string) (string, error) {
+	scope := "skills:read"
+	if publish {
+		scope += " skills:write"
+	}
+	return a.startGrant(ctx, &a.arsenalGrant, host, a.origin+arsenalAPIResource, scope, "skills:write", publish, returnSkill)
+}
+
+func (a *arsenalConnection) startMCP(ctx context.Context, host string, write bool) (string, error) {
+	scope := "mcp:read"
+	if write {
+		scope += " mcp:write"
+	}
+	return a.startGrant(ctx, &a.mcp, host, a.origin+arsenalMCPResource, scope, "mcp:write", write, "")
+}
+
+func (a *arsenalConnection) startGrant(ctx context.Context, g *arsenalGrant, host, resource, scope, writeScope string, upgrade bool, returnSkill string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.token.Access != "" && (!publish || hasScope(a.token.Scope, "skills:write")) {
+	if g.token.Access != "" && (!upgrade || hasScope(g.token.Scope, writeScope)) {
 		return "", arsenalHTTPError(http.StatusConflict)
 	}
 	// Keep a read-only grant usable until write consent actually succeeds.
@@ -146,23 +193,23 @@ func (a *arsenalConnection) start(ctx context.Context, host string, publish bool
 		}
 		a.clientID, a.host = registered.ClientID, host
 	}
-	scope := "skills:read"
-	if publish {
-		scope += " skills:write"
-	}
-	a.pending = &arsenalConsent{state, verifier, redirect, scope, returnSkill, time.Now().Add(10 * time.Minute)}
+	g.pending = &arsenalConsent{state, verifier, redirect, scope, returnSkill, time.Now().Add(10 * time.Minute)}
 	challenge := sha256.Sum256([]byte(verifier))
 	q := url.Values{
 		"response_type": {"code"}, "client_id": {a.clientID}, "redirect_uri": {redirect},
-		"resource": {a.origin + "/api"}, "scope": {scope}, "state": {state},
+		"resource": {resource}, "scope": {scope}, "state": {state},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
 	}
 	return a.origin + "/oauth/authorize?" + q.Encode(), nil
 }
 
 func (a *arsenalConnection) exchange(ctx context.Context, form url.Values, clientID, scope string) error {
+	return a.exchangeGrant(ctx, &a.arsenalGrant, form, clientID, a.origin+arsenalAPIResource, scope)
+}
+
+func (a *arsenalConnection) exchangeGrant(ctx context.Context, g *arsenalGrant, form url.Values, clientID, resource, scope string) error {
 	form.Set("client_id", clientID)
-	form.Set("resource", a.origin+"/api")
+	form.Set("resource", resource)
 	var token arsenalToken
 	if err := a.request(ctx, http.MethodPost, "/api/oauth/token", "application/x-www-form-urlencoded", "", strings.NewReader(form.Encode()), &token); err != nil {
 		return err
@@ -173,8 +220,8 @@ func (a *arsenalConnection) exchange(ctx context.Context, form url.Values, clien
 	if token.Scope == "" {
 		token.Scope = scope
 	}
-	a.token, a.tokenClientID = token, clientID
-	a.expires = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
+	g.token, g.tokenClientID = token, clientID
+	g.expires = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
 	return nil
 }
 
@@ -186,24 +233,64 @@ func (s *Server) handleArsenalCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	q := r.URL.Query()
-	p := a.pending
-	if p == nil || time.Now().After(p.deadline) || r.Host != a.host || q.Get("iss") != a.origin || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(p.state)) != 1 {
+	state := q.Get("state")
+	matchPending := func(p *arsenalConsent) bool {
+		return p != nil && subtle.ConstantTimeCompare([]byte(state), []byte(p.state)) == 1
+	}
+
+	var (
+		target   *arsenalGrant
+		resource string
+		isMCP    bool
+	)
+	switch {
+	case matchPending(a.mcp.pending):
+		target, resource, isMCP = &a.mcp, a.origin+arsenalMCPResource, true
+	case matchPending(a.arsenalGrant.pending):
+		target, resource, isMCP = &a.arsenalGrant, a.origin+arsenalAPIResource, false
+	default:
+		errFragment := "skills-auth-error"
+		if a.mcp.pending != nil && a.arsenalGrant.pending == nil {
+			errFragment = "mcps-auth-error"
+		}
+		a.mu.Unlock()
 		// Clear OAuth query parameters from the browser via a local redirect.
-		http.Redirect(w, r, "/#skills-auth-error", http.StatusSeeOther)
+		http.Redirect(w, r, "/#"+errFragment, http.StatusSeeOther)
 		return
 	}
-	a.pending = nil
+
+	p := target.pending
+	if time.Now().After(p.deadline) || r.Host != a.host || q.Get("iss") != a.origin {
+		errFragment := "skills-auth-error"
+		if isMCP {
+			errFragment = "mcps-auth-error"
+		}
+		a.mu.Unlock()
+		http.Redirect(w, r, "/#"+errFragment, http.StatusSeeOther)
+		return
+	}
+
+	target.pending = nil
 	fragment := "skills"
-	if q.Get("error") != "" || q.Get("code") == "" || a.exchange(r.Context(), url.Values{
+	errFragment := "skills-auth-error"
+	if isMCP {
+		fragment, errFragment = "mcps", "mcps-auth-error"
+	}
+	ok := q.Get("error") == "" && q.Get("code") != "" && a.exchangeGrant(r.Context(), target, url.Values{
 		"grant_type": {"authorization_code"}, "code": {q.Get("code")},
 		"code_verifier": {p.verifier}, "redirect_uri": {p.redirect},
-	}, a.clientID, p.scope) != nil {
-		fragment = "skills-auth-error"
+	}, a.clientID, resource, p.scope) == nil
+	if !ok {
+		fragment = errFragment
 	}
-	if p.returnSkill != "" {
+	if !isMCP && p.returnSkill != "" {
 		fragment += "?local=" + url.QueryEscape(p.returnSkill)
+	}
+	a.mu.Unlock()
+
+	if isMCP && ok && s.Broker != nil {
+		s.Broker.Publish(map[string]any{"type": "mcps_update", "action": "arsenal_connected"})
 	}
 	http.Redirect(w, r, "/#"+fragment, http.StatusSeeOther)
 }
@@ -218,34 +305,102 @@ func hasScope(scopes, wanted string) bool {
 }
 
 func (a *arsenalConnection) access(ctx context.Context, scope string) (string, error) {
+	return a.grantAccess(ctx, &a.arsenalGrant, a.origin+arsenalAPIResource, scope)
+}
+
+func (a *arsenalConnection) mcpAccess(ctx context.Context, scope string) (string, error) {
+	return a.grantAccess(ctx, &a.mcp, a.origin+arsenalMCPResource, scope)
+}
+
+func (a *arsenalConnection) grantAccess(ctx context.Context, g *arsenalGrant, resource, scope string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.token.Access == "" {
+	if g.token.Access == "" {
 		return "", arsenalHTTPError(http.StatusUnauthorized)
 	}
-	if time.Until(a.expires) < 15*time.Second && a.token.Refresh != "" {
-		err := a.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {a.token.Refresh}}, a.tokenClientID, a.token.Scope)
+	if time.Until(g.expires) < 15*time.Second && g.token.Refresh != "" {
+		err := a.exchangeGrant(ctx, g, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {g.token.Refresh}}, g.tokenClientID, resource, g.token.Scope)
 		if err != nil {
 			// A lost response may have rotated the refresh token. Never replay it.
-			a.token = arsenalToken{}
+			g.token = arsenalToken{}
 			return "", arsenalHTTPError(http.StatusUnauthorized)
 		}
 	}
-	if time.Now().After(a.expires) {
-		a.token = arsenalToken{}
+	if time.Now().After(g.expires) {
+		g.token = arsenalToken{}
 		return "", arsenalHTTPError(http.StatusUnauthorized)
 	}
-	if !hasScope(a.token.Scope, scope) {
+	if !hasScope(g.token.Scope, scope) {
 		return "", arsenalHTTPError(http.StatusForbidden)
 	}
-	return a.token.Access, nil
+	return g.token.Access, nil
+}
+
+func (a *arsenalConnection) refreshMCPAfter401(ctx context.Context, failedToken string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mcp.token.Access == "" {
+		return "", arsenalHTTPError(http.StatusUnauthorized)
+	}
+	if a.mcp.token.Access != failedToken {
+		if time.Now().After(a.mcp.expires) {
+			a.mcp.token = arsenalToken{}
+			return "", arsenalHTTPError(http.StatusUnauthorized)
+		}
+		return a.mcp.token.Access, nil
+	}
+	if a.mcp.token.Refresh == "" {
+		a.mcp.token = arsenalToken{}
+		return "", arsenalHTTPError(http.StatusUnauthorized)
+	}
+	if err := a.exchangeGrant(ctx, &a.mcp, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {a.mcp.token.Refresh}}, a.mcp.tokenClientID, a.origin+arsenalMCPResource, a.mcp.token.Scope); err != nil {
+		// A lost response may have rotated the refresh token. Never replay it.
+		a.mcp.token = arsenalToken{}
+		return "", arsenalHTTPError(http.StatusUnauthorized)
+	}
+	return a.mcp.token.Access, nil
+}
+
+func (a *arsenalConnection) clearMCPTokenIfMatches(failedToken string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mcp.token.Access == failedToken {
+		a.mcp.token = arsenalToken{}
+	}
+}
+
+func (a *arsenalConnection) mcpConnected() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.mcp.token.Access != "" && (a.mcp.token.Refresh != "" || time.Now().Before(a.mcp.expires))
+}
+
+func (a *arsenalConnection) mcpStatus() (connected, canWrite bool, scopes []string, origin, endpoint string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	origin = a.origin
+	endpoint = a.origin + arsenalMCPResource
+	if a.mcp.token.Access == "" || (a.mcp.token.Refresh == "" && !time.Now().Before(a.mcp.expires)) {
+		return false, false, nil, origin, endpoint
+	}
+	scopes = strings.Fields(a.mcp.token.Scope)
+	return true, hasScope(a.mcp.token.Scope, "mcp:write"), scopes, origin, endpoint
 }
 
 func (a *arsenalConnection) disconnect(ctx context.Context) error {
+	return a.disconnectGrant(ctx, &a.arsenalGrant)
+}
+
+func (a *arsenalConnection) disconnectMCP(ctx context.Context) error {
+	return a.disconnectGrant(ctx, &a.mcp)
+}
+
+func (a *arsenalConnection) disconnectGrant(ctx context.Context, g *arsenalGrant) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	t := a.token
-	a.pending, a.token = nil, arsenalToken{}
+	t := g.token
+	clientID := g.tokenClientID
+	g.pending, g.token, g.tokenClientID, g.expires = nil, arsenalToken{}, "", time.Time{}
 	token := t.Refresh
 	if token == "" {
 		token = t.Access
@@ -253,7 +408,7 @@ func (a *arsenalConnection) disconnect(ctx context.Context) error {
 	if token == "" {
 		return nil
 	}
-	form := url.Values{"client_id": {a.tokenClientID}, "token": {token}}
+	form := url.Values{"client_id": {clientID}, "token": {token}}
 	return a.request(ctx, http.MethodPost, "/api/oauth/revoke", "application/x-www-form-urlencoded", "", strings.NewReader(form.Encode()), nil)
 }
 

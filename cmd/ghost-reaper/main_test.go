@@ -130,7 +130,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 	cliPath := `C:\CCP\EVE Frontier\stillness\bin64\ghostprotocol.exe`
 
 	// 1. Empty cliPath -> does not inject managed entry.
-	none, err := buildEffectiveMCPServers(store, nil, "", "stillness", "ghost-reaper", "Pilot01")
+	none, err := buildEffectiveMCPServers(store, nil, "", "stillness", "ghost-reaper", "Pilot01", nil)
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(empty cli): %v", err)
 	}
@@ -139,7 +139,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 	}
 
 	// 2. Empty mcp_servers + valid CLI, unpaired -> falls back to explicitProgram / ghost-reaper.
-	unpaired, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01")
+	unpaired, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01", nil)
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(unpaired): %v", err)
 	}
@@ -147,7 +147,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 		t.Fatalf("expected default managed eve-frontier server, got %+v", unpaired)
 	}
 
-	explicitOnly, err := buildEffectiveMCPServers(store, nil, cliPath, "liminality", "custom-explicit", "Pilot01")
+	explicitOnly, err := buildEffectiveMCPServers(store, nil, cliPath, "liminality", "custom-explicit", "Pilot01", nil)
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(explicit): %v", err)
 	}
@@ -160,7 +160,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 	if _, err := store.UpsertPairing("1000000001", "Pilot01", "paired-prog", collector.DefaultPairScopes, "paired", &now, nil); err != nil {
 		t.Fatalf("upsert pairing: %v", err)
 	}
-	paired, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "custom-explicit", "Pilot01")
+	paired, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "custom-explicit", "Pilot01", nil)
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(paired): %v", err)
 	}
@@ -180,7 +180,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user eve-frontier: %v", err)
 	}
-	overridden, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01")
+	overridden, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01", nil)
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(overridden): %v", err)
 	}
@@ -192,11 +192,54 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 	if _, err := store.UpdateMCPServer(userSrv.ID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable user eve-frontier: %v", err)
 	}
-	suppressed, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01")
+	suppressed, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01", nil)
 	if err != nil {
 		t.Fatalf("buildEffectiveMCPServers(suppressed): %v", err)
 	}
 	if len(suppressed) != 0 {
 		t.Fatalf("expected disabled user eve-frontier to suppress managed injection, got %+v", suppressed)
+	}
+
+	// 6. Managed Reapers Arsenal MCP is injected when provided and not overridden.
+	arsenalCfg, ok := runner.BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", "proxy-tok", "https://arsenal-dev.reapers.win", "mcp:read mcp:write")
+	if !ok {
+		t.Fatal("BuildManagedArsenalMCPServer failed")
+	}
+	withArsenal, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01", &arsenalCfg)
+	if err != nil {
+		t.Fatalf("buildEffectiveMCPServers(with arsenal): %v", err)
+	}
+	if len(withArsenal) != 1 || withArsenal[0].Name != runner.ManagedArsenalMCPName || withArsenal[0].URL != arsenalCfg.URL {
+		t.Fatalf("expected managed reapers-arsenal injected, got %+v", withArsenal)
+	}
+
+	// 7. User-created reapers-arsenal (enabled) overrides managed entry without duplicating.
+	userArsenal, err := store.CreateMCPServer(db.MCPServerInput{
+		Name:      "reapers-arsenal",
+		Transport: "http",
+		URL:       "https://custom-arsenal.example.com/api/mcp",
+		Enabled:   &enabled,
+	})
+	if err != nil {
+		t.Fatalf("create user reapers-arsenal: %v", err)
+	}
+	overriddenArsenal, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01", &arsenalCfg)
+	if err != nil {
+		t.Fatalf("buildEffectiveMCPServers(overridden arsenal): %v", err)
+	}
+	if len(overriddenArsenal) != 1 || overriddenArsenal[0].URL != "https://custom-arsenal.example.com/api/mcp" {
+		t.Fatalf("expected user-overridden reapers-arsenal entry, got %+v", overriddenArsenal)
+	}
+
+	// 8. User-created reapers-arsenal (disabled) suppresses managed injection.
+	if _, err := store.UpdateMCPServer(userArsenal.ID, map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("disable user reapers-arsenal: %v", err)
+	}
+	suppressedArsenal, err := buildEffectiveMCPServers(store, nil, cliPath, "stillness", "", "Pilot01", &arsenalCfg)
+	if err != nil {
+		t.Fatalf("buildEffectiveMCPServers(suppressed arsenal): %v", err)
+	}
+	if len(suppressedArsenal) != 0 {
+		t.Fatalf("expected disabled user reapers-arsenal to suppress managed injection, got %+v", suppressedArsenal)
 	}
 }

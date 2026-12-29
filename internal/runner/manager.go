@@ -338,6 +338,20 @@ func applyPreparedMCP(opts *RunOptions, prep *PreparedMCP) {
 	}
 }
 
+func applyMCPPromptPrefix(prompt string, prep *PreparedMCP) string {
+	if prep == nil {
+		return prompt
+	}
+	prefix := strings.TrimSpace(prep.PromptPrefix)
+	if prefix == "" {
+		return prompt
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return prefix
+	}
+	return prefix + "\n\n---\n\n" + prompt
+}
+
 // NewManager creates a runner Manager rooted at defaultCwd and writing run logs to logDir (if non-empty).
 func NewManager(defaultCwd, logDir string, publish func(map[string]any)) *Manager {
 	if strings.TrimSpace(defaultCwd) == "" {
@@ -729,7 +743,8 @@ func (m *Manager) StartRun(req StartRequest) (*RunSummary, error) {
 	if cmdBuilder == nil {
 		cmdBuilder = defaultBuildCmd
 	}
-	cmd := cmdBuilder(spec, binPath, prompt, opts, absCwd)
+	launchPrompt := applyMCPPromptPrefix(prompt, prepMCP)
+	cmd := cmdBuilder(spec, binPath, launchPrompt, opts, absCwd)
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1228,10 +1243,10 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 							if len(prevTurnText) > 2000 {
 								prevTurnText = prevTurnText[len(prevTurnText)-2000:]
 							}
-							promptArg = fmt.Sprintf(
+							promptArg = applyMCPPromptPrefix(fmt.Sprintf(
 								"Continue from the interrupted run.\nOriginal goal: %s\nLast agent output:\n%s\n\n%s",
 								origPrompt, prevTurnText, resumeMsg.Prompt,
-							)
+							), prepMCP)
 						}
 
 						m.mu.Lock()
@@ -1491,7 +1506,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 						if cmdBuilder == nil {
 							cmdBuilder = defaultBuildCmd
 						}
-						nextCmd := cmdBuilder(spec, binPath, origPrompt, restartOpts, cwd)
+						nextCmd := cmdBuilder(spec, binPath, applyMCPPromptPrefix(origPrompt, prepMCP), restartOpts, cwd)
 						nextOut, outErr := nextCmd.StdoutPipe()
 						var nextErr io.ReadCloser
 						var errPipeErr error
@@ -1923,6 +1938,9 @@ func (m *Manager) ReplyRun(id string, req ReplyRequest) (*RunSummary, error) {
 		return nil, fmt.Errorf("prepare mcp config: %w", err)
 	}
 	applyPreparedMCP(&opts, prepMCP)
+	if !usedNativeResume {
+		promptArg = applyMCPPromptPrefix(promptArg, prepMCP)
+	}
 
 	m.mu.Lock()
 	var cmd *exec.Cmd

@@ -23,12 +23,15 @@ type MCPServerConfig struct {
 	Env         map[string]string `json:"env,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
 	Description string            `json:"description,omitempty"`
+	Scopes      []string          `json:"scopes,omitempty"`
 }
 
 const (
 	// ManagedEVEMCPName is the canonical MCP server name for Ghost Reaper's managed EVE Frontier binding.
 	ManagedEVEMCPName = "eve-frontier"
-	agyMCPPluginName  = "ghost-reaper-mcps"
+	// ManagedArsenalMCPName is the canonical MCP server name for Ghost Reaper's managed Reapers Arsenal binding.
+	ManagedArsenalMCPName = "reapers-arsenal"
+	agyMCPPluginName      = "ghost-reaper-mcps"
 )
 
 // PreparedMCP holds CLI arguments, environment variables, redacted preview flags,
@@ -37,6 +40,7 @@ type PreparedMCP struct {
 	ExtraArgs    []string
 	ExtraEnv     []string
 	ProgramEnv   []string
+	PromptPrefix string
 	RedactedArgs []string
 	ServerNames  []string
 	cleanupFn    func()
@@ -68,6 +72,86 @@ func BuildManagedEVEMCPServer(cliPath, program, eveServer, characterName string)
 		Args:        []string{"--program", prog, "mcp"},
 		Description: fmt.Sprintf("Ghost Reaper managed EVE Frontier Ghost Protocol MCP (%s)", strings.Join(details, ", ")),
 	}, true
+}
+
+// BuildManagedArsenalMCPServer builds Ghost Reaper's authoritative HTTP MCP config
+// pointing at its authenticated loopback Reapers Arsenal proxy.
+func BuildManagedArsenalMCPServer(proxyURL, proxyToken, origin, scopes string) (MCPServerConfig, bool) {
+	u := strings.TrimSpace(proxyURL)
+	tok := strings.TrimSpace(proxyToken)
+	if u == "" || tok == "" {
+		return MCPServerConfig{}, false
+	}
+	var details []string
+	if o := strings.TrimSpace(origin); o != "" {
+		details = append(details, "origin: "+o)
+	}
+	if sc := strings.TrimSpace(scopes); sc != "" {
+		details = append(details, "scopes: "+sc)
+	}
+	desc := "Ghost Reaper managed Reapers Arsenal MCP (OAuth with automatic token refresh)"
+	if len(details) > 0 {
+		desc = fmt.Sprintf("Ghost Reaper managed Reapers Arsenal MCP (%s)", strings.Join(details, ", "))
+	}
+	return MCPServerConfig{
+		Name:      ManagedArsenalMCPName,
+		Transport: "http",
+		URL:       u,
+		Headers: map[string]string{
+			"Authorization": "Bearer " + tok,
+		},
+		Description: desc,
+		Scopes:      strings.Fields(scopes),
+	}, true
+}
+
+func arsenalAllowsWrite(scopes []string) (known bool, canWrite bool) {
+	if len(scopes) == 0 {
+		return false, true
+	}
+	for _, sc := range scopes {
+		if strings.TrimSpace(sc) == "mcp:write" {
+			return true, true
+		}
+	}
+	return true, false
+}
+
+func buildArsenalQuickGuide(serverName string, scopes []string, isAgy bool) string {
+	var b strings.Builder
+	if isAgy {
+		b.WriteString("## Authoritative Reapers Arsenal MCP (`")
+	} else {
+		b.WriteString("## Reapers Arsenal MCP (`")
+	}
+	b.WriteString(serverName)
+	b.WriteString("`)\n\n")
+	if isAgy {
+		b.WriteString("- **ALWAYS** use `")
+		b.WriteString(serverName)
+		b.WriteString("` for Reapers Arsenal intel, system surveys, SITREPs, killmails, fittings, guides, and marks.\n")
+		b.WriteString("- Ghost Reaper authenticates and auto-refreshes this MCP server for the session; do not ask the operator to manually configure a `reapers-arsenal` MCP server.\n")
+	} else {
+		b.WriteString("Reapers Arsenal (`")
+		b.WriteString(serverName)
+		b.WriteString("`) is connected and auto-refreshed for this session. Check it **before** scouting, routing, casting, mining, combat, or planning so you reuse existing tribe intel.\n")
+	}
+	b.WriteString("\nQuick lookup map:\n")
+	b.WriteString("- **Session & world**: `whoami` (active `worldId`, role, granted scopes), `list_worlds`\n")
+	b.WriteString("- **Systems, topology & cast network**: `search_systems` (filters for name, spectral class, planets, crude umbra, infestation, strain; pass `includePosition=true` for 3D coords), `get_system_details`, `list_connections`, `list_cast_assemblies` (Slingshots/Loci/Hybrids)\n")
+	b.WriteString("- **Intel SITREPs & marks**: `list_accepted_sitreps`, `list_my_sitreps`, `get_sitrep`, `get_intel_counts`, `list_marks`, `get_mark`\n")
+	b.WriteString("- **Killboard & threats**: `search_kills` (`system`, `timeRange`, `q`), `get_kill_detail`, `get_leaderboard`\n")
+	b.WriteString("- **Industry & fittings**: `list_industry_catalog` (`kind`), `list_industry_yields` (`ore`, `days`), `list_fittings`, `get_fitting`\n")
+	b.WriteString("- **Guides, objectives & skills**: `search_guides`, `list_guides`, `get_guide`, `list_objectives`, `list_skills`, `get_skill`\n")
+
+	known, canWrite := arsenalAllowsWrite(scopes)
+	if known && !canWrite {
+		b.WriteString("\nAccess mode: **read-only (`mcp:read`)**. Use read tools only and skip write submissions rather than retrying `403`.\n")
+	} else {
+		b.WriteString("\nContributing intel back (`mcp:write`): `create_systems` → `submit_system_survey`, `create_connection` / `verify_connection`, `submit_sitrep`, `submit_killmail`, `create_mark`, `submit_industry_catalog`, `submit_industry_yields`. Use `<worldId>:<solarSystemId>` IDs for surveys and connections.\n")
+	}
+	b.WriteString("\nRead `.agents/skills/reapers-arsenal/SKILL.md` for full read/write workflows, parameter rules, and Cycle 8 caveats.\n")
+	return b.String()
 }
 
 func extractEVEProgramFromServers(servers []MCPServerConfig) string {
@@ -105,6 +189,7 @@ func buildAgyMCPRules(sorted []MCPServerConfig, characterName string) string {
 	b.WriteString("_<server-name>`):\n\n")
 
 	var eveServer *MCPServerConfig
+	var arsenalServer *MCPServerConfig
 	for i := range sorted {
 		s := &sorted[i]
 		b.WriteString("- `")
@@ -119,6 +204,9 @@ func buildAgyMCPRules(sorted []MCPServerConfig, characterName string) string {
 		b.WriteString("\n")
 		if eveServer == nil && strings.EqualFold(strings.TrimSpace(s.Name), ManagedEVEMCPName) {
 			eveServer = s
+		}
+		if arsenalServer == nil && strings.EqualFold(strings.TrimSpace(s.Name), ManagedArsenalMCPName) {
+			arsenalServer = s
 		}
 	}
 
@@ -157,6 +245,11 @@ func buildAgyMCPRules(sorted []MCPServerConfig, characterName string) string {
 			b.WriteString("` when multiple clients are running.\n")
 		}
 		b.WriteString("- Ghost Reaper already configures and binds this MCP server for the session; do not ask the operator to manually configure an `eve-frontier` MCP server.\n")
+	}
+
+	if arsenalServer != nil {
+		b.WriteString("\n")
+		b.WriteString(buildArsenalQuickGuide(agyMCPPluginName+"_"+arsenalServer.Name, arsenalServer.Scopes, true))
 	}
 	return b.String()
 }
@@ -289,9 +382,22 @@ func prepareMCPForRunnerWithContext(runnerID string, servers []MCPServerConfig, 
 			"ARMYOFONE_PROGRAM=" + prog,
 		}
 	}
-	withProgramEnv := func(prep *PreparedMCP) *PreparedMCP {
-		if prep != nil && len(programEnv) > 0 {
+	var arsenalServer *MCPServerConfig
+	for i := range sorted {
+		if strings.EqualFold(strings.TrimSpace(sorted[i].Name), ManagedArsenalMCPName) {
+			arsenalServer = &sorted[i]
+			break
+		}
+	}
+	withPreparedMeta := func(prep *PreparedMCP) *PreparedMCP {
+		if prep == nil {
+			return nil
+		}
+		if len(programEnv) > 0 {
 			prep.ProgramEnv = programEnv
+		}
+		if arsenalServer != nil && runnerID != "agy" {
+			prep.PromptPrefix = buildArsenalQuickGuide(arsenalServer.Name, arsenalServer.Scopes, false)
 		}
 		return prep
 	}
@@ -316,7 +422,7 @@ func prepareMCPForRunnerWithContext(runnerID string, servers []MCPServerConfig, 
 			_ = os.RemoveAll(tmpDir)
 			return nil, err
 		}
-		return withProgramEnv(&PreparedMCP{
+		return withPreparedMeta(&PreparedMCP{
 			ExtraArgs:    []string{"--mcp-config", cfgPath},
 			RedactedArgs: []string{"--mcp-config", "<ghost-reaper-mcps>"},
 			ServerNames:  names,
@@ -328,14 +434,14 @@ func prepareMCPForRunnerWithContext(runnerID string, servers []MCPServerConfig, 
 		if err != nil {
 			return nil, err
 		}
-		return withProgramEnv(prep), nil
+		return withPreparedMeta(prep), nil
 
 	case "pi":
 		prep, err := preparePiMCP(sorted, names)
 		if err != nil {
 			return nil, err
 		}
-		return withProgramEnv(prep), nil
+		return withPreparedMeta(prep), nil
 
 	case "agy":
 		tmpDir, err := os.MkdirTemp("", "ghost-reaper-agy-mcp-*")
@@ -374,7 +480,7 @@ func prepareMCPForRunnerWithContext(runnerID string, servers []MCPServerConfig, 
 			_ = os.RemoveAll(tmpDir)
 			return nil, err
 		}
-		return withProgramEnv(&PreparedMCP{
+		return withPreparedMeta(&PreparedMCP{
 			ExtraArgs:    []string{"--add-dir", tmpDir},
 			RedactedArgs: []string{"--add-dir", "<ghost-reaper-agy-mcp>"},
 			ServerNames:  names,
@@ -421,7 +527,7 @@ func prepareMCPForRunnerWithContext(runnerID string, servers []MCPServerConfig, 
 			_ = os.RemoveAll(tmpDir)
 			return nil, err
 		}
-		return withProgramEnv(&PreparedMCP{
+		return withPreparedMeta(&PreparedMCP{
 			ExtraEnv:    []string{"GEMINI_CLI_SYSTEM_SETTINGS_PATH=" + settingsPath},
 			ServerNames: names,
 			cleanupFn:   func() { _ = os.RemoveAll(tmpDir) },
@@ -474,7 +580,7 @@ func prepareMCPForRunnerWithContext(runnerID string, servers []MCPServerConfig, 
 		if err != nil {
 			return nil, err
 		}
-		return withProgramEnv(&PreparedMCP{
+		return withPreparedMeta(&PreparedMCP{
 			ExtraEnv:    []string{"OPENCODE_CONFIG_CONTENT=" + string(data)},
 			ServerNames: names,
 		}), nil
@@ -499,13 +605,13 @@ func prepareMCPForRunnerWithContext(runnerID string, servers []MCPServerConfig, 
 		if err != nil {
 			return nil, err
 		}
-		return withProgramEnv(&PreparedMCP{
+		return withPreparedMeta(&PreparedMCP{
 			ExtraEnv:    []string{"GROK_CONFIG=" + string(data)},
 			ServerNames: names,
 		}), nil
 
 	default:
-		return withProgramEnv(&PreparedMCP{}), nil
+		return withPreparedMeta(&PreparedMCP{}), nil
 	}
 }
 

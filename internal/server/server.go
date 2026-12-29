@@ -114,6 +114,7 @@ type Server struct {
 	cliPath         string
 	eveProgram      string
 	eveCLIReady     bool
+	localBaseURL    string
 	arsenal         *arsenalConnection
 	skillsWorkspace string
 }
@@ -180,6 +181,18 @@ func (s *Server) SetEVEProgram(program string, cliReady bool) {
 	s.metaMu.Unlock()
 }
 
+// SetListenAddr records the loopback base URL where this server accepts local proxy traffic.
+func (s *Server) SetListenAddr(addr string) {
+	trimmed := strings.TrimSpace(addr)
+	s.metaMu.Lock()
+	if trimmed == "" {
+		s.localBaseURL = ""
+	} else {
+		s.localBaseURL = "http://" + trimmed
+	}
+	s.metaMu.Unlock()
+}
+
 func (s *Server) managedMCPServers(userList []db.MCPServer) []map[string]any {
 	s.metaMu.RLock()
 	eveSrv := s.eveServer
@@ -188,43 +201,64 @@ func (s *Server) managedMCPServers(userList []db.MCPServer) []map[string]any {
 	cliReady := s.eveCLIReady
 	s.metaMu.RUnlock()
 
-	if !cliReady || cliPath == "" {
-		return []map[string]any{}
-	}
+	managedList := []map[string]any{}
 
-	overridden := false
-	for _, u := range userList {
-		if strings.EqualFold(strings.TrimSpace(u.Name), runner.ManagedEVEMCPName) {
-			overridden = true
-			break
+	if cliReady && cliPath != "" {
+		overridden := false
+		for _, u := range userList {
+			if strings.EqualFold(strings.TrimSpace(u.Name), runner.ManagedEVEMCPName) {
+				overridden = true
+				break
+			}
+		}
+
+		prog := ""
+		if s.Collector != nil {
+			prog = s.Collector.ProgramForCharacter("")
+		} else {
+			prog = collector.ResolveProgramForCharacter(s.DB, eveProg, "")
+		}
+
+		if managed, ok := runner.BuildManagedEVEMCPServer(cliPath, prog, eveSrv, ""); ok {
+			managedList = append(managedList, map[string]any{
+				"name":        managed.Name,
+				"transport":   managed.Transport,
+				"command":     managed.Command,
+				"args":        managed.Args,
+				"description": managed.Description,
+				"program":     prog,
+				"managed":     true,
+				"overridden":  overridden,
+				"enabled":     !overridden,
+			})
 		}
 	}
 
-	prog := ""
-	if s.Collector != nil {
-		prog = s.Collector.ProgramForCharacter("")
-	} else {
-		prog = collector.ResolveProgramForCharacter(s.DB, eveProg, "")
+	if s.arsenal != nil {
+		if connected, canWrite, scopes, origin, endpoint := s.arsenal.mcpStatus(); connected {
+			overridden := false
+			for _, u := range userList {
+				if strings.EqualFold(strings.TrimSpace(u.Name), runner.ManagedArsenalMCPName) {
+					overridden = true
+					break
+				}
+			}
+			managedList = append(managedList, map[string]any{
+				"name":        runner.ManagedArsenalMCPName,
+				"transport":   "http",
+				"url":         endpoint,
+				"origin":      origin,
+				"scopes":      scopes,
+				"can_write":   canWrite,
+				"description": "Ghost Reaper managed Reapers Arsenal MCP (OAuth with automatic token refresh)",
+				"managed":     true,
+				"overridden":  overridden,
+				"enabled":     !overridden,
+			})
+		}
 	}
 
-	managed, ok := runner.BuildManagedEVEMCPServer(cliPath, prog, eveSrv, "")
-	if !ok {
-		return []map[string]any{}
-	}
-
-	return []map[string]any{
-		{
-			"name":        managed.Name,
-			"transport":   managed.Transport,
-			"command":     managed.Command,
-			"args":        managed.Args,
-			"description": managed.Description,
-			"program":     prog,
-			"managed":     true,
-			"overridden":  overridden,
-			"enabled":     !overridden,
-		},
-	}
+	return managedList
 }
 
 func (s *Server) eveConfig() (string, string) {
@@ -427,6 +461,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/mcps", s.handleMCPs)
 	s.mux.HandleFunc("/api/mcps/", s.handleMCPByID)
 	s.mux.HandleFunc("/api/arsenal/connection", s.handleArsenalConnection)
+	s.mux.HandleFunc("/api/arsenal/mcp/connection", s.handleArsenalMCPConnection)
+	s.mux.HandleFunc(arsenalMCPProxyPath, s.handleArsenalMCPProxy)
 	s.mux.HandleFunc("GET "+arsenalCallbackPath, s.handleArsenalCallback)
 	s.mux.HandleFunc("GET /api/skills", s.handleSkillList)
 	for _, method := range []string{"GET", "POST", "PUT"} {

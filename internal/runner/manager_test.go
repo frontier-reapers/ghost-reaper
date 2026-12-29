@@ -38,6 +38,9 @@ func TestHelperProcess(t *testing.T) {
 	case "decision_turn2":
 		fmt.Println(`{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","duration_seconds":0.8,"usage":{"input_tokens":400,"output_tokens":50,"cache_read_tokens":100}}}`)
 		fmt.Println(`{"event":"result","result":{"status":"success","response":"Continuing mining loop now."}}`)
+	case "claude_turn1":
+		fmt.Println(`{"type":"system","subtype":"init","session_id":"claude-sess-001","model":"test-model"}`)
+		fmt.Println(`{"type":"result","session_id":"claude-sess-001","result":"ready"}`)
 	case "agy_steer_wait":
 		fmt.Println(`{"event":"init","init":{"model":"steer-test"}}`)
 		time.Sleep(30 * time.Second)
@@ -1693,4 +1696,80 @@ func TestStartRunWorkingDirConfinement(t *testing.T) {
 		t.Fatalf("run.WorkingDir = %q, want %q", run.WorkingDir, workDir)
 	}
 	_ = waitRunDone(t, mgr, run.ID, 1)
+}
+
+func TestArsenalPromptPrefixStartAndNativeResume(t *testing.T) {
+	mgr := newTestManager(t, "claude_turn1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.resolveFn = func(spec RunnerSpec) (string, string, bool) {
+		if spec.ID == "claude" {
+			return exe, "test-1.0", true
+		}
+		return "", "", false
+	}
+	arsenalSrv, ok := BuildManagedArsenalMCPServer(
+		"http://127.0.0.1:8787/mcp/reapers-arsenal",
+		"proxy-secret-never-in-prompt",
+		"https://arsenal-dev.reapers.win",
+		"mcp:read mcp:write",
+	)
+	if !ok {
+		t.Fatal("BuildManagedArsenalMCPServer failed")
+	}
+	mgr.SetCharacterMCPServersProvider(func(charName string) ([]MCPServerConfig, error) {
+		return []MCPServerConfig{arsenalSrv}, nil
+	})
+
+	var startPrompt, resumePrompt string
+	mgr.cmdFn = func(spec RunnerSpec, binPath, prompt string, opts RunOptions, cwd string) *exec.Cmd {
+		startPrompt = prompt
+		cmd := exec.Command(exe, "-test.run=TestHelperProcess", "--", prompt)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GHOST_REAPER_TEST_HELPER=claude_turn1")
+		configureCmd(cmd)
+		return cmd
+	}
+	mgr.resumeCmdFn = func(spec RunnerSpec, binPath, sessionID, prompt string, opts RunOptions, cwd string) *exec.Cmd {
+		resumePrompt = prompt
+		cmd := exec.Command(exe, "-test.run=TestHelperProcess", "--", sessionID, prompt)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GHOST_REAPER_TEST_HELPER=decision_turn2")
+		configureCmd(cmd)
+		return cmd
+	}
+
+	const userPrompt = "Scout the neighboring system"
+	run, err := mgr.StartRun(StartRequest{
+		RunnerID:      "claude",
+		Prompt:        userPrompt,
+		CharacterName: "Pilot01",
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	if run.Prompt != userPrompt {
+		t.Fatalf("summary.Prompt mutated: got %q, want %q", run.Prompt, userPrompt)
+	}
+	cur := waitRunDone(t, mgr, run.ID, 1)
+	if cur.Prompt != userPrompt {
+		t.Fatalf("completed summary.Prompt mutated: got %q, want %q", cur.Prompt, userPrompt)
+	}
+	if !strings.Contains(startPrompt, "## Reapers Arsenal MCP (`reapers-arsenal`)") || !strings.HasSuffix(startPrompt, userPrompt) {
+		t.Fatalf("expected StartRun prompt to prepend Arsenal quick guide, got:\n%s", startPrompt)
+	}
+	if strings.Contains(startPrompt, "proxy-secret-never-in-prompt") {
+		t.Fatalf("proxy secret leaked into StartRun prompt:\n%s", startPrompt)
+	}
+
+	// Native resume (decision_turn1 emitted conversation_id conv-reply-001) must NOT re-prepend the guide.
+	if _, err := mgr.ReplyRun(run.ID, ReplyRequest{Message: "Proceed"}); err != nil {
+		t.Fatalf("ReplyRun: %v", err)
+	}
+	_ = waitRunDone(t, mgr, run.ID, 2)
+	if resumePrompt != "Proceed" {
+		t.Fatalf("expected native ReplyRun resume prompt untouched, got:\n%s", resumePrompt)
+	}
 }
