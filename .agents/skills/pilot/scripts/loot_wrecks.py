@@ -81,26 +81,33 @@ def collect_hostile_positions(
     call_fn: CallFn,
     ship_pos: list[float],
     scan_radius_m: float = 300_000.0,
+    *,
+    character: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Merge `list_ships()` and `list_nearby()` and resolve 3D NPC positions."""
+    """Merge `list_ships()` and `list_nearby()` and resolve 3D NPC and unknown player positions."""
     candidates: dict[str, dict[str, Any]] = {}
 
     ships_resp = call_fn("list_ships") or {}
     for s in ships_resp.get("ships") or []:
         if not isinstance(s, dict):
             continue
-        if not (s.get("npc") or s.get("attacking_me") or s.get("targeting_me")):
+        is_player = aoo.is_unknown_piloted_player(s, character=character)
+        if not (s.get("npc") or s.get("attacking_me") or s.get("targeting_me") or is_player):
             continue
         bid = str(s.get("ball_id") or "")
         if not bid:
             continue
-        candidates[bid] = {
+        entry: dict[str, Any] = {
             "ball_id": bid,
             "type_name": str(s.get("type_name") or "Ship"),
             "attacking_me": bool(s.get("attacking_me")),
             "targeting_me": bool(s.get("targeting_me")),
             "distance": float(s.get("distance") or 0.0),
         }
+        if is_player:
+            entry["is_player"] = True
+            entry["pilot_name"] = s.get("pilot_name")
+        candidates[bid] = entry
 
     nearby_resp = call_fn(
         "list_nearby",
@@ -349,7 +356,10 @@ def sweep_wrecks(
         ship = call_fn("get_ship_state") or {}
         ship_pos = [float(x) for x in (ship.get("position") or [0.0, 0.0, 0.0])[:3]]
         npcs = collect_hostile_positions(
-            call_fn, ship_pos, scan_radius_m=max(scan_npc_radius_m, min_npc_m * 2.0)
+            call_fn,
+            ship_pos,
+            scan_radius_m=max(scan_npc_radius_m, min_npc_m * 2.0),
+            character=character,
         )
         bad_status, bad_reason = check_grid_safety(
             call_fn,
@@ -446,7 +456,10 @@ def sweep_wrecks(
         ship = call_fn("get_ship_state") or {}
         ship_pos = [float(x) for x in (ship.get("position") or [0.0, 0.0, 0.0])[:3]]
         npcs = collect_hostile_positions(
-            call_fn, ship_pos, scan_radius_m=max(scan_npc_radius_m, min_npc_m * 2.0)
+            call_fn,
+            ship_pos,
+            scan_radius_m=max(scan_npc_radius_m, min_npc_m * 2.0),
+            character=character,
         )
         bad_status, bad_reason = check_grid_safety(
             call_fn,

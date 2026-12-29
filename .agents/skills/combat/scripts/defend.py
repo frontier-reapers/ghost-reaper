@@ -33,6 +33,7 @@ from aoo import (  # noqa: E402
     call,
     is_missing_object_error,
     is_not_firing_error,
+    is_unknown_piloted_player,
     turret_alignment_dot,
     turret_alignment_input,
 )
@@ -104,14 +105,29 @@ def has_online_leap_boosters(modules_payload: dict[str, Any]) -> bool:
     )
 
 
-def select_priority_hostile(ships: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Choose highest-priority threat: attacking_me > targeting_me > closest hostile NPC."""
+def select_priority_hostile(
+    ships: list[dict[str, Any]],
+    *,
+    character: str | None = None,
+) -> dict[str, Any] | None:
+    """Choose highest-priority threat: attacking_me > targeting_me > nearby/unfriendly player > closest hostile NPC."""
     attacking = [s for s in ships if s.get("attacking_me")]
     if attacking:
         return min(attacking, key=lambda s: float(s.get("distance") or 1e18))
     targeting = [s for s in ships if s.get("targeting_me")]
     if targeting:
         return min(targeting, key=lambda s: float(s.get("distance") or 1e18))
+    players = [
+        s
+        for s in ships
+        if is_unknown_piloted_player(s, character=character)
+        and (
+            str(s.get("iff") or "").strip().lower() == "unfriendly"
+            or float(s.get("distance") or 1e18) < 150_000.0
+        )
+    ]
+    if players:
+        return min(players, key=lambda s: float(s.get("distance") or 1e18))
     other = [
         s
         for s in ships
@@ -249,7 +265,7 @@ def _run_fight(
             now = time.monotonic()
             if target_id is None:
                 ships = _c("list_ships", character=character, program=program, cli=cli, session=session).get("ships") or []
-                prio = select_priority_hostile(ships)
+                prio = select_priority_hostile(ships, character=character)
                 if prio is None:
                     outcome = "cleared"
                     break
@@ -301,7 +317,7 @@ def _run_fight(
                     if target_id not in by_id:
                         kills += 1
                         notes.append(f"destroyed target {target_id}")
-                        prio = select_priority_hostile(ships)
+                        prio = select_priority_hostile(ships, character=character)
                         if prio is None:
                             outcome = "cleared"
                             break
@@ -472,7 +488,7 @@ def _run_evade(
     leap_active = False
     outcome = "evading"
     deadline = time.monotonic() + min(max_seconds, 15.0)
-    prio = select_priority_hostile(ships)
+    prio = select_priority_hostile(ships, character=character)
     prio_id = str(prio["ball_id"]) if prio and prio.get("ball_id") else None
 
     try:

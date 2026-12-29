@@ -897,3 +897,68 @@ func TestResolveCLIFromRegistry(t *testing.T) {
 		t.Fatalf("expected LOCALAPPDATA registry fallback to find %q, got %+v", limGP, gotFallback)
 	}
 }
+
+func TestShouldWakeOnObjectAddedAndDebounce(t *testing.T) {
+	if !shouldWakeOnObjectAdded(map[string]any{"category_name": "Ship", "type_name": "Assembly"}) {
+		t.Fatal("expected Ship/Assembly object_added to wake collector")
+	}
+	if !shouldWakeOnObjectAdded(map[string]any{"type_name": "Assembly", "pilot_name": "Scout"}) {
+		t.Fatal("expected piloted Assembly object_added to wake collector")
+	}
+	if !shouldWakeOnObjectAdded(map[string]any{"ball_id": "123"}) {
+		t.Fatal("expected unresolved object_added without metadata to wake collector")
+	}
+	for _, nonShip := range []map[string]any{
+		{"category_name": "Asteroid", "group_name": "Carbonaceous Regoliths", "type_name": "Inkstone"},
+		{"category_name": "Celestial", "group_name": "Cargo Container", "type_name": "Cargo Container"},
+		{"type_name": "Freighter Wreck", "group_name": "Wreck, Ruin & Debris"},
+		{"category_name": "Commodity", "type_name": "Fieldstone"},
+	} {
+		if shouldWakeOnObjectAdded(nonShip) {
+			t.Fatalf("did not expect non-ship object_added to wake collector: %+v", nonShip)
+		}
+	}
+
+	now := time.Date(2026, 12, 29, 19, 15, 0, 0, time.UTC)
+	c := New(nil, "", "ghost-reaper", 5*time.Second, nil)
+	c.now = func() time.Time { return now }
+
+	// Asteroid drop must not wake.
+	c.handleLiveEventInvalidation("char-1", "object_added", map[string]any{"category_name": "Asteroid", "type_name": "Fieldstone"})
+	c.mu.Lock()
+	if c.forceWakePoll {
+		c.mu.Unlock()
+		t.Fatal("expected asteroid object_added not to set forceWakePoll")
+	}
+	c.mu.Unlock()
+
+	// Ship arrival wakes immediately.
+	c.handleLiveEventInvalidation("char-1", "object_added", map[string]any{"category_name": "Ship", "type_name": "Assembly"})
+	c.mu.Lock()
+	woke := c.forceWakePoll
+	c.forceWakePoll = false
+	c.mu.Unlock()
+	if !woke {
+		t.Fatal("expected ship object_added to set forceWakePoll")
+	}
+
+	// Second ship arrival within 1.5s is debounced.
+	now = now.Add(500 * time.Millisecond)
+	c.handleLiveEventInvalidation("char-1", "object_added", map[string]any{"category_name": "Ship", "type_name": "Assembly"})
+	c.mu.Lock()
+	if c.forceWakePoll {
+		c.mu.Unlock()
+		t.Fatal("expected rapid second object_added to be debounced")
+	}
+	c.mu.Unlock()
+
+	// After debounce window passes, wakes again.
+	now = now.Add(2 * time.Second)
+	c.handleLiveEventInvalidation("char-1", "object_added", map[string]any{"category_name": "Ship", "type_name": "Assembly"})
+	c.mu.Lock()
+	wokeAgain := c.forceWakePoll
+	c.mu.Unlock()
+	if !wokeAgain {
+		t.Fatal("expected object_added after debounce window to wake again")
+	}
+}

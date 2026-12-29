@@ -24,7 +24,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from aoo import GameError, GhostSession, call, safe_stop  # noqa: E402
+from aoo import GameError, GhostSession, PlayerApproachTracker, call, safe_stop  # noqa: E402
 
 ZERO_INPUT: dict[str, float] = {
     "pitch": 0.0,
@@ -141,6 +141,9 @@ def _hostile_alert(
     character: str | None,
     program: str | None,
     hostile_range_m: float = DEFAULT_HOSTILE_RANGE_M,
+    tracker: PlayerApproachTracker | None = None,
+    player_abort_m: float = 100_000.0,
+    player_closing_m: float = 250_000.0,
 ) -> str | None:
     ships = _c("list_ships", character=character, program=program).get("ships", [])
     for s in ships:
@@ -150,6 +153,14 @@ def _hostile_alert(
         if s.get("targeting_me"):
             if hostile_range_m <= 0 or dist <= 0.0 or dist <= hostile_range_m:
                 return f"{s.get('type_name') or 'Ship'} ({s.get('ball_id')}) locking at {dist:.0f} m"
+    if player_abort_m > 0 or player_closing_m > 0:
+        active_tracker = tracker if tracker is not None else PlayerApproachTracker()
+        return active_tracker.check_ships(
+            ships,
+            character=character,
+            player_abort_m=player_abort_m,
+            player_closing_m=player_closing_m,
+        )
     return None
 
 
@@ -295,6 +306,7 @@ def _leap_to_impl(
     moved = False
     obstacle_hits = 0
     best_clear_dist: float | None = None
+    player_tracker = PlayerApproachTracker()
     effective_max_seconds = int(max_seconds) if max_seconds is not None else 180
     deadline = time.time() + effective_max_seconds
 
@@ -338,7 +350,12 @@ def _leap_to_impl(
             align_wait_since = time.time()
             while time.time() < deadline:
                 if not ignore_hostiles:
-                    alert = _hostile_alert(character=character, program=program, hostile_range_m=hostile_range_m)
+                    alert = _hostile_alert(
+                        character=character,
+                        program=program,
+                        hostile_range_m=hostile_range_m,
+                        tracker=player_tracker,
+                    )
                     if alert:
                         abort_reason = f"hostile_alert: {alert}"
                         break
@@ -495,7 +512,12 @@ def _leap_to_impl(
             print(f"[leap_to] Final fly_to to {final_distance:.0f} m...", flush=True)
             while time.time() < deadline:
                 if not ignore_hostiles:
-                    alert = _hostile_alert(character=character, program=program, hostile_range_m=hostile_range_m)
+                    alert = _hostile_alert(
+                        character=character,
+                        program=program,
+                        hostile_range_m=hostile_range_m,
+                        tracker=player_tracker,
+                    )
                     if alert:
                         abort_reason = f"hostile_alert: {alert}"
                         break

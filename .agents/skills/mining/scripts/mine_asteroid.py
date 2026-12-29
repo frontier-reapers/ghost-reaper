@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 PILOT_SCRIPTS = REPO_ROOT / ".agents" / "skills" / "pilot" / "scripts"
 sys.path.insert(0, str(PILOT_SCRIPTS))
 
-from aoo import GameError, call  # noqa: E402
+from aoo import GameError, GhostSession, PlayerApproachTracker, call  # noqa: E402
 
 ZERO_INPUT: dict[str, float] = {
     "pitch": 0.0,
@@ -53,8 +53,16 @@ AIM_OFFSETS: tuple[tuple[float, float, float], ...] = (
 )
 
 
+_ACTIVE_SESSION: GhostSession | None = None
+
+
 def _c(cmd: str, args: dict[str, Any] | None = None, *, character: str | None, program: str | None) -> dict[str, Any]:
+    if _ACTIVE_SESSION is not None:
+        return _ACTIVE_SESSION.call(cmd, args or {}, character=character, timeout=20.0)
     return call(cmd, args or {}, character=character, program=program, timeout=20.0)
+
+
+_DEFAULT_C = _c
 
 
 def _cargo_qty(cargo: dict[str, Any], target_ore: str) -> float:
@@ -214,14 +222,27 @@ def _select_target_asteroid(*, character: str | None, program: str | None) -> st
     return str(chosen["ball_id"])
 
 
-def _has_hostile_threat(*, character: str | None, program: str | None) -> str | None:
+def _has_hostile_threat(
+    *,
+    character: str | None,
+    program: str | None,
+    tracker: PlayerApproachTracker | None = None,
+    player_abort_m: float = 100_000.0,
+    player_closing_m: float = 250_000.0,
+) -> str | None:
     ships = _c("list_ships", character=character, program=program).get("ships", [])
     for s in ships:
         if s.get("attacking_me") or s.get("targeting_me"):
             return f"{s.get('type_name') or 'Ship'} ({s.get('ball_id')}) locking/attacking at {s.get('distance', 0):.0f} m"
         if s.get("hostile") or s.get("disposition") in ("hostile", "enemy"):
             return f"Hostile {s.get('type_name') or 'Ship'} at {s.get('distance', 0):.0f} m"
-    return None
+    active_tracker = tracker if tracker is not None else PlayerApproachTracker()
+    return active_tracker.check_ships(
+        ships,
+        character=character,
+        player_abort_m=player_abort_m,
+        player_closing_m=player_closing_m,
+    )
 
 
 def _has_shell_hazard(
@@ -357,6 +378,54 @@ def mine_loop(
     fuel_floor: float = 50.0,
     idle_expected_s: float = 20.0,
     dry_sweep_s: float = 24.0,
+    player_abort_m: float = 100_000.0,
+    player_closing_m: float = 250_000.0,
+    allow_strain: bool = False,
+) -> dict[str, Any]:
+    global _ACTIVE_SESSION
+    session_cm = GhostSession(character=character, program=program) if _c is _DEFAULT_C else None
+    if session_cm is not None:
+        _ACTIVE_SESSION = session_cm.__enter__()
+    try:
+        return _mine_loop_impl(
+            character=character,
+            program=program,
+            target_ball_id=target_ball_id,
+            target_ore=target_ore,
+            target_qty=target_qty,
+            max_seconds=max_seconds,
+            standoff_m=standoff_m,
+            cap_floor_gj=cap_floor_gj,
+            cap_resume_gj=cap_resume_gj,
+            fuel_floor=fuel_floor,
+            idle_expected_s=idle_expected_s,
+            dry_sweep_s=dry_sweep_s,
+            player_abort_m=player_abort_m,
+            player_closing_m=player_closing_m,
+            allow_strain=allow_strain,
+        )
+    finally:
+        if session_cm is not None:
+            _ACTIVE_SESSION = None
+            session_cm.__exit__(None, None, None)
+
+
+def _mine_loop_impl(
+    *,
+    character: str | None,
+    program: str | None,
+    target_ball_id: str | None,
+    target_ore: str,
+    target_qty: float,
+    max_seconds: int,
+    standoff_m: float,
+    cap_floor_gj: float,
+    cap_resume_gj: float,
+    fuel_floor: float = 50.0,
+    idle_expected_s: float = 20.0,
+    dry_sweep_s: float = 24.0,
+    player_abort_m: float = 100_000.0,
+    player_closing_m: float = 250_000.0,
     allow_strain: bool = False,
 ) -> dict[str, Any]:
     _ensure_inflight_and_settle(character=character, program=program)
@@ -395,10 +464,17 @@ def mine_loop(
     last_qty_seen = start_qty
     no_charge_retries = 0
     seen_failure_seqs: set[int] = set()
+    player_tracker = PlayerApproachTracker()
 
     try:
         while time.time() < deadline:
-            threat = _has_hostile_threat(character=character, program=program)
+            threat = _has_hostile_threat(
+                character=character,
+                program=program,
+                tracker=player_tracker,
+                player_abort_m=player_abort_m,
+                player_closing_m=player_closing_m,
+            )
             if threat:
                 abort_reason = f"threat_detected: {threat}"
                 break
@@ -659,6 +735,8 @@ def main() -> int:
     parser.add_argument("--fuel-floor", type=float, default=50.0, help="Abort mining if fuel drops to or below this kg")
     parser.add_argument("--idle-expected-s", type=float, default=20.0, help="Expected seconds to first yield; exit with idle_error after 3x with no cargo gain/scoop (0 disables)")
     parser.add_argument("--dry-sweep-s", type=float, default=24.0, help="Auto-sweep aim offset when hitting=True yields no cargo/scoop for this many seconds (0 disables)")
+    parser.add_argument("--player-abort-m", type=float, default=100000.0, help="Abort immediately on unknown piloted player ships within this range in metres (0 disables)")
+    parser.add_argument("--player-closing-m", type=float, default=250000.0, help="Abort when an unknown piloted player ship is closing within this range in metres (0 disables)")
     parser.add_argument("--allow-strain", action="store_true", help="Do not abort on temporal_drift Shell Strain (use only when protected by Phase Reagent)")
     args = parser.parse_args()
 
@@ -676,6 +754,8 @@ def main() -> int:
             fuel_floor=args.fuel_floor,
             idle_expected_s=args.idle_expected_s,
             dry_sweep_s=args.dry_sweep_s,
+            player_abort_m=args.player_abort_m,
+            player_closing_m=args.player_closing_m,
             allow_strain=args.allow_strain,
         )
         print(json.dumps(summary, indent=2))

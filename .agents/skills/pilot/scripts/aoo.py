@@ -827,6 +827,115 @@ def turret_alignment_input(facing: str | None, dir_res: dict[str, Any]) -> dict[
     return out
 
 
+def is_unknown_piloted_player(
+    ship: dict[str, Any],
+    *,
+    character: str | None = None,
+    self_owner_id: int | str | None = None,
+) -> bool:
+    """Return True if a `list_ships` entry represents a non-friendly piloted player ship.
+
+    Empty unpiloted assemblies (missing `pilot_name`/`pilot_id` and null `iff`),
+    NPCs, friendly-IFF ships, and your own ships are excluded to avoid depot false positives.
+    """
+    if not isinstance(ship, dict):
+        return False
+    if ship.get("npc") or ship.get("is_npc"):
+        return False
+    iff = str(ship.get("iff") or "").strip().lower()
+    if iff == "friendly":
+        return False
+
+    owner_id = str(ship.get("owner_id") or "").strip()
+    pilot_id = str(ship.get("pilot_id") or "").strip()
+    owner_name = str(ship.get("owner_name") or "").strip()
+    pilot_name = str(ship.get("pilot_name") or "").strip()
+
+    char_low = (character or "").strip().lower()
+    if char_low and (owner_name.lower() == char_low or pilot_name.lower() == char_low):
+        return False
+
+    self_id_str = str(self_owner_id).strip() if self_owner_id is not None else ""
+    if self_id_str and self_id_str != "0" and (owner_id == self_id_str or pilot_id == self_id_str):
+        return False
+
+    # Cycle 8 `list_ships` only populates `speed` for your own ships.
+    if ship.get("speed") is not None and owner_id not in ("", "0", "None"):
+        return False
+
+    if iff == "unfriendly":
+        return True
+    has_pilot = bool(pilot_name) or (pilot_id not in ("", "0", "None"))
+    return has_pilot
+
+
+class PlayerApproachTracker:
+    """Track distance deltas on unknown piloted player ships to catch creeping contacts."""
+
+    def __init__(self) -> None:
+        self._samples: dict[str, tuple[float, float]] = {}
+
+    def check_ships(
+        self,
+        ships: list[dict[str, Any]],
+        *,
+        character: str | None = None,
+        self_owner_id: int | str | None = None,
+        player_abort_m: float = 100_000.0,
+        player_closing_m: float = 250_000.0,
+        closing_mps: float = 25.0,
+        min_delta_m: float = 1000.0,
+        now: float | None = None,
+    ) -> str | None:
+        ts = time.monotonic() if now is None else float(now)
+        seen: set[str] = set()
+        alert: str | None = None
+
+        for s in ships:
+            if not is_unknown_piloted_player(s, character=character, self_owner_id=self_owner_id):
+                continue
+            bid = str(s.get("ball_id") or "").strip()
+            if not bid:
+                continue
+            seen.add(bid)
+            dist = float(s.get("distance") or 0.0)
+            iff = str(s.get("iff") or "").strip().lower()
+            is_closing = False
+            rate = 0.0
+
+            prev = self._samples.get(bid)
+            if prev is not None:
+                prev_dist, prev_ts = prev
+                dt = ts - prev_ts
+                if 0.5 <= dt <= 30.0:
+                    delta = prev_dist - dist
+                    rate = delta / dt
+                    if delta >= min_delta_m and rate >= closing_mps:
+                        is_closing = True
+            self._samples[bid] = (dist, ts)
+
+            if alert is not None:
+                continue
+            triggered = False
+            if iff == "unfriendly":
+                triggered = True
+            elif player_abort_m > 0 and 0 < dist < player_abort_m:
+                triggered = True
+            elif player_closing_m > 0 and 0 < dist < player_closing_m and is_closing:
+                triggered = True
+
+            if triggered:
+                pilot = str(s.get("pilot_name") or "").strip() or "unknown pilot"
+                tname = str(s.get("type_name") or "Ship").strip()
+                suffix = f" (closing {rate:.0f} m/s)" if is_closing else ""
+                alert = f"player_threat: {pilot} ({tname}, {bid}) at {dist:.0f} m{suffix}"
+
+        for bid in list(self._samples):
+            if bid not in seen:
+                del self._samples[bid]
+        return alert
+
+
 def stream_events(
     *,
     character: str | None = None,

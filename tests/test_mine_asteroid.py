@@ -376,3 +376,45 @@ def test_mine_loop_dry_spot_auto_sweeps_aim() -> None:
     assert aim_calls[0] == {"module_id": 101, "x": expected_x, "y": expected_y, "z": expected_z}
     assert res["abort_reason"] is None
     assert res["gained_qty"] == 5.0
+
+
+def test_has_hostile_threat_aborts_on_unknown_player_and_ignores_own_or_friendly() -> None:
+    safe_ships = {
+        "ships": [
+            {"ball_id": "1", "npc": False, "owner_name": "Pilot01", "speed": 0.0, "distance": 1500.0},
+            {"ball_id": "2", "npc": False, "iff": "friendly", "pilot_name": "Ally", "distance": 8000.0},
+            {"ball_id": "3", "npc": False, "owner_id": 0, "pilot_name": None, "iff": None, "distance": 12000.0},
+        ]
+    }
+    with mock.patch.object(mine_asteroid, "_c", return_value=safe_ships):
+        assert mine_asteroid._has_hostile_threat(character="Pilot01", program="ghost-reaper") is None
+
+    close_player = {
+        "ships": [
+            {"ball_id": "77", "npc": False, "owner_id": 0, "pilot_name": "Raider", "type_name": "Assembly", "distance": 55_000.0},
+        ]
+    }
+    with mock.patch.object(mine_asteroid, "_c", return_value=close_player):
+        reason = mine_asteroid._has_hostile_threat(character="Pilot01", program="ghost-reaper")
+    assert reason is not None
+    assert "Raider" in reason
+
+    tracker = mine_asteroid.PlayerApproachTracker()
+    far_1 = {"ships": [{"ball_id": "88", "npc": False, "owner_id": 0, "pilot_name": "Creeper", "type_name": "Assembly", "distance": 210_000.0}]}
+    far_2 = {"ships": [{"ball_id": "88", "npc": False, "owner_id": 0, "pilot_name": "Creeper", "type_name": "Assembly", "distance": 185_000.0}]}
+    with mock.patch.object(mine_asteroid, "_c", return_value=far_1), mock.patch.object(mine_asteroid.time, "monotonic", return_value=10.0):
+        assert mine_asteroid._has_hostile_threat(character="Pilot01", program="ghost-reaper", tracker=tracker) is None
+    with mock.patch.object(mine_asteroid, "_c", return_value=far_2), mock.patch.object(mine_asteroid.time, "monotonic", return_value=20.0):
+        reason2 = mine_asteroid._has_hostile_threat(character="Pilot01", program="ghost-reaper", tracker=tracker)
+    assert reason2 is not None
+    assert "Creeper" in reason2
+    assert "closing" in reason2
+
+
+def test_c_uses_active_ghost_session_when_present() -> None:
+    fake_session = mock.Mock()
+    fake_session.call.return_value = {"ok": True}
+    with mock.patch.object(mine_asteroid, "_ACTIVE_SESSION", fake_session):
+        res = mine_asteroid._c("list_ships", {"distance": 1000}, character="Pilot01", program="ghost-reaper")
+    assert res == {"ok": True}
+    fake_session.call.assert_called_once_with("list_ships", {"distance": 1000}, character="Pilot01", timeout=20.0)

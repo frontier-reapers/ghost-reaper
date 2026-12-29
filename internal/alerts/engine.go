@@ -25,7 +25,17 @@ const (
 	fuelClearHystDur     = 6 * time.Second
 	overloadClearHyst    = 6 * time.Second
 	eventLatchTTL        = 25 * time.Second
+	playerWarnRangeM     = 250000.0
+	playerCloseRangeM    = 60000.0
+	playerClosingRangeM  = 150000.0
+	playerClosingMinMPS  = 25.0
+	playerClosingMinDelt = 1000.0
 )
+
+type shipDistSample struct {
+	dist float64
+	at   time.Time
+}
 
 type steerStamp struct {
 	tier string
@@ -51,6 +61,7 @@ type charTracker struct {
 	hasPrevHull    bool
 	prevShipID     string
 	prevSystemID   string
+	prevShipDist   map[string]shipDistSample
 	acks           map[string]AckLease
 	lastSteered          map[string]steerStamp
 	lastSteerCompletedAt time.Time
@@ -133,9 +144,10 @@ func (e *Engine) getOrCreateLocked(charID, charName string) *charTracker {
 		charName:    charName,
 		active:      map[string]ActiveAlert{},
 		hotSince:    map[string]time.Time{},
-		clearSince:  map[string]time.Time{},
-		latched:     map[string]latchedEvent{},
-		acks:        map[string]AckLease{},
+		clearSince:   map[string]time.Time{},
+		latched:      map[string]latchedEvent{},
+		prevShipDist: map[string]shipDistSample{},
+		acks:         map[string]AckLease{},
 		lastSteered: map[string]steerStamp{},
 		autoSteer:   autoSteer,
 	}
@@ -313,6 +325,23 @@ func (e *Engine) HandleLiveEvent(charID, charName string, ev LiveEvent) {
 			at:     now,
 		}
 		delete(ct.clearSince, hazard)
+
+	case "game_message":
+		kind := strings.ToLower(strings.TrimSpace(strVal(ev.Payload["kind"])))
+		text := strings.TrimSpace(strVal(ev.Payload["text"]))
+		if kind == "combat" && strings.Contains(strings.ToLower(text), " from ") {
+			tier := TierRed
+			if !armed {
+				tier = TierBlack
+			}
+			ct.latched[HazardCombat] = latchedEvent{
+				tier:   tier,
+				title:  "Under Skill-Shot Fire",
+				detail: "Combat log: " + text,
+				at:     now,
+			}
+			delete(ct.clearSince, HazardCombat)
+		}
 	}
 
 	e.evaluateLocked(ct, snap, now, "event")
@@ -550,6 +579,7 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 			ct.hotSince = map[string]time.Time{}
 			ct.clearSince = map[string]time.Time{}
 			ct.latched = map[string]latchedEvent{}
+			ct.prevShipDist = map[string]shipDistSample{}
 		}
 		ct.prevShipID = shipID
 		ct.hasPrevHull = false
@@ -564,6 +594,7 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 		if ct.prevSystemID != "" {
 			delete(ct.latched, HazardStrain)
 			delete(ct.hotSince, HazardStrain)
+			ct.prevShipDist = map[string]shipDistSample{}
 		}
 		ct.prevSystemID = sysID
 	}
@@ -585,6 +616,7 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 		ct.hotSince = map[string]time.Time{}
 		ct.clearSince = map[string]time.Time{}
 		ct.latched = map[string]latchedEvent{}
+		ct.prevShipDist = map[string]shipDistSample{}
 		ct.hasPrevHull = false
 		ct.prevHullDamage = 0
 		return []candidateAlert{
@@ -627,7 +659,7 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 	corrCand := e.evalShellEffectLocked(ct, HazardCorruption, "Shell Corruption", "feralization", shell, vitality, now, source)
 
 	// 4. COMBAT
-	combatCand := e.evalCombatLocked(ct, shipID, vitals, shipsWrap, inSpace, armed, now, source)
+	combatCand := e.evalCombatLocked(ct, shipID, vitals, shipsWrap, inSpace, armed, isDisplacementShieldActive(snap), now, source)
 
 	// 5. FUEL
 	fuelCand := e.evalFuelLocked(ct, vitals, inSpace, now, source)
@@ -769,7 +801,63 @@ func (e *Engine) evalShellEffectLocked(ct *charTracker, hazard, label, effectKey
 	return cand
 }
 
-func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsWrap map[string]any, inSpace, armed bool, now time.Time, source string) candidateAlert {
+func isDisplacementShieldActive(snap map[string]any) bool {
+	if snap == nil {
+		return false
+	}
+	modsWrap, _ := snap["modules"].(map[string]any)
+	mods, _ := modsWrap["modules"].([]any)
+	for _, raw := range mods {
+		sm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if strings.Contains(strings.ToLower(strVal(sm["type_name"])), "displacement shield") {
+			if act, _ := sm["active"].(bool); act {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isUnknownPilotedPlayer(sm map[string]any, charID, charName string) bool {
+	if sm == nil {
+		return false
+	}
+	if npc, _ := sm["npc"].(bool); npc {
+		return false
+	}
+	if npc, _ := sm["is_npc"].(bool); npc {
+		return false
+	}
+	iff := strings.ToLower(strings.TrimSpace(strVal(sm["iff"])))
+	if iff == "friendly" {
+		return false
+	}
+	ownerID := strings.TrimSpace(strVal(sm["owner_id"]))
+	pilotID := strings.TrimSpace(strVal(sm["pilot_id"]))
+	ownerName := strings.TrimSpace(strVal(sm["owner_name"]))
+	pilotName := strings.TrimSpace(strVal(sm["pilot_name"]))
+
+	if charID != "" && charID != "0" && (ownerID == charID || pilotID == charID) {
+		return false
+	}
+	lowChar := strings.ToLower(strings.TrimSpace(charName))
+	if lowChar != "" && (strings.ToLower(ownerName) == lowChar || strings.ToLower(pilotName) == lowChar) {
+		return false
+	}
+	// Cycle 8 `list_ships` only populates `speed` for your own ships.
+	if sm["speed"] != nil && ownerID != "" && ownerID != "0" {
+		return false
+	}
+	if iff == "unfriendly" {
+		return true
+	}
+	return pilotName != "" || (pilotID != "" && pilotID != "0")
+}
+
+func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsWrap map[string]any, inSpace, armed, dsActive bool, now time.Time, source string) candidateAlert {
 	cand := candidateAlert{
 		hazard:    HazardCombat,
 		steerable: true,
@@ -786,6 +874,7 @@ func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsW
 		ct.prevShipID = shipID
 		ct.hasPrevHull = false
 		ct.prevHullDamage = 0
+		ct.prevShipDist = map[string]shipDistSample{}
 		delete(ct.latched, HazardCombat)
 	}
 	if hasHullDmg {
@@ -801,13 +890,20 @@ func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsW
 		return cand
 	}
 
+	if ct.prevShipDist == nil {
+		ct.prevShipDist = map[string]shipDistSample{}
+	}
+
 	var (
-		attackingCount int
-		targetingCount int
-		closeHostiles  int
-		heavyTargeting int
-		threatNames    []string
+		attackingCount    int
+		targetingCount    int
+		closeHostiles     int
+		heavyTargeting    int
+		playerDangerCount int
+		playerWarnCount   int
+		threatNames       []string
 	)
+	seenPlayers := map[string]bool{}
 	if shipsWrap != nil {
 		if list, ok := shipsWrap["ships"].([]any); ok {
 			for _, raw := range list {
@@ -824,6 +920,53 @@ func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsW
 				tname := strVal(sm["type_name"])
 				lowName := strings.ToLower(tname)
 				dist, hasDist := toFloat(sm["distance"])
+				iff := strings.ToLower(strings.TrimSpace(strVal(sm["iff"])))
+
+				if !att && !tgt && isUnknownPilotedPlayer(sm, ct.charID, ct.charName) {
+					bid := strings.TrimSpace(strVal(sm["ball_id"]))
+					closing := false
+					rate := 0.0
+					if bid != "" {
+						seenPlayers[bid] = true
+						if prev, ok := ct.prevShipDist[bid]; ok && hasDist {
+							dt := now.Sub(prev.at).Seconds()
+							if dt >= 0.5 && dt <= 30.0 {
+								delta := prev.dist - dist
+								rate = delta / dt
+								if delta >= playerClosingMinDelt && rate >= playerClosingMinMPS {
+									closing = true
+								}
+							}
+						}
+						if hasDist {
+							ct.prevShipDist[bid] = shipDistSample{dist: dist, at: now}
+						}
+					}
+					isDanger := (hasDist && dist < playerCloseRangeM) ||
+						(hasDist && dist < playerClosingRangeM && closing) ||
+						(iff == "unfriendly" && hasDist && dist < playerCloseRangeM)
+					isWarn := (hasDist && dist < playerWarnRangeM) || iff == "unfriendly"
+					if isDanger || isWarn {
+						if isDanger {
+							playerDangerCount++
+						} else {
+							playerWarnCount++
+						}
+						pilot := strings.TrimSpace(strVal(sm["pilot_name"]))
+						if pilot == "" {
+							pilot = "unknown"
+						}
+						if len(threatNames) < 3 {
+							lbl := fmt.Sprintf("PLAYER:%s (%.0fkm", pilot, dist/1000.0)
+							if closing {
+								lbl += fmt.Sprintf(", closing -%.0fm/s", rate)
+							}
+							lbl += ")"
+							threatNames = append(threatNames, lbl)
+						}
+					}
+					continue
+				}
 
 				isPassiveType := strings.Contains(lowName, "conservator drone miner") || strings.Contains(lowName, "frail mycena")
 				if !att && !tgt {
@@ -853,6 +996,11 @@ func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsW
 			}
 		}
 	}
+	for bid := range ct.prevShipDist {
+		if !seenPlayers[bid] {
+			delete(ct.prevShipDist, bid)
+		}
+	}
 
 	hullRatio := 1.0
 	if hullHP > 0 {
@@ -860,7 +1008,7 @@ func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsW
 	}
 
 	latched, hasLatched := ct.latched[HazardCombat]
-	underActiveThreat := attackingCount > 0 || targetingCount > 0 || closeHostiles > 0 || deltaHull > 0
+	underActiveThreat := attackingCount > 0 || targetingCount > 0 || closeHostiles > 0 || deltaHull > 0 || playerDangerCount > 0 || playerWarnCount > 0
 
 	switch {
 	case (hasLatched && latched.tier == TierBlack) ||
@@ -875,20 +1023,29 @@ func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsW
 		} else {
 			cand.title = "Critical Hull Under Fire"
 		}
-		cand.detail = formatCombatDetail(attackingCount, targetingCount, closeHostiles, deltaHull, hullHP-hullDmg, hullHP, armed, threatNames)
+		cand.detail = formatCombatDetail(attackingCount, targetingCount, closeHostiles+playerDangerCount+playerWarnCount, deltaHull, hullHP-hullDmg, hullHP, armed, threatNames)
 
 	case (hasLatched && latched.tier == TierRed) || attackingCount > 0 || deltaHull > 0:
 		cand.tier = TierRed
 		cand.title = "Under Hostile Fire"
-		cand.detail = formatCombatDetail(attackingCount, targetingCount, closeHostiles, deltaHull, hullHP-hullDmg, hullHP, armed, threatNames)
+		cand.detail = formatCombatDetail(attackingCount, targetingCount, closeHostiles+playerDangerCount+playerWarnCount, deltaHull, hullHP-hullDmg, hullHP, armed, threatNames)
 
-	case (hasLatched && latched.tier == TierYellow) || targetingCount > 0 || closeHostiles > 0:
+	case playerDangerCount > 0 && !dsActive:
+		cand.tier = TierRed
+		cand.title = "Player Closing In"
+		cand.detail = formatCombatDetail(attackingCount, targetingCount, closeHostiles+playerDangerCount+playerWarnCount, deltaHull, hullHP-hullDmg, hullHP, armed, threatNames)
+
+	case (hasLatched && latched.tier == TierYellow) || targetingCount > 0 || closeHostiles > 0 || (playerDangerCount > 0 && dsActive) || playerWarnCount > 0:
 		cand.tier = TierYellow
-		cand.title = "Hostile Contact Warning"
-		cand.detail = formatCombatDetail(attackingCount, targetingCount, closeHostiles, deltaHull, hullHP-hullDmg, hullHP, armed, threatNames)
+		if targetingCount == 0 && closeHostiles == 0 && (playerDangerCount > 0 || playerWarnCount > 0) {
+			cand.title = "Player Contact Warning"
+		} else {
+			cand.title = "Hostile Contact Warning"
+		}
+		cand.detail = formatCombatDetail(attackingCount, targetingCount, closeHostiles+playerDangerCount+playerWarnCount, deltaHull, hullHP-hullDmg, hullHP, armed, threatNames)
 	}
 
-	if cand.tier != TierNone && hasLatched && attackingCount == 0 && targetingCount == 0 && closeHostiles == 0 && deltaHull == 0 && latched.detail != "" {
+	if cand.tier != TierNone && hasLatched && attackingCount == 0 && targetingCount == 0 && closeHostiles == 0 && deltaHull == 0 && playerDangerCount == 0 && playerWarnCount == 0 && latched.detail != "" {
 		cand.detail += " (" + latched.detail + ")"
 	}
 	if underActiveThreat {

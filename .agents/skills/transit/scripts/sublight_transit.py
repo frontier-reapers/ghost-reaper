@@ -24,7 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 PILOT_SCRIPTS = REPO_ROOT / ".agents" / "skills" / "pilot" / "scripts"
 sys.path.insert(0, str(PILOT_SCRIPTS))
 
-from aoo import GameError, GhostSession, call, safe_stop  # noqa: E402
+from aoo import GameError, GhostSession, PlayerApproachTracker, call, safe_stop  # noqa: E402
 
 ZERO_INPUT: dict[str, float] = {
     "pitch": 0.0,
@@ -86,11 +86,26 @@ def _clear_cast_plot_if_suppressed(
     return False
 
 
-def _hostile_alert(*, character: str | None, program: str | None) -> str | None:
+def _hostile_alert(
+    *,
+    character: str | None,
+    program: str | None,
+    tracker: PlayerApproachTracker | None = None,
+    player_abort_m: float = 100_000.0,
+    player_closing_m: float = 250_000.0,
+) -> str | None:
     ships = _c("list_ships", character=character, program=program).get("ships", [])
     for s in ships:
         if s.get("attacking_me") or s.get("targeting_me"):
             return f"{s.get('type_name') or 'Ship'} ({s.get('ball_id')}) locking/attacking at {float(s.get('distance') or 0.0):.0f} m"
+    if player_abort_m > 0 or player_closing_m > 0:
+        active_tracker = tracker if tracker is not None else PlayerApproachTracker()
+        return active_tracker.check_ships(
+            ships,
+            character=character,
+            player_abort_m=player_abort_m,
+            player_closing_m=player_closing_m,
+        )
     return None
 
 
@@ -257,6 +272,7 @@ def _sublight_transit_impl(
     dist = init_dist
     status = "timeout"
     abort_reason: str | None = None
+    player_tracker = PlayerApproachTracker()
 
     print(
         f"[sublight] Starting transit dist={init_dist:.0f}m stop={stop_distance:.0f}m "
@@ -271,7 +287,7 @@ def _sublight_transit_impl(
             now = time.time()
 
             if not allow_hostiles:
-                alert = _hostile_alert(character=character, program=program)
+                alert = _hostile_alert(character=character, program=program, tracker=player_tracker)
                 if alert:
                     status = "hostile_abort"
                     abort_reason = alert

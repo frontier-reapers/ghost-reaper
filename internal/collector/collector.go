@@ -359,6 +359,7 @@ type Collector struct {
 	pairingInFlight     map[string]bool
 	statsSurveyedSystem map[string]string
 	lastIntelScan       map[string]time.Time
+	lastObjectWake      map[string]time.Time
 	eventStreams        map[string]eventStreamEntry
 	resolvedPrograms    map[string]string
 	charCache           map[string]*charTelemetryCache
@@ -413,6 +414,7 @@ func New(
 		pairingInFlight:     map[string]bool{},
 		statsSurveyedSystem: map[string]string{},
 		lastIntelScan:       map[string]time.Time{},
+		lastObjectWake:      map[string]time.Time{},
 		eventStreams:        map[string]eventStreamEntry{},
 		resolvedPrograms:    map[string]string{},
 		charCache:           map[string]*charTelemetryCache{},

@@ -33,6 +33,8 @@ var monitoredGameEvents = []string{
 	"industry_job_ready",
 	"module_empty",
 	"warp_finished",
+	"game_message",
+	"object_added",
 }
 
 func isAlertGameEvent(evName string) bool {
@@ -46,14 +48,67 @@ func isAlertGameEvent(evName string) bool {
 		"status_effect_triggered",
 		"status_effect_disarmed",
 		"shell_injured",
-		"jumped":
+		"jumped",
+		"game_message":
 		return true
 	default:
 		return false
 	}
 }
 
-func (c *Collector) handleLiveEventInvalidation(charID, evName string) {
+const objectAddedWakeDebounce = 1500 * time.Millisecond
+
+func shouldWakeOnObjectAdded(payload map[string]any) bool {
+	if payload == nil {
+		return false
+	}
+	catName := strings.ToLower(strings.TrimSpace(strValAny(payload["category_name"])))
+	grpName := strings.ToLower(strings.TrimSpace(strValAny(payload["group_name"])))
+	typeName := strings.ToLower(strings.TrimSpace(strValAny(payload["type_name"])))
+	pilotName := strings.TrimSpace(strValAny(payload["pilot_name"]))
+	catID := intValAny(payload["category_id"])
+
+	combined := catName + " " + grpName + " " + typeName
+	for _, skip := range []string{
+		"asteroid", "ore", "regolith", "wreck", "debris", "container",
+		"celestial", "commodity", "material", "charge", "cloud", "anomaly",
+	} {
+		if strings.Contains(combined, skip) {
+			return false
+		}
+	}
+	if catName == "ship" || catName == "entity" || catID == 6 || catID == 11 {
+		return true
+	}
+	if strings.Contains(typeName, "assembly") || pilotName != "" {
+		return true
+	}
+	// Unresolved new object with no category/group/type metadata yet: wake to inspect.
+	return catName == "" && grpName == "" && typeName == ""
+}
+
+func strValAny(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func intValAny(v any) int64 {
+	switch n := v.(type) {
+	case json.Number:
+		i, _ := n.Int64()
+		return i
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case float64:
+		return int64(n)
+	default:
+		return 0
+	}
+}
+
+func (c *Collector) handleLiveEventInvalidation(charID, evName string, payload map[string]any) {
 	switch evName {
 	case "jumped":
 		c.invalidateTiers(charID, "system", "my_structures", "objectives")
@@ -67,6 +122,26 @@ func (c *Collector) handleLiveEventInvalidation(charID, evName string) {
 		c.invalidateTiers(charID, "cast", "ship")
 	case "ship_lost", "death_screen", "respawn_map":
 		c.invalidateTiers(charID, "modules", "sections", "cargo", "view", "respawn", "dock")
+	case "object_added":
+		if !shouldWakeOnObjectAdded(payload) {
+			return
+		}
+		nowFn := c.now
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		now := nowFn()
+		c.mu.Lock()
+		if c.lastObjectWake == nil {
+			c.lastObjectWake = map[string]time.Time{}
+		}
+		if prev, ok := c.lastObjectWake[charID]; ok && now.Sub(prev) < objectAddedWakeDebounce {
+			c.mu.Unlock()
+			return
+		}
+		c.lastObjectWake[charID] = now
+		c.mu.Unlock()
+		c.signalWake(true)
 	}
 }
 
@@ -346,7 +421,7 @@ func (c *Collector) streamEventsOnce(ctx context.Context, charID, charName, prog
 			continue
 		}
 		receivedEvent = true
-		c.handleLiveEventInvalidation(charID, ev.Event)
+		c.handleLiveEventInvalidation(charID, ev.Event, ev.Payload)
 		if isAlertGameEvent(ev.Event) {
 			c.mu.Lock()
 			cb := c.onAlertEvent

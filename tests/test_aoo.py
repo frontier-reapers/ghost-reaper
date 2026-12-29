@@ -372,3 +372,72 @@ def test_refuel_from_cargo_chunks_integer_amounts_and_skips_fractional() -> None
         {"item_id": 2, "amount": 150},
         {"item_id": 3, "amount": 100},
     ]
+
+
+def test_is_unknown_piloted_player_filters_correctly() -> None:
+    assert aoo.is_unknown_piloted_player(
+        {"ball_id": "1", "npc": True, "pilot_name": "Ostler"}, character="Pilot01"
+    ) is False
+    assert aoo.is_unknown_piloted_player(
+        {"ball_id": "2", "npc": False, "owner_name": "Pilot01", "pilot_name": "Pilot01", "speed": 0.0},
+        character="Pilot01",
+    ) is False
+    assert aoo.is_unknown_piloted_player(
+        {"ball_id": "3", "npc": False, "owner_id": 101, "pilot_id": 0, "speed": 0.0},
+        self_owner_id=101,
+    ) is False
+    assert aoo.is_unknown_piloted_player(
+        {"ball_id": "4", "npc": False, "iff": "friendly", "pilot_name": "Ally"},
+        character="Pilot01",
+    ) is False
+    # Empty unpiloted assembly (depot/wreck) must not false-positive
+    assert aoo.is_unknown_piloted_player(
+        {"ball_id": "5", "npc": False, "owner_id": 0, "pilot_id": None, "pilot_name": None, "iff": None},
+        character="Pilot01",
+    ) is False
+    # Unknown piloted player ship
+    assert aoo.is_unknown_piloted_player(
+        {"ball_id": "6", "npc": False, "owner_id": 0, "owner_name": "", "pilot_id": 999, "pilot_name": "Raider", "speed": None, "iff": None},
+        character="Pilot01",
+    ) is True
+    # Unfriendly IFF triggers even without pilot_name
+    assert aoo.is_unknown_piloted_player(
+        {"ball_id": "7", "npc": False, "owner_id": 0, "pilot_name": "", "iff": "unfriendly"},
+        character="Pilot01",
+    ) is True
+
+
+def test_player_approach_tracker_distance_and_closing() -> None:
+    tracker = aoo.PlayerApproachTracker()
+    # Own parked assembly + friendly + empty ignored
+    ships_safe = [
+        {"ball_id": "1", "npc": False, "owner_name": "Pilot01", "pilot_name": "", "speed": 0.0, "distance": 1200.0},
+        {"ball_id": "2", "npc": False, "iff": "friendly", "pilot_name": "Ally", "distance": 5000.0},
+        {"ball_id": "3", "npc": False, "owner_id": 0, "pilot_name": None, "iff": None, "distance": 8000.0},
+    ]
+    assert tracker.check_ships(ships_safe, character="Pilot01", now=100.0) is None
+
+    # Distant stationary player at 200 km does not trigger
+    distant = [{"ball_id": "9", "npc": False, "owner_id": 0, "pilot_name": "Stalker", "type_name": "Assembly", "distance": 200_000.0}]
+    assert tracker.check_ships(distant, character="Pilot01", now=100.0) is None
+    assert tracker.check_ships(distant, character="Pilot01", now=110.0) is None
+
+    # Closing from 200 km -> 180 km in 10 s (2000 m/s) triggers
+    closing = [{"ball_id": "9", "npc": False, "owner_id": 0, "pilot_name": "Stalker", "type_name": "Assembly", "distance": 180_000.0}]
+    alert = tracker.check_ships(closing, character="Pilot01", now=120.0)
+    assert alert is not None
+    assert "Stalker" in alert
+    assert "closing" in alert
+
+    # First-sight player within < 100 km triggers immediately
+    t2 = aoo.PlayerApproachTracker()
+    close_ship = [{"ball_id": "10", "npc": False, "owner_id": 0, "pilot_name": "Hunter", "type_name": "Assembly", "distance": 45_000.0}]
+    alert2 = t2.check_ships(close_ship, character="Pilot01", now=200.0)
+    assert alert2 is not None
+    assert "Hunter" in alert2
+    assert "45000 m" in alert2
+
+    # Unfriendly IFF triggers even past 250 km
+    t3 = aoo.PlayerApproachTracker()
+    unfriendly = [{"ball_id": "11", "npc": False, "owner_id": 0, "pilot_name": "Hostile", "iff": "unfriendly", "distance": 320_000.0}]
+    assert t3.check_ships(unfriendly, character="Pilot01", now=300.0) is not None

@@ -887,3 +887,113 @@ func TestBuildSteeringPromptUsesHazardAllForCompoundAlerts(t *testing.T) {
 		t.Fatalf("did not expect --hazard all when only one alert is unacked, got:\n%s", single)
 	}
 }
+
+func TestPlayerDetectionClosingShieldCapAndIgnoredContacts(t *testing.T) {
+	now := time.Date(2026, 12, 29, 19, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineConfig{NowFn: func() time.Time { return now }})
+
+	// Own parked assembly, friendly IFF, and empty unpiloted assembly must NOT alert.
+	snap := baseSnapshot("ship-1", 100, 200, 500, 0, false)
+	snap["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "1", "npc": false, "owner_id": "101", "owner_name": "Pilot01", "speed": 0.0, "distance": 1200.0},
+			map[string]any{"ball_id": "2", "npc": false, "iff": "friendly", "pilot_name": "Ally", "distance": 8000.0},
+			map[string]any{"ball_id": "3", "npc": false, "owner_id": "0", "pilot_name": "", "iff": "", "distance": 12000.0},
+		},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	st, _ := eng.GetState("101")
+	if len(st.Alerts) != 0 {
+		t.Fatalf("expected zero alerts for own/friendly/empty ships, got %+v", st.Alerts)
+	}
+
+	// Stationary unknown piloted player at 180 km -> Yellow Player Contact Warning.
+	snapWarn := baseSnapshot("ship-1", 100, 200, 500, 0, false)
+	snapWarn["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "77", "npc": false, "owner_id": "0", "pilot_name": "Raider", "distance": 180000.0},
+		},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snapWarn)
+	st, _ = eng.GetState("101")
+	if st.HighestTier != TierYellow || len(st.Alerts) != 1 || st.Alerts[0].Title != "Player Contact Warning" {
+		t.Fatalf("expected Yellow Player Contact Warning at 180 km, got %+v", st)
+	}
+
+	// Closing 140 km -> 120 km in 10 s -> Red Player Closing In.
+	now = now.Add(5 * time.Second)
+	snapC1 := baseSnapshot("ship-1", 100, 200, 500, 0, false)
+	snapC1["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "77", "npc": false, "owner_id": "0", "pilot_name": "Raider", "distance": 140000.0},
+		},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snapC1)
+	now = now.Add(10 * time.Second)
+	snapC2 := baseSnapshot("ship-1", 100, 200, 500, 0, false)
+	snapC2["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "77", "npc": false, "owner_id": "0", "pilot_name": "Raider", "distance": 120000.0},
+		},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snapC2)
+	st, _ = eng.GetState("101")
+	if st.HighestTier != TierRed || st.Alerts[0].Title != "Player Closing In" {
+		t.Fatalf("expected Red Player Closing In when closing 140->120 km, got %+v", st)
+	}
+
+	// Player at 45 km while Displacement Shield is active -> capped at Yellow.
+	now = now.Add(15 * time.Second)
+	snapDS := baseSnapshot("ship-1", 100, 200, 500, 0, false)
+	snapDS["modules"].(map[string]any)["modules"] = append(
+		snapDS["modules"].(map[string]any)["modules"].([]any),
+		map[string]any{"module_id": "9", "type_name": "Displacement Shield", "online": true, "active": true},
+	)
+	snapDS["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "88", "npc": false, "owner_id": "0", "pilot_name": "Scout", "distance": 45000.0},
+		},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snapDS)
+	st, _ = eng.GetState("101")
+	if st.HighestTier != TierYellow || st.Alerts[0].Title != "Player Contact Warning" {
+		t.Fatalf("expected DS active to cap 45 km player alert at Yellow, got %+v", st)
+	}
+}
+
+func TestSkillShotGameMessageCombatEvent(t *testing.T) {
+	now := time.Date(2026, 12, 29, 19, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineConfig{NowFn: func() time.Time { return now }})
+
+	// Unarmed -> Black
+	eng.HandleSnapshot("101", "Pilot01", baseSnapshot("ship-1", 100, 200, 500, 0, false))
+	eng.HandleLiveEvent("101", "Pilot01", LiveEvent{
+		Event: "game_message",
+		Payload: map[string]any{
+			"kind": "combat",
+			"text": "383 from Raider [CORP] - Stuttergun - Hits",
+		},
+	})
+	st, _ := eng.GetState("101")
+	if st.HighestTier != TierBlack || len(st.Alerts) != 1 || st.Alerts[0].Hazard != HazardCombat {
+		t.Fatalf("expected Black Combat alert for unarmed skill-shot hit, got %+v", st)
+	}
+	if !strings.Contains(st.Alerts[0].Detail, "383 from Raider [CORP] - Stuttergun - Hits") {
+		t.Fatalf("expected combat log text in detail, got %q", st.Alerts[0].Detail)
+	}
+
+	// Armed -> Red
+	eng2 := NewEngine(EngineConfig{NowFn: func() time.Time { return now }})
+	eng2.HandleSnapshot("102", "Pilot02", baseSnapshot("ship-2", 100, 200, 500, 0, true))
+	eng2.HandleLiveEvent("102", "Pilot02", LiveEvent{
+		Event: "game_message",
+		Payload: map[string]any{
+			"kind": "combat",
+			"text": "383 from Raider [CORP] - Stuttergun - Hits",
+		},
+	})
+	st2, _ := eng2.GetState("102")
+	if st2.HighestTier != TierRed || len(st2.Alerts) != 1 || st2.Alerts[0].Hazard != HazardCombat {
+		t.Fatalf("expected Red Combat alert for armed skill-shot hit, got %+v", st2)
+	}
+}
