@@ -17,11 +17,11 @@ import (
 	"sync"
 	"time"
 
+	"ghost-reaper/internal/alerts"
+	"ghost-reaper/internal/db"
 	"github.com/frontier-reapers/go-ghostprotocol"
 	"github.com/frontier-reapers/go-ghostprotocol/procutil"
 	"github.com/frontier-reapers/go-ghostprotocol/procwatch"
-	"ghost-reaper/internal/alerts"
-	"ghost-reaper/internal/db"
 )
 
 const (
@@ -127,7 +127,12 @@ func ResolveCLI(serverName string) string {
 
 // ResolveCLIInfo locates the Ghost Protocol / ARMY OF ONE binary and reports server/existence metadata.
 func ResolveCLIInfo(serverName string) ResolvedCLI {
-	res := ghostprotocol.ResolveCLIWithEnv("", serverName, procwatch.NewOSChecker())
+	return ResolveCLIInfoForPath("", serverName)
+}
+
+// ResolveCLIInfoForPath also populates Wine metadata for explicit --cli paths.
+func ResolveCLIInfoForPath(cliPath, serverName string) ResolvedCLI {
+	res := ghostprotocol.ResolveCLIWithEnv(cliPath, serverName, procwatch.NewOSChecker())
 	if !res.Exists && !res.Explicit {
 		requested := res.RequestedServer
 		if requested == "" {
@@ -144,7 +149,9 @@ func ResolveCLIInfo(serverName string) ResolvedCLI {
 			return err == nil && info.Mode().IsRegular()
 		}
 		if regRes, ok := resolveCLIFromRegistry(runtime.GOOS, os.Getenv, isFile, requested); ok {
-			return regRes
+			resolved := ghostprotocol.ResolveCLI(regRes.Path, requested)
+			resolved.Explicit = false
+			return resolved
 		}
 	}
 	return res
@@ -362,6 +369,7 @@ type Collector struct {
 	onAlertSnapshot     func(charID, charName string, snapshot map[string]any)
 	onAlertEvent        func(charID, charName string, ev alerts.LiveEvent)
 	procChecker         procwatch.Checker
+	resolveCLI          func(server string) (ResolvedCLI, bool)
 	onCLIDetected       func(eveServer, cliPath string)
 	eventCmdFn          func(ctx context.Context, charName, program string, events []string) *exec.Cmd
 	listClientsFn       func() ([]map[string]any, error)
@@ -436,8 +444,15 @@ func (c *Collector) SetProcChecker(proc procwatch.Checker) {
 	c.mu.Unlock()
 }
 
-// SetOnCLIDetected registers a callback invoked when ensureCLIPath discovers a
-// sibling Ghost Protocol CLI next to a running EVE Frontier client process.
+// SetCLIResolver installs the application's lazy CLI resolver, including any
+// platform-specific launcher setup. Without one, discover a running client's sibling CLI.
+func (c *Collector) SetCLIResolver(resolve func(server string) (ResolvedCLI, bool)) {
+	c.mu.Lock()
+	c.resolveCLI = resolve
+	c.mu.Unlock()
+}
+
+// SetOnCLIDetected registers a callback invoked when ensureCLIPath discovers a CLI.
 func (c *Collector) SetOnCLIDetected(fn func(eveServer, cliPath string)) {
 	c.mu.Lock()
 	c.onCLIDetected = fn
@@ -448,6 +463,7 @@ func (c *Collector) ensureCLIPath() string {
 	c.mu.Lock()
 	cur := strings.TrimSpace(c.cliPath)
 	proc := c.procChecker
+	resolve := c.resolveCLI
 	srv := c.server
 	c.mu.Unlock()
 
@@ -456,25 +472,35 @@ func (c *Collector) ensureCLIPath() string {
 			return cur
 		}
 	}
-	if det, ok := proc.(procwatch.ClientDetector); ok {
+	var resolved ResolvedCLI
+	var found bool
+	if resolve != nil {
+		resolved, found = resolve(srv)
+	} else if det, ok := proc.(procwatch.ClientDetector); ok {
 		if running, exePath := det.DetectClient(); running && exePath != "" {
-			if resolved, found := ResolveCLIFromClientExe(exePath, srv); found && resolved.Path != "" {
-				c.mu.Lock()
-				c.cliPath = resolved.Path
-				if resolved.Server != "" {
-					c.server = resolved.Server
-				}
-				cb := c.onCLIDetected
-				detectedSrv := c.server
-				c.mu.Unlock()
-				if cb != nil {
-					cb(detectedSrv, resolved.Path)
-				}
-				return resolved.Path
-			}
+			resolved, found = ResolveCLIFromClientExe(exePath, srv)
 		}
 	}
-	return cur
+	if !found || resolved.Path == "" {
+		return cur
+	}
+	c.mu.Lock()
+	if c.cliPath != cur && c.cliPath != "" {
+		path := c.cliPath
+		c.mu.Unlock()
+		return path
+	}
+	c.cliPath = resolved.Path
+	if resolved.Server != "" {
+		c.server = resolved.Server
+	}
+	cb := c.onCLIDetected
+	detectedSrv := c.server
+	c.mu.Unlock()
+	if cb != nil {
+		cb(detectedSrv, resolved.Path)
+	}
+	return resolved.Path
 }
 
 // SetAlertHooks registers callbacks invoked on every collected snapshot and real-time game event.

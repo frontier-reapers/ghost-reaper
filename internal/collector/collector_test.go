@@ -739,6 +739,39 @@ func (s stubClientDetector) DetectClient() (bool, string) {
 	return s.running, s.exePath
 }
 
+func TestLazyCLIResolverPublishesPreparedLauncher(t *testing.T) {
+	launcher := filepath.Join(t.TempDir(), "launcher")
+	if err := os.WriteFile(launcher, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := New(nil, "", "", time.Second, nil)
+	c.SetServer("stillness")
+	calls := 0
+	c.SetCLIResolver(func(server string) (ResolvedCLI, bool) {
+		calls++
+		if server != "stillness" {
+			t.Fatalf("requested server = %q", server)
+		}
+		return ResolvedCLI{Path: launcher, Server: "liminality", Exists: true}, calls > 1
+	})
+	published := false
+	c.SetOnCLIDetected(func(server, path string) {
+		published = true
+		if server != "liminality" || path != launcher {
+			t.Errorf("published server and launcher = %q and %q", server, path)
+		}
+	})
+	if c.ensureCLIPath() != "" || published {
+		t.Fatal("published a CLI before one was found")
+	}
+	if c.ensureCLIPath() != launcher || !published || c.CLIPath() != launcher {
+		t.Fatal("prepared launcher was not adopted and published")
+	}
+	if c.ensureCLIPath() != launcher || calls != 2 {
+		t.Fatal("existing launcher was not reused")
+	}
+}
+
 func TestResolveCLIFromClientExeAndDynamicDetection(t *testing.T) {
 	binDir := filepath.Join(t.TempDir(), "Custom", "EVE Frontier", "liminality", "bin64")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {

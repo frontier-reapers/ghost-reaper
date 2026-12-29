@@ -92,12 +92,15 @@ gh attestation verify ./ghost-reaper-windows-amd64.exe --repo Scetrov/ghost-reap
 - **Windows:** Double-click `ghost-reaper-windows-amd64.exe` (if SmartScreen prompts for an unsigned binary, verify hashes/provenance first, then click **More info → Run anyway**).
 - **macOS / Linux:**
   ```bash
-  chmod +x ./ghost-reaper-darwin-amd64   # or ./ghost-reaper-linux-amd64
-  ./ghost-reaper-darwin-amd64
+  binary=./ghost-reaper-darwin-amd64   # use ./ghost-reaper-linux-amd64 on Linux
+  chmod +x "$binary"
+  "$binary"
   ```
   *(On macOS, Gatekeeper will prompt for unsigned binaries under **System Settings → Privacy & Security**.)*
 
 Ghost Reaper starts at **http://127.0.0.1:8787**, opens your browser, and adds a tray/menu bar icon (**Open Dashboard**, **Poll Telemetry Now**, **Quit**). It defaults to `stillness` (falling back to `liminality` if `stillness` has no CLI installed); if you play on the `liminality` test server, launch with `--server liminality` (or set `EVE_FRONTIER_SERVER=liminality` / `--cli` / `GHOSTPROTOCOL_CLI` / `ARMYOFONE_CLI`). Ghost Reaper automatically propagates the active server and resolved CLI path (`EVE_FRONTIER_SERVER`, `GHOSTPROTOCOL_CLI`, `ARMYOFONE_CLI`) to all Agent Runner subprocesses and exposes them on `/api/overview`.
+
+**Linux (Wine / Proton):** Run Ghost Reaper as the same Linux user as EVE Frontier. It locates the Windows CLI and uses the running game’s Wine/Proton runtime and prefix, including for managed MCP and Agent Runner commands. You normally don’t need a wrapper or `WINEPREFIX`. For a custom installation, `--cli /path/to/ghostprotocol.exe` overrides the binary, and `GHOSTPROTOCOL_WINE=/path/to/wine` overrides the Wine executable. `/api/overview` reports the managed launcher path while the dashboard is running.
 
 ### Step 5 — Pair Your Characters
 

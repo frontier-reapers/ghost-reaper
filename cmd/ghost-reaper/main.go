@@ -57,6 +57,8 @@ func main() {
 			os.Exit(runBackup(os.Args[2:]))
 		case "serve":
 			os.Exit(runServe(os.Args[2:]))
+		case "_wine-cli":
+			os.Exit(runWineCLI(os.Args[2:], os.Stderr))
 		}
 	}
 	os.Exit(runServe(os.Args[1:]))
@@ -172,22 +174,20 @@ func runServe(args []string) int {
 	defer store.Close()
 
 	broker := server.NewBroker()
-	resolvedCLI := strings.TrimSpace(*cliPath)
-	var cliInfo collector.ResolvedCLI
-	if resolvedCLI == "" {
-		cliInfo = collector.ResolveCLIInfo(*eveServer)
-		resolvedCLI = cliInfo.Path
-	} else {
-		cliInfo = collector.ResolvedCLI{
-			Path:            resolvedCLI,
-			Server:          collector.InferServerFromCLIPath(resolvedCLI, *eveServer),
-			RequestedServer: strings.ToLower(strings.TrimSpace(*eveServer)),
-			Explicit:        true,
+	launchCLI, cleanupLaunchers := newWineLauncher()
+	defer cleanupLaunchers()
+	resolveCLI := func(server string) collector.ResolvedCLI {
+		info := collector.ResolveCLIInfoForPath(*cliPath, server)
+		path, err := launchCLI(info)
+		if err != nil {
+			log.Printf("prepare Ghost Protocol Wine launcher: %v", err)
+			info.Exists = false
 		}
-		if st, statErr := os.Stat(resolvedCLI); statErr == nil && !st.IsDir() {
-			cliInfo.Exists = true
-		}
+		info.Path = path
+		return info
 	}
+	cliInfo := resolveCLI(*eveServer)
+	resolvedCLI := cliInfo.Path
 	effectiveServer := cliInfo.Server
 	if effectiveServer == "" {
 		effectiveServer = defaultEVEServer()
@@ -212,6 +212,10 @@ func runServe(args []string) int {
 		)
 		col.SetServer(effectiveServer)
 		col.SetTransportMode(*collectorTransport)
+		col.SetCLIResolver(func(server string) (collector.ResolvedCLI, bool) {
+			info := resolveCLI(server)
+			return info, info.Exists
+		})
 	}
 
 	defaultCwd, _ := os.Getwd()
@@ -224,7 +228,14 @@ func runServe(args []string) int {
 		DB:           store,
 		Publish:      broker.Publish,
 		HasActiveRun: runnerMgr.ActiveRunForCharacter,
-		Reflex:       reflexRunner.Run,
+		Reflex: func(ctx context.Context, req alerts.ReflexRequest) alerts.ReflexResult {
+			if col != nil {
+				if path := col.CLIPath(); path != resolvedCLI {
+					return alerts.NewDefaultReflexRunner(path, effectiveProgram, defaultCwd).Run(ctx, req)
+				}
+			}
+			return reflexRunner.Run(ctx, req)
+		},
 		Steer: func(req alerts.SteerDispatch) error {
 			_, err := runnerMgr.SteerCharacter(runner.SteerRequest{
 				CharacterName: req.CharacterName,
@@ -238,18 +249,6 @@ func runServe(args []string) int {
 	})
 	if col != nil {
 		col.SetAlertHooks(alertEngine.HandleSnapshot, alertEngine.HandleLiveEvent)
-		col.SetOnCLIDetected(func(detectedSrv, detectedPath string) {
-			if strings.TrimSpace(detectedPath) == "" {
-				return
-			}
-			srvToUse := effectiveServer
-			if strings.TrimSpace(detectedSrv) != "" {
-				srvToUse = detectedSrv
-			}
-			runnerMgr.SetExtraEnv(buildRunnerEVEEnv(srvToUse, detectedPath, effectiveProgram, true))
-		})
-		col.Start()
-		defer col.Stop()
 		runnerMgr.SetClientConnectedCheck(func(charName string) bool {
 			chars, err := store.ListCharacters()
 			if err != nil {
@@ -300,12 +299,12 @@ func runServe(args []string) int {
 			activeCLI = resolvedCLI
 		}
 		if activeCLI == "" {
-			info := collector.ResolveCLIInfo(effectiveServer)
+			info := resolveCLI(effectiveServer)
 			if info.Exists {
 				activeCLI = info.Path
 			}
 		}
-		return buildEffectiveMCPServers(store, col, activeCLI, effectiveServer, effectiveProgram, charName)
+		return buildEffectiveMCPServers(store, col, activeCLI, collector.InferServerFromCLIPath(activeCLI, effectiveServer), effectiveProgram, charName)
 	})
 
 	upd := updater.New(updater.Config{
@@ -342,10 +341,8 @@ func runServe(args []string) int {
 			srv.SetEVEProgram(effectiveProgram, true)
 			runnerMgr.SetExtraEnv(buildRunnerEVEEnv(srvToUse, detectedPath, effectiveProgram, true))
 		})
-		if curCLI := strings.TrimSpace(col.CLIPath()); curCLI != "" && curCLI != resolvedCLI {
-			srv.SetEVEConfig(collector.InferServerFromCLIPath(curCLI, effectiveServer), curCLI)
-			srv.SetEVEProgram(effectiveProgram, true)
-		}
+		col.Start()
+		defer col.Stop()
 	}
 	cleanHost := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(*host), "["), "]")
 	addr := net.JoinHostPort(cleanHost, strconv.Itoa(*port))
