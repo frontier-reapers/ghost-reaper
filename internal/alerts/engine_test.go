@@ -546,3 +546,344 @@ func TestCombatLiveEventDetailSurfaced(t *testing.T) {
 		t.Fatalf("expected live event detail in combat alert, got %q", st.Alerts[0].Detail)
 	}
 }
+
+func TestCompoundOutOfPhasePingPongSuppressedAndReflexScoped(t *testing.T) {
+	var (
+		clockMu sync.Mutex
+		now     = time.Date(2026, 12, 29, 13, 54, 0, 0, time.UTC)
+	)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	var (
+		mu         sync.Mutex
+		steers     []SteerDispatch
+		reflexReqs []ReflexRequest
+		steerDone  = make(chan int, 10)
+	)
+
+	eng := NewEngine(EngineConfig{
+		NowFn:        getNow,
+		HasActiveRun: func(charName string) bool { return true },
+		Reflex: func(ctx context.Context, req ReflexRequest) ReflexResult {
+			mu.Lock()
+			reflexReqs = append(reflexReqs, req)
+			mu.Unlock()
+			advance(15 * time.Second)
+			return ReflexResult{Ran: true, Outcome: "executed", Summary: "No thermal salve found in cargo"}
+		},
+		Steer: func(req SteerDispatch) error {
+			if req.RunReflex != nil {
+				_, _ = req.RunReflex(context.Background())
+			}
+			mu.Lock()
+			steers = append(steers, req)
+			n := len(steers)
+			mu.Unlock()
+			steerDone <- n
+			return nil
+		},
+	})
+
+	waitSteer := func(want int) {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			mu.Lock()
+			got := len(steers)
+			mu.Unlock()
+			if got >= want {
+				// Allow defer to record completedAt and clear inFlightSteer.
+				waitInFlight := time.Now().Add(2 * time.Second)
+				for time.Now().Before(waitInFlight) {
+					eng.mu.Lock()
+					busy := eng.chars["101"].inFlightSteer
+					eng.mu.Unlock()
+					if !busy {
+						return
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				t.Fatalf("timed out waiting for inFlightSteer=false after steer %d", want)
+			}
+			select {
+			case <-steerDone:
+			case <-deadline:
+				t.Fatalf("timed out waiting for steer #%d (got %d)", want, got)
+			}
+		}
+	}
+
+	// t=0: combat(yellow) triggers steer #1.
+	snap := baseSnapshot("ship-1", 679, 250, 500, 0, false)
+	snap["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "1", "type_name": "Quarrier", "npc": true, "distance": 5000.0},
+		},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	waitSteer(1)
+
+	// t=31s: heat escalates to black while combat(yellow) is active; reflex advances clock 15s to t=46s.
+	advance(31 * time.Second)
+	snap["temperature"] = map[string]any{"external": 679.0, "internal": 620.0, "overheat_at": 500.0}
+	snap["shell"].(map[string]any)["effects"] = []any{
+		map[string]any{"key": "heat", "armed": true, "triggered": true, "immune": false, "grace": 1.0},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	waitSteer(2)
+
+	// Reflex must ONLY receive the newly eligible heat(black), NOT combat(yellow).
+	mu.Lock()
+	if len(reflexReqs) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 reflex call, got %d", len(reflexReqs))
+	}
+	if reflexReqs[0].HighestTier != TierBlack || len(reflexReqs[0].Alerts) != 1 || reflexReqs[0].Alerts[0].Hazard != HazardHeat {
+		mu.Unlock()
+		t.Fatalf("expected reflex scoped to heat(black) only, got %+v", reflexReqs[0])
+	}
+	mu.Unlock()
+
+	// Debounce for BOTH combat and heat was refreshed to completedAt (t=46s).
+	// Polls at t=46s, t=60s, and t=100s must NOT re-trigger.
+	for _, delta := range []time.Duration{0, 14 * time.Second, 40 * time.Second} {
+		advance(delta)
+		eng.HandleSnapshot("101", "Pilot01", snap)
+		time.Sleep(25 * time.Millisecond)
+		mu.Lock()
+		n := len(steers)
+		mu.Unlock()
+		if n != 2 {
+			t.Fatalf("expected no ping-pong steer at %v, got %d steers", getNow(), n)
+		}
+	}
+
+	// At t=122s (46s + 76s > 75s debounce), re-steer is allowed again.
+	advance(22 * time.Second)
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	waitSteer(3)
+}
+
+func TestPostSteerSettlingWindowHoldsYellowAllowsRedEscalation(t *testing.T) {
+	var (
+		clockMu sync.Mutex
+		now     = time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	var (
+		mu     sync.Mutex
+		steers []SteerDispatch
+	)
+	eng := NewEngine(EngineConfig{
+		NowFn:        getNow,
+		HasActiveRun: func(charName string) bool { return true },
+		Steer: func(req SteerDispatch) error {
+			mu.Lock()
+			steers = append(steers, req)
+			mu.Unlock()
+			return nil
+		},
+	})
+
+	waitSteer := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			n := len(steers)
+			mu.Unlock()
+			eng.mu.Lock()
+			busy := eng.chars["101"] != nil && eng.chars["101"].inFlightSteer
+			eng.mu.Unlock()
+			if n >= want && !busy {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for steer #%d", want)
+	}
+
+	// t=0: combat(yellow) steers and completes.
+	snap := baseSnapshot("ship-1", 100, 200, 500, 0, false)
+	snap["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "1", "type_name": "Quarrier", "npc": true, "distance": 5000.0},
+		},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	waitSteer(1)
+
+	// t=10s (< 20s settling window): new Yellow strain must be held back.
+	advance(10 * time.Second)
+	snap["shell"].(map[string]any)["effects"] = []any{
+		map[string]any{"key": "temporal_drift", "armed": true, "triggered": false, "immune": false, "grace": 0.20},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	if len(steers) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected yellow strain held back by settling window at t=10s, got %d steers", len(steers))
+	}
+	mu.Unlock()
+
+	// t=21s (>= 20s settling window): yellow strain now steers.
+	advance(11 * time.Second)
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	waitSteer(2)
+
+	// t=26s (< 20s after steer #2): Red heat escalation bypasses settling window immediately.
+	advance(5 * time.Second)
+	snap["temperature"] = map[string]any{"external": 679.0, "internal": 515.0, "overheat_at": 500.0}
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	waitSteer(3)
+}
+
+func TestReflexSkippedWhenRedAlertIsAckedAndYellowTriggers(t *testing.T) {
+	var (
+		clockMu sync.Mutex
+		now     = time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	var (
+		mu         sync.Mutex
+		steers     []SteerDispatch
+		reflexHits int
+	)
+	eng := NewEngine(EngineConfig{
+		NowFn:        getNow,
+		HasActiveRun: func(charName string) bool { return true },
+		Reflex: func(ctx context.Context, req ReflexRequest) ReflexResult {
+			mu.Lock()
+			reflexHits++
+			mu.Unlock()
+			return ReflexResult{Ran: true, Outcome: "executed", Summary: "checked"}
+		},
+		Steer: func(req SteerDispatch) error {
+			if req.RunReflex != nil {
+				_, _ = req.RunReflex(context.Background())
+			}
+			mu.Lock()
+			steers = append(steers, req)
+			mu.Unlock()
+			return nil
+		},
+	})
+
+	waitSteer := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			n := len(steers)
+			mu.Unlock()
+			eng.mu.Lock()
+			busy := eng.chars["101"] != nil && eng.chars["101"].inFlightSteer
+			eng.mu.Unlock()
+			if n >= want && !busy {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for steer #%d", want)
+	}
+
+	snap := baseSnapshot("ship-1", 679, 620, 500, 0, false)
+	snap["shell"].(map[string]any)["effects"] = []any{
+		map[string]any{"key": "heat", "armed": true, "triggered": true, "immune": false, "grace": 1.0},
+	}
+	snap["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "1", "type_name": "Quarrier", "npc": true, "distance": 5000.0},
+		},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	waitSteer(1)
+
+	if _, err := eng.Ack("Pilot01", "heat", 180, "agent", "handling heat"); err != nil {
+		t.Fatalf("Ack failed: %v", err)
+	}
+
+	advance(100 * time.Second)
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	waitSteer(2)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if reflexHits != 1 {
+		t.Fatalf("expected reflex NOT to re-run when only yellow combat is unacked and black heat is acked, got reflexHits=%d", reflexHits)
+	}
+}
+
+func TestBuildSteeringPromptUsesHazardAllForCompoundAlerts(t *testing.T) {
+	compound := BuildSteeringPrompt(
+		"Vortecs",
+		TierBlack,
+		[]ActiveAlert{
+			{Hazard: HazardHeat, Tier: TierBlack, Title: "Critical Thermal Injury", Detail: "int=680K", Skill: "heat", Steerable: true},
+			{Hazard: HazardCombat, Tier: TierYellow, Title: "Hostile Contact Warning", Detail: "close=3", Skill: "combat", Steerable: true},
+		},
+		false,
+		nil,
+		"",
+	)
+	if !strings.Contains(compound, "FIRST ACTION") {
+		t.Fatalf("expected FIRST ACTION instruction in prompt, got:\n%s", compound)
+	}
+	if !strings.Contains(compound, `alerts.py ack --character "Vortecs" --hazard all --ttl 180`) {
+		t.Fatalf("expected single --hazard all ack command for compound alerts, got:\n%s", compound)
+	}
+	if !strings.Contains(compound, `alerts.py release --character "Vortecs" --hazard all`) {
+		t.Fatalf("expected release command in prompt, got:\n%s", compound)
+	}
+	if !strings.Contains(compound, `do NOT stop, set idle, ask the operator, or end the turn with a status summary or "Next steps" list.`) {
+		t.Fatalf("expected 24/7 anti-handoff continuity instruction in prompt, got:\n%s", compound)
+	}
+
+	single := BuildSteeringPrompt(
+		"Vortecs",
+		TierBlack,
+		[]ActiveAlert{
+			{Hazard: HazardHeat, Tier: TierBlack, Title: "Critical Thermal Injury", Detail: "int=680K", Skill: "heat", Steerable: true},
+			{Hazard: HazardCombat, Tier: TierYellow, Title: "Hostile Contact Warning", Detail: "close=3", Skill: "combat", Steerable: true, Acked: true},
+		},
+		false,
+		nil,
+		"",
+	)
+	if !strings.Contains(single, `alerts.py ack --character "Vortecs" --hazard heat --ttl 180`) {
+		t.Fatalf("expected single --hazard heat ack command, got:\n%s", single)
+	}
+	if strings.Contains(single, `alerts.py ack --character "Vortecs" --hazard all`) {
+		t.Fatalf("did not expect --hazard all when only one alert is unacked, got:\n%s", single)
+	}
+}

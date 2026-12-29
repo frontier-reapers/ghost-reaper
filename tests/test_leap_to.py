@@ -377,3 +377,89 @@ def test_leap_to_rearms_when_leap_burst_ends_automatically(monkeypatch: pytest.M
     assert res["leaps_used"] >= 2
     assert res["final_distance_m"] == 850.0
     assert res["abort_reason"] is None
+
+
+def test_leap_to_ignore_thermal_completes_escape_when_triggered(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = {"t": 100.0}
+    monkeypatch.setattr(leap_to.time, "time", lambda: now["t"])
+    monkeypatch.setattr(leap_to.time, "sleep", lambda s: now.__setitem__("t", now["t"] + max(0.5, float(s))))
+
+    state = {"pos": [0.0, 0.0, 0.0], "speed": 0.0, "leaps": 0}
+
+    def fake_c(cmd: str, args: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        if cmd == "get_view":
+            return {"view": "inflight"}
+        if cmd == "list_modules":
+            return {
+                "ship_powered": True,
+                "modules": [
+                    {"module_id": 10, "type_name": "Leap", "online": True},
+                    {"module_id": 11, "type_name": "Leap Booster", "online": True},
+                ],
+            }
+        if cmd == "get_ship_state":
+            return {"position": state["pos"], "speed": state["speed"], "max_speed": 77.7}
+        if cmd == "list_ships":
+            return {"ships": []}
+        if cmd == "get_temperature":
+            return {"external": 678.7, "internal": 686.4, "overheat_at": 500.0, "state": "overheated"}
+        if cmd == "get_shell_status":
+            return {
+                "effects": [
+                    {"name": "Heat", "armed": True, "triggered": True, "grace": 1.0, "immune": False}
+                ]
+            }
+        if cmd == "get_vitals":
+            if state["leaps"] >= 1:
+                state["pos"] = [55_471.0, 0.0, 0.0]
+                state["speed"] = 2500.0
+            return {"capacitor": 250.0, "fuel": 1895.0, "fuel_capacity": 1997.8}
+        if cmd == "look_around":
+            return {"looks": [{"name": "ahead", "distance": None}]}
+        if cmd == "activate_module":
+            state["leaps"] += 1
+            return {"held": True, "active": True}
+        if cmd == "deactivate_module":
+            state["speed"] = 0.0
+            return {"active": False}
+        if cmd == "get_flight_input":
+            return {"forward": [1.0, 0.0, 0.0], "guided": {"flight": False}}
+        return {}
+
+    monkeypatch.setattr(leap_to, "_c", fake_c)
+
+    # Without ignore_thermal, --allow-overheated still aborts on triggered shell heat.
+    res_blocked = leap_to.leap_to(
+        character="Vortecs",
+        program="ghost-reaper",
+        ball_id=None,
+        xyz=(55_571.0, 0.0, 0.0),
+        stop_distance=1500.0,
+        final_distance=100.0,
+        max_seconds=60,
+        cap_floor_gj=75.0,
+        cap_resume_gj=105.0,
+        allow_overheated=True,
+        ignore_hostiles=True,
+    )
+    assert res_blocked["leaps_used"] == 0
+    assert str(res_blocked["abort_reason"]).startswith("thermal_danger: shell_heat triggered=True")
+
+    # With ignore_thermal=True, emergency shade escape completes.
+    res_escape = leap_to.leap_to(
+        character="Vortecs",
+        program="ghost-reaper",
+        ball_id=None,
+        xyz=(55_571.0, 0.0, 0.0),
+        stop_distance=1500.0,
+        final_distance=100.0,
+        max_seconds=60,
+        cap_floor_gj=75.0,
+        cap_resume_gj=105.0,
+        allow_overheated=True,
+        ignore_hostiles=True,
+        ignore_thermal=True,
+    )
+    assert res_escape["abort_reason"] is None
+    assert res_escape["leaps_used"] == 1
+    assert res_escape["final_distance_m"] == 100.0

@@ -213,6 +213,7 @@ def leap_to(
     fuel_floor: float = 50.0,
     allow_overheated: bool = False,
     ignore_hostiles: bool = False,
+    ignore_thermal: bool = False,
     leap_verify_seconds: float = 6.0,
     overheated_max_seconds: float = 60.0,
     hostile_range_m: float = DEFAULT_HOSTILE_RANGE_M,
@@ -236,6 +237,7 @@ def leap_to(
             fuel_floor=fuel_floor,
             allow_overheated=allow_overheated,
             ignore_hostiles=ignore_hostiles,
+            ignore_thermal=ignore_thermal,
             leap_verify_seconds=leap_verify_seconds,
             overheated_max_seconds=overheated_max_seconds,
             hostile_range_m=hostile_range_m,
@@ -261,6 +263,7 @@ def _leap_to_impl(
     fuel_floor: float,
     allow_overheated: bool,
     ignore_hostiles: bool,
+    ignore_thermal: bool,
     leap_verify_seconds: float,
     overheated_max_seconds: float,
     hostile_range_m: float,
@@ -340,35 +343,36 @@ def _leap_to_impl(
                         abort_reason = f"hostile_alert: {alert}"
                         break
 
-                temp = _c("get_temperature", character=character, program=program)
-                overheat_at = float(temp.get("overheat_at") or 500.0)
-                ext_k = float(temp.get("external") or 0.0)
-                int_k = float(temp.get("internal") or 0.0)
-                if temp.get("state") == "critical":
-                    abort_reason = f"thermal_danger: ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K state=critical"
-                    break
-                if int_k >= overheat_at and ext_k >= overheat_at:
-                    if not allow_overheated:
-                        heat_danger = _shell_heat_danger(character=character, program=program)
-                        if int_k >= overheat_at + 10.0 or heat_danger:
-                            detail = heat_danger or f"int={int_k:.1f}K >= {overheat_at + 10.0:.0f}K"
-                            abort_reason = f"thermal_danger: {detail} ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K"
-                            break
+                if not ignore_thermal:
+                    temp = _c("get_temperature", character=character, program=program)
+                    overheat_at = float(temp.get("overheat_at") or 500.0)
+                    ext_k = float(temp.get("external") or 0.0)
+                    int_k = float(temp.get("internal") or 0.0)
+                    if temp.get("state") == "critical":
+                        abort_reason = f"thermal_danger: ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K state=critical"
+                        break
+                    if int_k >= overheat_at and ext_k >= overheat_at:
+                        if not allow_overheated:
+                            heat_danger = _shell_heat_danger(character=character, program=program)
+                            if int_k >= overheat_at + 10.0 or heat_danger:
+                                detail = heat_danger or f"int={int_k:.1f}K >= {overheat_at + 10.0:.0f}K"
+                                abort_reason = f"thermal_danger: {detail} ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K"
+                                break
+                        else:
+                            if overheated_sunlight_since is None:
+                                overheated_sunlight_since = time.time()
+                            heat_danger = _shell_heat_danger(character=character, program=program)
+                            if heat_danger:
+                                abort_reason = f"thermal_danger: {heat_danger} (ext={ext_k:.1f}K int={int_k:.1f}K)"
+                                break
+                            if int_k >= overheat_at + 25.0 or (time.time() - overheated_sunlight_since) >= overheated_max_seconds:
+                                abort_reason = (
+                                    f"thermal_danger: --allow-overheated dash cap ({overheated_max_seconds:.0f}s / +25K) "
+                                    f"exceeded in sunlight (ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K)"
+                                )
+                                break
                     else:
-                        if overheated_sunlight_since is None:
-                            overheated_sunlight_since = time.time()
-                        heat_danger = _shell_heat_danger(character=character, program=program)
-                        if heat_danger:
-                            abort_reason = f"thermal_danger: {heat_danger} (ext={ext_k:.1f}K int={int_k:.1f}K)"
-                            break
-                        if int_k >= overheat_at + 25.0 or (time.time() - overheated_sunlight_since) >= overheated_max_seconds:
-                            abort_reason = (
-                                f"thermal_danger: --allow-overheated dash cap ({overheated_max_seconds:.0f}s / +25K) "
-                                f"exceeded in sunlight (ext={ext_k:.1f}K int={int_k:.1f}K/{overheat_at:.0f}K)"
-                            )
-                            break
-                else:
-                    overheated_sunlight_since = None
+                        overheated_sunlight_since = None
 
                 dist, angle = _target_metrics(ball_id=ball_id, xyz=xyz, character=character, program=program)
                 ship = _c("get_ship_state", character=character, program=program)
@@ -554,6 +558,11 @@ def main() -> int:
         action="store_true",
         help="Do not abort on hostile_alert (use when disengaging from combat or Leaping past aggro'd NPCs)",
     )
+    parser.add_argument(
+        "--ignore-thermal",
+        action="store_true",
+        help="Do not abort on thermal_danger (use ONLY for emergency shade-escape Leaps when already overheated in sunlight)",
+    )
     parser.add_argument("--leap-verify-seconds", type=float, default=6.0, help="Abort if Leap fails to boost above sublight max_speed within N s")
     parser.add_argument("--overheated-max-seconds", type=float, default=60.0, help="Max sunlit dash duration when --allow-overheated is set (s)")
     args = parser.parse_args()
@@ -578,6 +587,7 @@ def main() -> int:
             fuel_floor=args.fuel_floor,
             allow_overheated=args.allow_overheated,
             ignore_hostiles=args.ignore_hostiles,
+            ignore_thermal=args.ignore_thermal,
             leap_verify_seconds=max(1.0, args.leap_verify_seconds),
             overheated_max_seconds=max(5.0, args.overheated_max_seconds),
             hostile_range_m=args.hostile_range_m,

@@ -460,6 +460,74 @@ func TestStarterPromptsAvoidPython3Alias(t *testing.T) {
 	}
 }
 
+func TestStarterPromptsAutonomous24x7(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "memory.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	prompts, err := store.ListAgentPrompts()
+	if err != nil {
+		t.Fatalf("ListAgentPrompts: %v", err)
+	}
+	if len(prompts) != 5 {
+		t.Fatalf("expected 5 starter prompts, got %d", len(prompts))
+	}
+
+	byName := make(map[string]string, len(prompts))
+	for _, p := range prompts {
+		name, _ := p["name"].(string)
+		body, _ := p["prompt"].(string)
+		if strings.Contains(body, "python3 ") {
+			t.Fatalf("starter prompt %q contains python3: %s", name, body)
+		}
+		byName[name] = body
+	}
+
+	operational := []string{
+		"Continue Active Objectives",
+		"System Scout & Intel Sync",
+		"Mining & Refining Ops",
+		"Weekly Missions & Awakening Protocols",
+	}
+	forbidden := []string{
+		"operator approval",
+		"fenced decision block",
+		"activity.py idle",
+		"ask the operator first",
+	}
+	for _, name := range operational {
+		body, ok := byName[name]
+		if !ok {
+			t.Fatalf("missing operational starter prompt %q", name)
+		}
+		low := strings.ToLower(body)
+		for _, bad := range forbidden {
+			if strings.Contains(low, bad) {
+				t.Fatalf("starter prompt %q contains forbidden deferral phrase %q", name, bad)
+			}
+		}
+		for _, line := range strings.Split(low, "\n") {
+			if strings.Contains(line, "ask the operator") &&
+				!strings.Contains(line, "never ") &&
+				!strings.Contains(line, "do not ") &&
+				!strings.Contains(line, "without ") {
+				t.Fatalf("starter prompt %q contains un-negated 'ask the operator': %q", name, line)
+			}
+		}
+		if !strings.Contains(low, "24/7") {
+			t.Fatalf("starter prompt %q missing 24/7 continuity directive", name)
+		}
+		if !strings.Contains(low, "next steps:") {
+			t.Fatalf("starter prompt %q missing no-Next-Steps directive", name)
+		}
+		if !strings.Contains(low, "impossible") {
+			t.Fatalf("starter prompt %q missing upfront impossible-task handling", name)
+		}
+	}
+}
+
 func TestResetAgentPromptsToDefaults(t *testing.T) {
 	store, err := Open(filepath.Join(t.TempDir(), "memory.db"))
 	if err != nil {

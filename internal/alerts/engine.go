@@ -15,7 +15,8 @@ import (
 const (
 	defaultAckTTL        = 180 * time.Second
 	maxAckTTL            = 600 * time.Second
-	steerDebounceWindow  = 45 * time.Second
+	steerDebounceWindow  = 75 * time.Second
+	steerSettlingWindow  = 20 * time.Second
 	sunlightSustainDur   = 10 * time.Second
 	strainSustainDur     = 10 * time.Second
 	strainImmediateGrace = 0.15
@@ -51,9 +52,11 @@ type charTracker struct {
 	prevShipID     string
 	prevSystemID   string
 	acks           map[string]AckLease
-	lastSteered    map[string]steerStamp
-	autoSteer      bool
-	inFlightSteer  bool
+	lastSteered          map[string]steerStamp
+	lastSteerCompletedAt time.Time
+	steerGen             uint64
+	autoSteer            bool
+	inFlightSteer        bool
 	lastReflex     *ReflexResult
 	armed          bool
 	weapons        []string
@@ -542,6 +545,8 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 		if ct.prevShipID != "" {
 			ct.acks = map[string]AckLease{}
 			ct.lastSteered = map[string]steerStamp{}
+			ct.lastSteerCompletedAt = time.Time{}
+			ct.steerGen++
 			ct.hotSince = map[string]time.Time{}
 			ct.clearSince = map[string]time.Time{}
 			ct.latched = map[string]latchedEvent{}
@@ -575,6 +580,8 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 	if inRespawn {
 		ct.acks = map[string]AckLease{}
 		ct.lastSteered = map[string]steerStamp{}
+		ct.lastSteerCompletedAt = time.Time{}
+		ct.steerGen++
 		ct.hotSince = map[string]time.Time{}
 		ct.clearSince = map[string]time.Time{}
 		ct.latched = map[string]latchedEvent{}
@@ -1000,6 +1007,7 @@ func (e *Engine) maybeDispatchSteerLocked(ct *charTracker, snap map[string]any, 
 
 	var allSteerable []ActiveAlert
 	var eligible []ActiveAlert
+	hasUrgentEscalation := false
 	for _, al := range ct.active {
 		if !al.Steerable {
 			continue
@@ -1009,35 +1017,66 @@ func (e *Engine) maybeDispatchSteerLocked(ct *charTracker, snap map[string]any, 
 		if al.Acked {
 			continue
 		}
-		if stamp, ok := ct.lastSteered[al.Hazard]; ok {
-			if now.Sub(stamp.at) < steerDebounceWindow && TierRank(al.Tier) <= TierRank(stamp.tier) {
+		prevStamp, hadStamp := ct.lastSteered[al.Hazard]
+		if hadStamp {
+			if now.Sub(prevStamp.at) < steerDebounceWindow && TierRank(al.Tier) <= TierRank(prevStamp.tier) {
 				continue
 			}
+		}
+		if TierRank(al.Tier) >= TierRank(TierRed) && (!hadStamp || TierRank(al.Tier) > TierRank(prevStamp.tier)) {
+			hasUrgentEscalation = true
 		}
 		eligible = append(eligible, al)
 	}
 	if len(eligible) == 0 {
 		return
 	}
+	if !hasUrgentEscalation && !ct.lastSteerCompletedAt.IsZero() && now.Sub(ct.lastSteerCompletedAt) < steerSettlingWindow {
+		return
+	}
 
 	sortAlerts(allSteerable)
+	sortAlerts(eligible)
 	highestTier := allSteerable[0].Tier
-	for _, al := range eligible {
+	eligibleHighestTier := eligible[0].Tier
+	steeredHazards := make(map[string]string, len(allSteerable))
+	for _, al := range allSteerable {
+		if al.Acked {
+			continue
+		}
 		ct.lastSteered[al.Hazard] = steerStamp{tier: al.Tier, at: now}
+		steeredHazards[al.Hazard] = al.Tier
 	}
 
 	ct.inFlightSteer = true
+	gen := ct.steerGen
 	charID := ct.charID
 	charName := ct.charName
-	needsReflex := TierRank(highestTier) >= TierRank(TierRed) && e.reflexFn != nil
+	needsReflex := TierRank(eligibleHighestTier) >= TierRank(TierRed) && e.reflexFn != nil
 	snapCopy := snap
 	weaponsCopy := append([]string(nil), weapons...)
+	eligibleCopy := append([]ActiveAlert(nil), eligible...)
+	allSteerableCopy := append([]ActiveAlert(nil), allSteerable...)
 
 	go func() {
+		var steerErr error
 		defer func() {
+			completedAt := e.now()
 			e.mu.Lock()
 			if tracker, ok := e.chars[charID]; ok {
 				tracker.inFlightSteer = false
+				if steerErr == nil && tracker.steerGen == gen {
+					tracker.lastSteerCompletedAt = completedAt
+					for haz, tier := range steeredHazards {
+						if existing, ok := tracker.lastSteered[haz]; ok {
+							bestTier := tier
+							if TierRank(existing.tier) > TierRank(bestTier) {
+								bestTier = existing.tier
+							}
+							tracker.lastSteered[haz] = steerStamp{tier: bestTier, at: completedAt}
+						}
+					}
+				}
 			}
 			e.mu.Unlock()
 		}()
@@ -1046,11 +1085,32 @@ func (e *Engine) maybeDispatchSteerLocked(ct *charTracker, snap map[string]any, 
 		var runReflexFn func(ctx context.Context) (string, error)
 		if needsReflex {
 			runReflexFn = func(ctx context.Context) (string, error) {
+				var reflexAlerts []ActiveAlert
+				reflexTier := TierNone
+				e.mu.Lock()
+				if tracker, ok := e.chars[charID]; ok {
+					for _, al := range eligibleCopy {
+						cp := al
+						applyAckInfo(tracker, &cp)
+						if cp.Acked {
+							continue
+						}
+						reflexAlerts = append(reflexAlerts, cp)
+						if TierRank(cp.Tier) > TierRank(reflexTier) {
+							reflexTier = cp.Tier
+						}
+					}
+				}
+				e.mu.Unlock()
+				if len(reflexAlerts) == 0 {
+					reflexSummary = "Reflex skipped: alert already acknowledged."
+					return reflexSummary, nil
+				}
 				res := e.reflexFn(ctx, ReflexRequest{
 					CharacterID:   charID,
 					CharacterName: charName,
-					HighestTier:   highestTier,
-					Alerts:        allSteerable,
+					HighestTier:   reflexTier,
+					Alerts:        reflexAlerts,
 					Snapshot:      snapCopy,
 					Armed:         armed,
 					Weapons:       weaponsCopy,
@@ -1077,17 +1137,15 @@ func (e *Engine) maybeDispatchSteerLocked(ct *charTracker, snap map[string]any, 
 			}
 		}
 
-		summaryLine := buildShortSummary(highestTier, allSteerable)
-		prompt := BuildSteeringPrompt(charName, highestTier, allSteerable, armed, weaponsCopy, reflexSummary)
-		// Note: steerFn calls RunReflex while paused; if RunReflex updated reflexSummary, prompt builder inside SteerCharacter or wrapper isn't needed if RunReflex returns reflexSummary, so let's pass a prompt placeholder and rebuild or let wrapper combine.
-		// Wait: SteerCharacter receives Prompt + RunReflex. Let's make SteerCharacter format reflex output if RunReflex returns non-empty, OR pass base prompt that SteerFunc appends reflex result to!
-		_ = e.steerFn(SteerDispatch{
+		summaryLine := buildShortSummary(highestTier, allSteerableCopy)
+		prompt := BuildSteeringPrompt(charName, highestTier, allSteerableCopy, armed, weaponsCopy, reflexSummary)
+		steerErr = e.steerFn(SteerDispatch{
 			CharacterID:   charID,
 			CharacterName: charName,
 			HighestTier:   highestTier,
 			Summary:       summaryLine,
 			Prompt:        prompt,
-			Alerts:        allSteerable,
+			Alerts:        allSteerableCopy,
 			RunReflex:     runReflexFn,
 		})
 	}()
@@ -1156,16 +1214,28 @@ func BuildSteeringPrompt(charName, highestTier string, alerts []ActiveAlert, arm
 	}
 
 	b.WriteString("\n### Alert Ack / Release Protocol\n")
-	b.WriteString("Once you begin executing remediation, acknowledge the hazard so duplicate interrupts are suppressed while you work (remember to `release` once clear):\n```bash\n")
+	b.WriteString("**FIRST ACTION:** Acknowledge active hazard(s) immediately (before extended analysis or planning) so duplicate interrupts stay suppressed while you remediate (remember to `release` once clear):\n```bash\n")
+	var unacked []ActiveAlert
 	for _, a := range alerts {
 		if !a.Acked && a.Steerable {
-			fmt.Fprintf(&b, "python .agents/skills/pilot/scripts/alerts.py ack --character %q --hazard %s --ttl 180 --note \"Handling %s\"\n", charName, a.Hazard, a.Hazard)
+			unacked = append(unacked, a)
 		}
+	}
+	if len(unacked) > 1 {
+		names := make([]string, 0, len(unacked))
+		for _, a := range unacked {
+			names = append(names, a.Hazard)
+		}
+		note := "Handling " + strings.Join(names, "+")
+		fmt.Fprintf(&b, "python .agents/skills/pilot/scripts/alerts.py ack --character %q --hazard all --ttl 180 --note %q\n", charName, note)
+	} else if len(unacked) == 1 {
+		a := unacked[0]
+		fmt.Fprintf(&b, "python .agents/skills/pilot/scripts/alerts.py ack --character %q --hazard %s --ttl 180 --note \"Handling %s\"\n", charName, a.Hazard, a.Hazard)
 	}
 	b.WriteString("# When the hazard is resolved:\n")
 	fmt.Fprintf(&b, "python .agents/skills/pilot/scripts/alerts.py release --character %q --hazard all\n", charName)
 	b.WriteString("```\n")
-	b.WriteString("After resolving or stabilizing the alert(s), resume your prior objective.\n")
+	b.WriteString("After resolving or stabilizing the alert(s), immediately resume and continue executing your prior objective autonomously — do NOT stop, set idle, ask the operator, or end the turn with a status summary or \"Next steps\" list.\n")
 	return b.String()
 }
 
@@ -1391,6 +1461,8 @@ func (e *Engine) Release(identifier, hazard string) (CharacterAlertState, error)
 		delete(ct.acks, haz)
 		delete(ct.acks, "all")
 	}
+	ct.lastSteerCompletedAt = time.Time{}
+	ct.steerGen++
 	for k, al := range ct.active {
 		if haz == "all" || k == haz {
 			al.Acked = false

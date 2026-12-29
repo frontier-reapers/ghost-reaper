@@ -66,9 +66,10 @@ type SteerRequest struct {
 }
 
 type steerResumeMsg struct {
-	Summary string
-	Prompt  string
-	Cancel  bool
+	Summary   string
+	Prompt    string
+	Cancel    bool
+	ResumedCh chan error
 }
 
 // TokenUsageRecord captures incremental token usage emitted by a run turn.
@@ -1191,10 +1192,19 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 					steerCancelled = true
 				}
 			}
+			notifyResumed := func(err error) {
+				if resumeMsg.ResumedCh != nil {
+					select {
+					case resumeMsg.ResumedCh <- err:
+					default:
+					}
+				}
+			}
 
 			if !steerCancelled {
 				spec, ok := LookupSpec(runnerID)
 				if !ok {
+					notifyResumed(fmt.Errorf("unknown runner %q", runnerID))
 					rs.mu.Lock()
 					rs.cancelRalphLocked("Runner spec missing on steer resume")
 					status = "failed"
@@ -1202,6 +1212,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 				} else {
 					prepMCP, prepErr := m.prepareMCP(runnerID, charName)
 					if prepErr != nil {
+						notifyResumed(fmt.Errorf("steer mcp config failed: %v", prepErr))
 						rs.mu.Lock()
 						rs.cancelRalphLocked(fmt.Sprintf("Steer resume MCP config failed: %v", prepErr))
 						status = "failed"
@@ -1253,6 +1264,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 
 						if startErr != nil {
 							prepMCP.Cleanup()
+							notifyResumed(fmt.Errorf("steer resume failed: %v", startErr))
 							rs.mu.Lock()
 							rs.cancelRalphLocked(fmt.Sprintf("Steer resume failed: %v", startErr))
 							status = "failed"
@@ -1264,6 +1276,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 								killProcessTree(nextCmd)
 								_ = nextCmd.Wait()
 								prepMCP.Cleanup()
+								notifyResumed(ErrRunNotFound)
 								rs.mu.Lock()
 								status = "stopped"
 								errMsg = ""
@@ -1295,6 +1308,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 								}
 								turnNum := rs.summary.TurnCount
 								rs.mu.Unlock()
+								notifyResumed(nil)
 
 								rs.writeLogJSON(map[string]any{
 									"_ghost_reaper_meta": true,
@@ -1323,6 +1337,7 @@ func (m *Manager) waitAndStream(rs *runState, runnerID string, cmd *exec.Cmd, st
 					}
 				}
 			} else {
+				notifyResumed(ErrRunNotFound)
 				rs.mu.Lock()
 				status = "stopped"
 				errMsg = ""
@@ -2078,6 +2093,7 @@ func (m *Manager) SteerCharacter(req SteerRequest) (*RunSummary, error) {
 	rs.steerResumeCh = resumeCh
 	rs.steerCancel = reflexCancel
 	cmd := rs.cmd
+	cancelCh := rs.ralphCancelCh
 	rs.summary.CurrentActivity = "ALERT STEER: " + req.Summary
 	rs.summary.CurrentActivityAt = nowUTC()
 	rs.mu.Unlock()
@@ -2151,9 +2167,27 @@ func (m *Manager) SteerCharacter(req SteerRequest) (*RunSummary, error) {
 		return &cp, ErrRunNotFound
 	}
 
+	resumedCh := make(chan error, 1)
 	resumeCh <- steerResumeMsg{
-		Summary: req.Summary,
-		Prompt:  finalPrompt,
+		Summary:   req.Summary,
+		Prompt:    finalPrompt,
+		ResumedCh: resumedCh,
+	}
+
+	select {
+	case resumeErr := <-resumedCh:
+		if resumeErr != nil {
+			rs.mu.Lock()
+			cp := cloneSummary(rs.summary)
+			rs.mu.Unlock()
+			return &cp, resumeErr
+		}
+	case <-cancelCh:
+		rs.mu.Lock()
+		cp := cloneSummary(rs.summary)
+		rs.mu.Unlock()
+		return &cp, ErrRunNotFound
+	case <-time.After(15 * time.Second):
 	}
 
 	rs.mu.Lock()

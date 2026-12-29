@@ -62,6 +62,9 @@ func (r *DefaultReflexRunner) Run(ctx context.Context, req ReflexRequest) Reflex
 
 	hasAlert := func(hazard string) (ActiveAlert, bool) {
 		for _, a := range req.Alerts {
+			if a.Acked {
+				continue
+			}
 			if a.Hazard == hazard {
 				return a, true
 			}
