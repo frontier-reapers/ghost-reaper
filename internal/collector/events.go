@@ -48,6 +48,9 @@ func isAlertGameEvent(evName string) bool {
 		"status_effect_triggered",
 		"status_effect_disarmed",
 		"shell_injured",
+		"ship_lost",
+		"death_screen",
+		"respawn_map",
 		"jumped",
 		"game_message":
 		return true

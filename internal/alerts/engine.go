@@ -62,6 +62,7 @@ type charTracker struct {
 	prevShipID     string
 	prevSystemID   string
 	prevShipDist   map[string]shipDistSample
+	inDeath        bool
 	acks           map[string]AckLease
 	lastSteered          map[string]steerStamp
 	lastSteerCompletedAt time.Time
@@ -188,6 +189,24 @@ func (e *Engine) HandleSnapshot(charID, charName string, snapshot map[string]any
 	e.mu.Unlock()
 }
 
+func clearCharacterAlertsLocked(ct *charTracker, now time.Time) bool {
+	changed := len(ct.active) > 0 || len(ct.acks) > 0 || ct.lastReflex != nil
+	ct.active = map[string]ActiveAlert{}
+	ct.acks = map[string]AckLease{}
+	ct.lastSteered = map[string]steerStamp{}
+	ct.lastSteerCompletedAt = time.Time{}
+	ct.steerGen++
+	ct.hotSince = map[string]time.Time{}
+	ct.clearSince = map[string]time.Time{}
+	ct.latched = map[string]latchedEvent{}
+	ct.prevShipDist = map[string]shipDistSample{}
+	ct.hasPrevHull = false
+	ct.prevHullDamage = 0
+	ct.lastReflex = nil
+	ct.updatedAt = now
+	return changed
+}
+
 // HandleLiveEvent evaluates a real-time event from `ghostprotocol events`.
 func (e *Engine) HandleLiveEvent(charID, charName string, ev LiveEvent) {
 	charID = strings.TrimSpace(charID)
@@ -200,6 +219,35 @@ func (e *Engine) HandleLiveEvent(charID, charName string, ev LiveEvent) {
 	now := e.now()
 	e.mu.Lock()
 	ct := e.getOrCreateLocked(charID, charName)
+
+	switch evName {
+	case "ship_lost", "death_screen", "respawn_map":
+		ct.inDeath = true
+		ct.lastSnapshot = nil
+		changed := clearCharacterAlertsLocked(ct, now)
+		if changed && e.publish != nil {
+			state := snapshotCharStateLocked(ct)
+			summary := e.summaryLocked()
+			e.mu.Unlock()
+			e.publish(map[string]any{
+				"type":           "alerts_update",
+				"character_id":   ct.charID,
+				"character_name": ct.charName,
+				"highest_tier":   state.HighestTier,
+				"state":          state,
+				"summary":        summary,
+			})
+			return
+		}
+		e.mu.Unlock()
+		return
+	}
+
+	if ct.inDeath {
+		e.mu.Unlock()
+		return
+	}
+
 	snap := ct.lastSnapshot
 	armed, _ := IsArmedForCombat(snap)
 
@@ -414,7 +462,7 @@ func (e *Engine) evaluateLocked(ct *charTracker, snap map[string]any, now time.T
 	ct.armed = armed
 	ct.weapons = weapons
 
-	candidates := e.computeCandidatesLocked(ct, snap, now, armed, source)
+	candidates, bypassHysteresis := e.computeCandidatesLocked(ct, snap, now, armed, source)
 
 	prevActive := make(map[string]ActiveAlert, len(ct.active))
 	for k, v := range ct.active {
@@ -457,7 +505,7 @@ func (e *Engine) evaluateLocked(ct *charTracker, snap map[string]any, now time.T
 
 		// Candidate says safe/clear; apply hysteresis if previously active.
 		if hadPrev {
-			if cand.canClear {
+			if !bypassHysteresis && cand.canClear {
 				cs, ok := ct.clearSince[cand.hazard]
 				if !ok {
 					ct.clearSince[cand.hazard] = now
@@ -546,7 +594,7 @@ func applyAckInfo(ct *charTracker, alert *ActiveAlert) {
 	}
 }
 
-func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, now time.Time, armed bool, source string) []candidateAlert {
+func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, now time.Time, armed bool, source string) ([]candidateAlert, bool) {
 	ship, _ := snap["ship"].(map[string]any)
 	vitals, _ := snap["vitals"].(map[string]any)
 	temp, _ := snap["temperature"].(map[string]any)
@@ -562,6 +610,13 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 			shipID = strVal(ship["item_id"])
 		}
 	}
+	shipChanged := shipID != "" && ct.prevShipID != "" && shipID != ct.prevShipID
+	if shipID != "" && shipID != ct.prevShipID {
+		ct.prevShipID = shipID
+		ct.hasPrevHull = false
+		ct.prevHullDamage = 0
+	}
+
 	// Reset hull delta and stale ack/debounce leases whenever a new ship spawns or respawn enters death/selection.
 	respPhase := ""
 	if respawn != nil {
@@ -569,21 +624,6 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 		if respPhase == "" {
 			respPhase = strings.ToLower(strings.TrimSpace(strVal(respawn["state"])))
 		}
-	}
-	if shipID != "" && shipID != ct.prevShipID {
-		if ct.prevShipID != "" {
-			ct.acks = map[string]AckLease{}
-			ct.lastSteered = map[string]steerStamp{}
-			ct.lastSteerCompletedAt = time.Time{}
-			ct.steerGen++
-			ct.hotSince = map[string]time.Time{}
-			ct.clearSince = map[string]time.Time{}
-			ct.latched = map[string]latchedEvent{}
-			ct.prevShipDist = map[string]shipDistSample{}
-		}
-		ct.prevShipID = shipID
-		ct.hasPrevHull = false
-		ct.prevHullDamage = 0
 	}
 
 	sysID := strVal(snap["solar_system_id"])
@@ -607,28 +647,6 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 		hungCand.detail = "game_tick_at stalled behind heartbeat (>15s)"
 	}
 
-	inRespawn := respPhase != "" && respPhase != "none"
-	if inRespawn {
-		ct.acks = map[string]AckLease{}
-		ct.lastSteered = map[string]steerStamp{}
-		ct.lastSteerCompletedAt = time.Time{}
-		ct.steerGen++
-		ct.hotSince = map[string]time.Time{}
-		ct.clearSince = map[string]time.Time{}
-		ct.latched = map[string]latchedEvent{}
-		ct.prevShipDist = map[string]shipDistSample{}
-		ct.hasPrevHull = false
-		ct.prevHullDamage = 0
-		return []candidateAlert{
-			{hazard: HazardHeat, steerable: true, canClear: true, hystDur: 0, source: source},
-			{hazard: HazardStrain, steerable: true, canClear: true, hystDur: 0, source: source},
-			{hazard: HazardCorruption, steerable: true, canClear: true, hystDur: 0, source: source},
-			{hazard: HazardCombat, steerable: true, canClear: true, hystDur: 0, source: source},
-			{hazard: HazardFuel, steerable: true, canClear: true, hystDur: 0, source: source},
-			{hazard: HazardOverload, steerable: true, canClear: true, hystDur: 0, source: source},
-			hungCand,
-		}
-	}
 	inSpace := true
 	if ship != nil {
 		if v, ok := ship["in_space"].(bool); ok {
@@ -643,10 +661,57 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 	}
 
 	vitality := 100.0
+	vitVal, hasVitality := 0.0, false
 	if shell != nil {
 		if v, ok := toFloat(shell["vitality"]); ok {
 			vitality = v
+			vitVal = v
+			hasVitality = true
 		}
+	}
+
+	inRespawn := (respPhase != "" && respPhase != "none") ||
+		(hasVitality && vitVal <= 0) ||
+		(ct.inDeath && shipID == "" && !inSpace)
+	if inRespawn {
+		ct.inDeath = true
+		ct.acks = map[string]AckLease{}
+		ct.lastSteered = map[string]steerStamp{}
+		ct.lastSteerCompletedAt = time.Time{}
+		ct.steerGen++
+		ct.hotSince = map[string]time.Time{}
+		ct.clearSince = map[string]time.Time{}
+		ct.latched = map[string]latchedEvent{}
+		ct.prevShipDist = map[string]shipDistSample{}
+		ct.hasPrevHull = false
+		ct.prevHullDamage = 0
+		ct.lastReflex = nil
+		return []candidateAlert{
+			{hazard: HazardHeat, steerable: true, canClear: true, hystDur: 0, source: source},
+			{hazard: HazardStrain, steerable: true, canClear: true, hystDur: 0, source: source},
+			{hazard: HazardCorruption, steerable: true, canClear: true, hystDur: 0, source: source},
+			{hazard: HazardCombat, steerable: true, canClear: true, hystDur: 0, source: source},
+			{hazard: HazardFuel, steerable: true, canClear: true, hystDur: 0, source: source},
+			{hazard: HazardOverload, steerable: true, canClear: true, hystDur: 0, source: source},
+			hungCand,
+		}, true
+	}
+
+	bypassHysteresis := false
+	if ct.inDeath || shipChanged {
+		ct.inDeath = false
+		bypassHysteresis = true
+		ct.acks = map[string]AckLease{}
+		ct.lastSteered = map[string]steerStamp{}
+		ct.lastSteerCompletedAt = time.Time{}
+		ct.steerGen++
+		ct.hotSince = map[string]time.Time{}
+		ct.clearSince = map[string]time.Time{}
+		ct.latched = map[string]latchedEvent{}
+		ct.prevShipDist = map[string]shipDistSample{}
+		ct.hasPrevHull = false
+		ct.prevHullDamage = 0
+		ct.lastReflex = nil
 	}
 
 	// 1. HEAT
@@ -667,7 +732,7 @@ func (e *Engine) computeCandidatesLocked(ct *charTracker, snap map[string]any, n
 	// 6. SECTION OVERLOAD
 	overloadCand := e.evalOverloadLocked(secWrap, source)
 
-	return []candidateAlert{heatCand, strainCand, corrCand, combatCand, fuelCand, overloadCand, hungCand}
+	return []candidateAlert{heatCand, strainCand, corrCand, combatCand, fuelCand, overloadCand, hungCand}, bypassHysteresis
 }
 
 func (e *Engine) evalHeatLocked(ct *charTracker, temp, shell map[string]any, vitality float64, inSpace bool, now time.Time, source string) candidateAlert {
@@ -714,16 +779,18 @@ func (e *Engine) evalHeatLocked(ct *charTracker, temp, shell map[string]any, vit
 		delete(ct.hotSince, HazardHeat)
 	}
 
+	effectiveArmed := armed && (grace > 0 || (!hasInt && !hasExt) || (hasInt && intTemp >= overheatAt-20.0) || (hasExt && extTemp >= overheatAt-20.0))
+
 	switch {
-	case triggered || (hasLatched && latched.tier == TierBlack) || (hasInt && intTemp >= 1000.0) || (armed && vitality < 50.0):
+	case triggered || (hasLatched && latched.tier == TierBlack) || (hasInt && intTemp >= 1000.0) || (effectiveArmed && vitality < 50.0):
 		cand.tier = TierBlack
 		cand.title = "Critical Thermal Injury"
 		cand.detail = fmt.Sprintf("int=%.0fK ext=%.0fK limit=%.0fK grace=%.2f vit=%.0f%%", intTemp, extTemp, overheatAt, grace, vitality)
-	case (armed && grace >= 0.50) || (hasInt && intTemp >= overheatAt):
+	case (effectiveArmed && grace >= 0.50) || (hasInt && intTemp >= overheatAt):
 		cand.tier = TierRed
 		cand.title = "Ship Overheating"
 		cand.detail = fmt.Sprintf("int=%.0fK ext=%.0fK limit=%.0fK grace=%.2f", intTemp, extTemp, overheatAt, grace)
-	case armed || (hasLatched && latched.tier == TierYellow) || (hasExt && extTemp >= overheatAt && now.Sub(ct.hotSince[HazardHeat]) >= sunlightSustainDur):
+	case effectiveArmed || (hasLatched && latched.tier == TierYellow) || (hasExt && extTemp >= overheatAt && now.Sub(ct.hotSince[HazardHeat]) >= sunlightSustainDur):
 		cand.tier = TierYellow
 		cand.title = "Thermal Exposure Warning"
 		cand.detail = fmt.Sprintf("int=%.0fK ext=%.0fK limit=%.0fK grace=%.2f", intTemp, extTemp, overheatAt, grace)
@@ -904,8 +971,25 @@ func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsW
 		threatNames       []string
 	)
 	seenPlayers := map[string]bool{}
+	inCrecheSafeGrid := false
 	if shipsWrap != nil {
 		if list, ok := shipsWrap["ships"].([]any); ok {
+			for _, raw := range list {
+				sm, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				att, _ := sm["attacking_me"].(bool)
+				tgt, _ := sm["targeting_me"].(bool)
+				npc, _ := sm["npc"].(bool)
+				if !npc {
+					npc, _ = sm["is_npc"].(bool)
+				}
+				if npc && !att && !tgt && strings.Contains(strings.ToLower(strVal(sm["type_name"])), "silphid guard") {
+					inCrecheSafeGrid = true
+					break
+				}
+			}
 			for _, raw := range list {
 				sm, ok := raw.(map[string]any)
 				if !ok {
@@ -923,6 +1007,9 @@ func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsW
 				iff := strings.ToLower(strings.TrimSpace(strVal(sm["iff"])))
 
 				if !att && !tgt && isUnknownPilotedPlayer(sm, ct.charID, ct.charName) {
+					if inCrecheSafeGrid && iff != "unfriendly" {
+						continue
+					}
 					bid := strings.TrimSpace(strVal(sm["ball_id"]))
 					closing := false
 					rate := 0.0
@@ -968,7 +1055,9 @@ func (e *Engine) evalCombatLocked(ct *charTracker, shipID string, vitals, shipsW
 					continue
 				}
 
-				isPassiveType := strings.Contains(lowName, "conservator drone miner") || strings.Contains(lowName, "frail mycena")
+				isPassiveType := strings.Contains(lowName, "conservator drone miner") ||
+					strings.Contains(lowName, "frail mycena") ||
+					strings.Contains(lowName, "silphid guard")
 				if !att && !tgt {
 					if !npc || isPassiveType {
 						continue

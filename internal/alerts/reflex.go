@@ -110,14 +110,18 @@ func (r *DefaultReflexRunner) Run(ctx context.Context, req ReflexRequest) Reflex
 
 	// Combat Red/Black reflex: run defend.py (fight if armed & cool, evade/Leap if unarmed or overheated).
 	if hasCombat && TierRank(combatAlert.Tier) >= TierRank(TierRed) {
-		mode := "auto"
-		if !req.Armed || (hasHeat && TierRank(heatAlert.Tier) >= TierRank(TierRed)) || combatAlert.Tier == TierBlack {
-			if !req.Armed || (hasHeat && TierRank(heatAlert.Tier) >= TierRank(TierRed)) {
-				mode = "evade"
+		if isShipPoweredOff(req.Snapshot) {
+			actions = append(actions, "Combat reflex skipped: ship power is off.")
+		} else {
+			mode := "auto"
+			if !req.Armed || (hasHeat && TierRank(heatAlert.Tier) >= TierRank(TierRed)) || combatAlert.Tier == TierBlack {
+				if !req.Armed || (hasHeat && TierRank(heatAlert.Tier) >= TierRank(TierRed)) {
+					mode = "evade"
+				}
 			}
+			defSummary := r.runCombatDefend(ctx, req.CharacterName, mode)
+			actions = append(actions, defSummary)
 		}
-		defSummary := r.runCombatDefend(ctx, req.CharacterName, mode)
-		actions = append(actions, defSummary)
 	}
 
 	if len(actions) == 0 {
@@ -129,6 +133,18 @@ func (r *DefaultReflexRunner) Run(ctx context.Context, req ReflexRequest) Reflex
 	res.Outcome = "executed"
 	res.Summary = strings.Join(actions, " | ")
 	return res
+}
+
+func isShipPoweredOff(snapshot map[string]any) bool {
+	if snapshot == nil {
+		return false
+	}
+	modsWrap, _ := snapshot["modules"].(map[string]any)
+	if modsWrap == nil {
+		return false
+	}
+	powered, ok := modsWrap["ship_powered"].(bool)
+	return ok && !powered
 }
 
 func (r *DefaultReflexRunner) callCLI(ctx context.Context, character, command string, arguments map[string]any) (map[string]any, error) {

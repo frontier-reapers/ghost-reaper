@@ -201,7 +201,7 @@ func TestBuildEffectiveMCPServers(t *testing.T) {
 	}
 
 	// 6. Managed Reapers Arsenal MCP is injected when provided and not overridden.
-	arsenalCfg, ok := runner.BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", "proxy-tok", "https://arsenal-dev.reapers.win", "mcp:read mcp:write")
+	arsenalCfg, ok := runner.BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", "proxy-tok", "https://arsenal.reapers.win", "mcp:read mcp:write")
 	if !ok {
 		t.Fatal("BuildManagedArsenalMCPServer failed")
 	}

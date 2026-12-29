@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	defaultArsenalOrigin = "https://arsenal-dev.reapers.win"
+	defaultArsenalOrigin = "https://arsenal.reapers.win"
 	arsenalCallbackPath  = "/oauth/arsenal/callback"
 	arsenalAPIResource   = "/api"
 	arsenalMCPResource   = "/api/mcp"

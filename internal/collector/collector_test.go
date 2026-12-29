@@ -962,3 +962,11 @@ func TestShouldWakeOnObjectAddedAndDebounce(t *testing.T) {
 		t.Fatal("expected object_added after debounce window to wake again")
 	}
 }
+
+func TestIsAlertGameEventForwardsDeathAndRespawn(t *testing.T) {
+	for _, ev := range []string{"ship_lost", "death_screen", "respawn_map"} {
+		if !isAlertGameEvent(ev) {
+			t.Fatalf("expected isAlertGameEvent(%q) == true", ev)
+		}
+	}
+}

@@ -528,15 +528,15 @@ func TestPrepareMCPForAgyAuthoritativeRulesAndProgramEnv(t *testing.T) {
 }
 
 func TestBuildManagedArsenalMCPServerAndAgyRules(t *testing.T) {
-	if _, ok := BuildManagedArsenalMCPServer("", "secret", "https://arsenal-dev.reapers.win", "mcp:read"); ok {
+	if _, ok := BuildManagedArsenalMCPServer("", "secret", "https://arsenal.reapers.win", "mcp:read"); ok {
 		t.Fatal("expected empty proxyURL to return ok=false")
 	}
-	if _, ok := BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", "", "https://arsenal-dev.reapers.win", "mcp:read"); ok {
+	if _, ok := BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", "", "https://arsenal.reapers.win", "mcp:read"); ok {
 		t.Fatal("expected empty proxyToken to return ok=false")
 	}
 
 	const proxySecret = "super-secret-proxy-token"
-	srv, ok := BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", proxySecret, "https://arsenal-dev.reapers.win", "mcp:read mcp:write")
+	srv, ok := BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", proxySecret, "https://arsenal.reapers.win", "mcp:read mcp:write")
 	if !ok {
 		t.Fatal("expected ok=true for valid Arsenal MCP config")
 	}
@@ -584,7 +584,7 @@ func TestBuildManagedArsenalMCPServerAndAgyRules(t *testing.T) {
 	}
 
 	// Read-only grant tailors guidance for agy.
-	roSrv, ok := BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", proxySecret, "https://arsenal-dev.reapers.win", "mcp:read")
+	roSrv, ok := BuildManagedArsenalMCPServer("http://127.0.0.1:8787/mcp/reapers-arsenal", proxySecret, "https://arsenal.reapers.win", "mcp:read")
 	if !ok {
 		t.Fatal("BuildManagedArsenalMCPServer(ro) failed")
 	}

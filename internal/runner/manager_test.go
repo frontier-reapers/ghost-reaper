@@ -1713,7 +1713,7 @@ func TestArsenalPromptPrefixStartAndNativeResume(t *testing.T) {
 	arsenalSrv, ok := BuildManagedArsenalMCPServer(
 		"http://127.0.0.1:8787/mcp/reapers-arsenal",
 		"proxy-secret-never-in-prompt",
-		"https://arsenal-dev.reapers.win",
+		"https://arsenal.reapers.win",
 		"mcp:read mcp:write",
 	)
 	if !ok {

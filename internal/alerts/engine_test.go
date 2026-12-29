@@ -997,3 +997,165 @@ func TestSkillShotGameMessageCombatEvent(t *testing.T) {
 		t.Fatalf("expected Red Combat alert for armed skill-shot hit, got %+v", st2)
 	}
 }
+
+func TestDeathEventsVitalityZeroShipChangeStaleHeatAndCrecheSafeGrid(t *testing.T) {
+	now := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
+	var (
+		mu        sync.Mutex
+		published []map[string]any
+	)
+	eng := NewEngine(EngineConfig{
+		NowFn: func() time.Time { return now },
+		Publish: func(evt map[string]any) {
+			mu.Lock()
+			published = append(published, evt)
+			mu.Unlock()
+		},
+	})
+
+	// 1. Live ship_lost/death_screen/respawn_map immediately clear active alerts, acks, and lastReflex,
+	// publish alerts_update, and ignore death-throe live events until a fresh snapshot arrives.
+	snap := baseSnapshot("ship-1", 540, 510, 500, 0, true)
+	snap["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "55", "type_name": "Mycena", "npc": true, "attacking_me": true, "distance": 5000.0},
+		},
+	}
+	eng.HandleSnapshot("101", "Pilot01", snap)
+	if _, err := eng.Ack("Pilot01", "all", 180, "agent", "handling"); err != nil {
+		t.Fatalf("Ack failed: %v", err)
+	}
+	eng.mu.Lock()
+	eng.chars["101"].lastReflex = &ReflexResult{Ran: true, Outcome: "executed", Summary: "prior reflex"}
+	eng.mu.Unlock()
+
+	mu.Lock()
+	pubBefore := len(published)
+	mu.Unlock()
+
+	eng.HandleLiveEvent("101", "Pilot01", LiveEvent{Event: "ship_lost"})
+	st, _ := eng.GetState("101")
+	if len(st.Alerts) != 0 || st.HighestTier != TierNone || len(st.Acks) != 0 || st.LastReflex != nil {
+		t.Fatalf("expected all alerts/acks/reflex cleared on ship_lost, got %+v", st)
+	}
+	mu.Lock()
+	if len(published) <= pubBefore {
+		mu.Unlock()
+		t.Fatal("expected alerts_update published on ship_lost")
+	}
+	mu.Unlock()
+
+	// Death-throe live events are ignored while ct.inDeath is true.
+	for _, ev := range []LiveEvent{
+		{Event: "attacked_by", Payload: map[string]any{"attacker_name": "Mycena"}},
+		{Event: "hull_critical"},
+		{Event: "shell_injured", Payload: map[string]any{"cause": "heat"}},
+		{Event: "status_effect_triggered", Payload: map[string]any{"effect": "heat"}},
+	} {
+		eng.HandleLiveEvent("101", "Pilot01", ev)
+		st, _ = eng.GetState("101")
+		if len(st.Alerts) != 0 || st.HighestTier != TierNone {
+			t.Fatalf("expected death-throe event %q ignored during death, got %+v", ev.Event, st)
+		}
+	}
+
+	// 2. shell.vitality == 0 clears alerts immediately even if respawn.phase == "none".
+	now = now.Add(2 * time.Second)
+	alive := baseSnapshot("ship-2", 540, 510, 500, 0, true)
+	alive["respawn"] = map[string]any{"phase": "none"}
+	eng.HandleSnapshot("101", "Pilot01", alive)
+	st, _ = eng.GetState("101")
+	if len(st.Alerts) != 1 || st.HighestTier != TierRed {
+		t.Fatalf("expected Red Heat on live ship-2, got %+v", st)
+	}
+	deadShell := baseSnapshot("ship-2", 540, 510, 500, 0, true)
+	deadShell["respawn"] = map[string]any{"phase": "none"}
+	deadShell["shell"].(map[string]any)["vitality"] = 0.0
+	eng.HandleSnapshot("101", "Pilot01", deadShell)
+	st, _ = eng.GetState("101")
+	if len(st.Alerts) != 0 || st.HighestTier != TierNone {
+		t.Fatalf("expected shell vitality=0 to clear alerts immediately, got %+v", st)
+	}
+
+	// 3. Ship change clears prior alerts immediately without waiting for clear hysteresis.
+	now = now.Add(2 * time.Second)
+	hot := baseSnapshot("ship-3", 540, 510, 500, 0, true)
+	hot["respawn"] = map[string]any{"phase": "none"}
+	eng.HandleSnapshot("101", "Pilot01", hot)
+	st, _ = eng.GetState("101")
+	if len(st.Alerts) != 1 {
+		t.Fatalf("expected active heat alert on ship-3, got %+v", st)
+	}
+	coolNewShip := baseSnapshot("ship-4", 2.7, 114.4, 500, 0, false)
+	coolNewShip["respawn"] = map[string]any{"phase": "none"}
+	eng.HandleSnapshot("101", "Pilot01", coolNewShip)
+	st, _ = eng.GetState("101")
+	if len(st.Alerts) != 0 || st.HighestTier != TierNone {
+		t.Fatalf("expected ship change ship-3 -> ship-4 to bypass hysteresis and clear alerts immediately, got %+v", st)
+	}
+
+	// 4. Stale post-respawn heat: {armed: true, grace: 0.0} at cool/frozen temps does not alert,
+	// while grace > 0 or hot temps still alert.
+	staleHeat := baseSnapshot("ship-4", 2.7, 114.4, 500, 0, false)
+	staleHeat["shell"].(map[string]any)["effects"] = []any{
+		map[string]any{"key": "heat", "armed": true, "triggered": false, "immune": false, "grace": 0.0},
+	}
+	eng.HandleSnapshot("101", "Pilot01", staleHeat)
+	st, _ = eng.GetState("101")
+	if len(st.Alerts) != 0 {
+		t.Fatalf("expected stale heat armed=true grace=0.0 at frozen temps to stay clear, got %+v", st.Alerts)
+	}
+	realGrace := baseSnapshot("ship-4", 2.7, 114.4, 500, 0, false)
+	realGrace["shell"].(map[string]any)["effects"] = []any{
+		map[string]any{"key": "heat", "armed": true, "triggered": false, "immune": false, "grace": 0.2},
+	}
+	eng.HandleSnapshot("101", "Pilot01", realGrace)
+	st, _ = eng.GetState("101")
+	if st.HighestTier != TierYellow || len(st.Alerts) != 1 || st.Alerts[0].Hazard != HazardHeat {
+		t.Fatalf("expected heat armed=true grace=0.2 to alert Yellow, got %+v", st)
+	}
+
+	// 5. Creche safe grid (Silphid Guard + neutral nearby player) produces zero combat alerts,
+	// while an attacking or unfriendly player still alerts.
+	eng2 := NewEngine(EngineConfig{NowFn: func() time.Time { return now }})
+	crecheSnap := baseSnapshot("ship-c", 2.7, 114.4, 500, 0, false)
+	crecheSnap["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "10", "type_name": "Silphid Guard", "npc": true, "attacking_me": false, "targeting_me": false, "distance": 424.0},
+			map[string]any{"ball_id": "11", "type_name": "Assembly", "npc": false, "owner_id": 999, "pilot_id": 999, "pilot_name": "h8u", "attacking_me": false, "targeting_me": false, "distance": 10.0},
+		},
+	}
+	eng2.HandleSnapshot("201", "Pilot02", crecheSnap)
+	st2, _ := eng2.GetState("201")
+	if len(st2.Alerts) != 0 {
+		t.Fatalf("expected zero combat alerts in Creche safe grid with neutral player, got %+v", st2.Alerts)
+	}
+	unfriendlySnap := baseSnapshot("ship-c", 2.7, 114.4, 500, 0, false)
+	unfriendlySnap["ships"] = map[string]any{
+		"ships": []any{
+			map[string]any{"ball_id": "10", "type_name": "Silphid Guard", "npc": true, "attacking_me": false, "targeting_me": false, "distance": 424.0},
+			map[string]any{"ball_id": "11", "type_name": "Assembly", "npc": false, "owner_id": 999, "pilot_id": 999, "pilot_name": "Raider", "iff": "unfriendly", "attacking_me": false, "targeting_me": false, "distance": 10000.0},
+		},
+	}
+	eng2.HandleSnapshot("201", "Pilot02", unfriendlySnap)
+	st2, _ = eng2.GetState("201")
+	if len(st2.Alerts) != 1 || st2.Alerts[0].Hazard != HazardCombat || st2.HighestTier != TierRed {
+		t.Fatalf("expected unfriendly player in Creche to still alert Red Combat, got %+v", st2)
+	}
+
+	// 6. Powered-off ship skips defend.py in DefaultReflexRunner.
+	runner := NewDefaultReflexRunner("/nonexistent/cli", "ghost-reaper", t.TempDir())
+	offSnap := baseSnapshot("ship-c", 2.7, 114.4, 500, 0, false)
+	offSnap["modules"].(map[string]any)["ship_powered"] = false
+	res := runner.Run(context.Background(), ReflexRequest{
+		CharacterID:   "201",
+		CharacterName: "Pilot02",
+		HighestTier:   TierRed,
+		Alerts:        []ActiveAlert{{Hazard: HazardCombat, Tier: TierRed}},
+		Snapshot:      offSnap,
+		Armed:         false,
+	})
+	if !strings.Contains(res.Summary, "ship power is off") {
+		t.Fatalf("expected reflex to skip defend.py when ship power is off, got %+v", res)
+	}
+}
