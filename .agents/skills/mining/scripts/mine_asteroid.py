@@ -75,20 +75,47 @@ def _find_cutting_laser(character: str | None, program: str | None) -> dict[str,
     raise GameError("No Cutting Laser fitted on ship")
 
 
+def _find_m_lens_rack(character: str | None, program: str | None) -> dict[str, Any] | None:
+    mods = _c("list_modules", character=character, program=program).get("modules", [])
+    for m in mods:
+        if "m-lens rack" in str(m.get("type_name") or "").lower():
+            return m
+    return None
+
+
 def _ensure_lens_loaded(laser: dict[str, Any], *, character: str | None, program: str | None) -> None:
     if laser.get("charge"):
         return
     cargo = _c("list_cargo", character=character, program=program).get("items", [])
     for item in cargo:
         if "lens" in str(item.get("type_name") or "").lower():
-            _c(
-                "load_charge",
-                {"module_id": laser["module_id"], "type_id": item["type_id"]},
-                character=character,
-                program=program,
-            )
-            print(f"[mine] Loaded {item['type_name']} into Cutting Laser", flush=True)
-            return
+            try:
+                _c(
+                    "load_charge",
+                    {"module_id": laser["module_id"], "type_id": item["type_id"]},
+                    character=character,
+                    program=program,
+                )
+                print(f"[mine] Loaded {item['type_name']} into Cutting Laser", flush=True)
+                return
+            except GameError as exc:
+                if "chargefedbyrack" not in str(exc).lower():
+                    raise
+                rack = _find_m_lens_rack(character, program)
+                if not rack:
+                    raise
+                _c(
+                    "load_charge",
+                    {"module_id": rack["module_id"], "type_id": item["type_id"]},
+                    character=character,
+                    program=program,
+                )
+                print(
+                    f"[mine] Loaded {item['type_name']} into M-Lens Rack ({rack['module_id']}) "
+                    f"(laser fed by rack)",
+                    flush=True,
+                )
+                return
     raise GameError("Cutting Laser has no charge and no lens in cargo")
 
 
@@ -329,6 +356,7 @@ def mine_loop(
     cap_resume_gj: float,
     fuel_floor: float = 50.0,
     idle_expected_s: float = 20.0,
+    dry_sweep_s: float = 24.0,
     allow_strain: bool = False,
 ) -> dict[str, Any]:
     _ensure_inflight_and_settle(character=character, program=program)
@@ -363,7 +391,10 @@ def mine_loop(
     # Idle watchdog: no cargo gain / scoop within 3x the expected time-to-first-yield => idle_error.
     idle_limit_s = 3.0 * idle_expected_s
     last_activity = time.time()
+    last_aim_ts = last_activity
     last_qty_seen = start_qty
+    no_charge_retries = 0
+    seen_failure_seqs: set[int] = set()
 
     try:
         while time.time() < deadline:
@@ -434,6 +465,8 @@ def mine_loop(
                     )
                     beam_held = True
                     miss_streak = 0
+                    no_charge_retries = 0
+                    last_aim_ts = time.time()
                     print(f"[mine] Beam started on {ball_id} aim=({ox}, {oy}, {oz}) cap={cap:.1f} GJ", flush=True)
                 except GameError as exc:
                     low_msg = str(exc).lower()
@@ -443,6 +476,25 @@ def mine_loop(
                     if "active" in low_msg:
                         beam_held = True
                         continue
+                    if "toohot" in low_msg or "too_hot" in low_msg:
+                        print("[mine] start_mining hit TooHot; cooling for 18.0s...", flush=True)
+                        _stop_beam_clean(laser_id, character=character, program=program)
+                        beam_held = False
+                        cool_until = time.time() + 18.0
+                        continue
+                    if "nocharges" in low_msg or "no_charge" in low_msg or "no charge" in low_msg:
+                        if no_charge_retries < 3:
+                            no_charge_retries += 1
+                            print(
+                                f"[mine] Transient NoCharges on start_mining; retry {no_charge_retries}/3...",
+                                flush=True,
+                            )
+                            time.sleep(1.5)
+                            try:
+                                _ensure_lens_loaded(cur_laser, character=character, program=program)
+                            except GameError:
+                                pass
+                            continue
                     abort_reason = f"start_mining_failed: {exc}"
                     break
 
@@ -455,14 +507,23 @@ def mine_loop(
                 )
                 if bs.get("last_seq"):
                     last_seq = int(bs["last_seq"])
+                too_hot_failure = False
                 for f in bs.get("failures") or []:
+                    f_seq = f.get("seq")
+                    if f_seq is not None and int(f_seq) in seen_failure_seqs:
+                        continue
+                    if f_seq is not None:
+                        seen_failure_seqs.add(int(f_seq))
                     if float(f.get("at") or 0.0) >= run_start_unix:
                         print(f"[mine] Beam failure: {f}", flush=True)
+                        f_text = json.dumps(f).lower()
+                        if "toohot" in f_text or "too_hot" in f_text:
+                            too_hot_failure = True
 
                 heat_info = bs.get("heat") or {}
-                if heat_info.get("overheated"):
-                    rel_s = float(heat_info.get("release_in_s") or 5.0)
-                    print(f"[mine] Laser overheated; cooling for {rel_s:.1f}s...", flush=True)
+                if heat_info.get("overheated") or too_hot_failure:
+                    rel_s = 18.0 if too_hot_failure else float(heat_info.get("release_in_s") or 5.0)
+                    print(f"[mine] Laser overheated (TooHot={too_hot_failure}); cooling for {rel_s:.1f}s...", flush=True)
                     _stop_beam_clean(laser_id, character=character, program=program)
                     beam_held = False
                     cool_until = time.time() + max(2.0, rel_s)
@@ -471,6 +532,25 @@ def mine_loop(
                 hitting = bs.get("hitting")
                 if hitting is True:
                     miss_streak = 0
+                    now = time.time()
+                    if dry_sweep_s > 0 and (now - max(last_activity, last_aim_ts)) >= dry_sweep_s:
+                        aim_idx = (aim_idx + 1) % len(AIM_OFFSETS)
+                        ox, oy, oz = AIM_OFFSETS[aim_idx]
+                        try:
+                            _c(
+                                "aim_mining",
+                                {"module_id": laser_id, "x": ox, "y": oy, "z": oz},
+                                character=character,
+                                program=program,
+                            )
+                            print(
+                                f"[mine] Dry spot for {now - max(last_activity, last_aim_ts):.0f}s; "
+                                f"sweeping aim to ({ox}, {oy}, {oz})",
+                                flush=True,
+                            )
+                        except GameError:
+                            beam_held = False
+                        last_aim_ts = now
                 elif hitting is False:
                     miss_streak += 1
                     if miss_streak >= 2:
@@ -487,6 +567,7 @@ def mine_loop(
                         except GameError:
                             beam_held = False
                         miss_streak = 0
+                        last_aim_ts = time.time()
                 elif not bs.get("firing") and not bs.get("stopping"):
                     beam_held = False
 
@@ -577,6 +658,7 @@ def main() -> int:
     parser.add_argument("--cap-resume-gj", type=float, default=130.0, help="Resume mining above this capacitor GJ")
     parser.add_argument("--fuel-floor", type=float, default=50.0, help="Abort mining if fuel drops to or below this kg")
     parser.add_argument("--idle-expected-s", type=float, default=20.0, help="Expected seconds to first yield; exit with idle_error after 3x with no cargo gain/scoop (0 disables)")
+    parser.add_argument("--dry-sweep-s", type=float, default=24.0, help="Auto-sweep aim offset when hitting=True yields no cargo/scoop for this many seconds (0 disables)")
     parser.add_argument("--allow-strain", action="store_true", help="Do not abort on temporal_drift Shell Strain (use only when protected by Phase Reagent)")
     args = parser.parse_args()
 
@@ -593,6 +675,7 @@ def main() -> int:
             cap_resume_gj=args.cap_resume_gj,
             fuel_floor=args.fuel_floor,
             idle_expected_s=args.idle_expected_s,
+            dry_sweep_s=args.dry_sweep_s,
             allow_strain=args.allow_strain,
         )
         print(json.dumps(summary, indent=2))

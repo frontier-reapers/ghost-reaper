@@ -22,7 +22,7 @@ description: EVE Frontier beam combat tactics, threat profiles (Mycena, Armilla,
 
 ## Turret Batteries, Ammo Racks & Railgun (Cycle 8)
 
-- **Ammo Racks & Handling Rooms:** Four rack types store ammunition (**M-lens**, **C-lens**, **chemical ammo**, and **slug**). Linked **Handling Rooms** (up to `6` per assembly) feed turrets automatically (`get_room_ammo`, `set_room_ammo`, `load_turret_from_rack`, `clear_spent_charges`, `swap_worn_charges`). Without a working Handling Room, turrets are hand-loaded and only **one manual turret** can fire at a time.
+- **Ammo Racks & Handling Rooms:** Four rack types store ammunition (**M-lens**, **C-lens**, **chemical ammo**, and **slug**). Linked **Handling Rooms** (up to `6` per assembly) feed turrets automatically (`get_room_ammo`, `set_room_ammo`, `load_turret_from_rack`, `clear_spent_charges`, `swap_worn_charges`). Once linked to a rack, `load_charge` targeting the turret fails with **`CreationError_ChargeFedByRack`** — target the linked rack `module_id` instead (loading **`Coolant` (`99200`)** into an `M-Lens Rack` feeds `Handling Room` for sustained `heat = 0.00` firing). Without a working Handling Room, turrets are hand-loaded and only **one manual turret** can fire at a time.
 - **Fire Control Unit & Targeting Computer:** Group compatible turrets into batteries (cannot mix projectile types), arm them (`ready_module`), and fire together. A linked **Targeting Computer** adds predicted impact point, track gate, and target walk-on; turrets hold fire beyond pitch limits. **Propellant Grain** in a chemical ammo rack boosts Stuttergun rate of fire by ~**20%** (quality-dependent).
 - **Railgun:** **45 km** range, **600 kinetic damage per slug** (moving targets need lead). Feeds from a slug rack, heats with use, uses coolant, and crafts via digital chemistry (**50 slugs per job**).
 - **`EM Scrambler` (`95763`, `r83`):** **Self-EM signature suppression** (masks the ship's own EM signature to reduce detectability/tracking — **NOT** warp tackle). Countered by stacking **`Gravity Sensor` (`95718`)** for stronger active detection.
@@ -36,8 +36,8 @@ description: EVE Frontier beam combat tactics, threat profiles (Mycena, Armilla,
 Two active meta variants share a 93% identical core (`179` identical modules, `15/15` externals):
 
 - **Shared Core Loadout:**
-  - **Weapons & Fire Control:** `6× Stuttergun` (`95753`, `35 km` range), `2× Fire Control Unit` (`99061`)
-  - **Propulsion & Handling:** `1× Propulsion Engine R10` (`95320` — **not** `R25`/`R50`, removing `Catalytic Dust` as a blocker), `4–5× Leap` (`95319`), `5× Leap Twin Booster` (`98873`), `3–4× Handling Room` (`95303`)
+  - **Weapons & Fire Control:** `6× Stuttergun` (`95753`, `35 km` range — returns `0` exterior spots on `Root 04` and `Utility 01v11`; requires **`Exclave Utility Section 01v10` `r331`** or **`01v07` `r328`**), `2× Fire Control Unit` (`99061`)
+  - **Propulsion & Handling:** `1× Propulsion Engine R10` (`95320` — `r90` requires **`10× Catalytic Dust`**, not craftable on `Printer`, plus `53.5 t Olivine`), `4–5× Leap` (`95319`), `5× Leap Twin Booster` (`98873`), `3–4× Handling Room` (`95303`)
   - **Fuel & Capacitor:** `5× Fuel Bay` on **`C-Fuel`** (`98666`), `33–38× Capacitor` (`95325`)
   - **Defense & Hull:** `104–112× Structural Brace` (`95759`), `6× SRU` (`95316`), `1× Displacement Shield` (`99034`)
   - **Logistics & Casting:** `3× Cargo Hold` (`98308`) + `Hatch` (`98838`), `2× Cast Torch` (`99221`), **`0× Quench`** (`~5,000 t` thermal mass + `Handling Room` Coolant absorb heat), full command & sensor suite.
