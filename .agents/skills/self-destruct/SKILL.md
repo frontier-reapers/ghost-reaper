@@ -5,10 +5,13 @@ description: Apply cost-benefit self-destruct resets when a ship is stranded, tr
 
 # EVE Frontier Self-Destruct & Cost-Benefit Fast Reset
 
-## 1. Core Principle — Cost-Benefit Reset, Never Wait on the Operator
+## 1. Core Principle — Prefer `ascend()` Over `self_destruct()`, Never Wait on the Operator
+
+> [!IMPORTANT]
+> **Prefer `ascend()` over `self_destruct(confirm=true)`:** Before destroying a hull with `self_destruct`, **check `get_character_sheet()` (`ascend_offered`) and try `ascend()` first**. Ascending leaves your **ship intact in space** (instead of destroying it into a wreck), banks this incarnation's Memories into `character_memories`, and still lets you respawn in a fresh shell. (Requires `ascend_offered` and, per the MCP schema, `near_own_hangar` — an active Smart Hangar such as a Refuge or Nest within `5 km`.) Fall back to `self_destruct(confirm=true)` → `sever_connection()` → `respawn_at(...)` only when `ascend()` is refused (`NotOffered`, `NotNearAHangar`, `NoMemoriesToAscend`, `MemoriesUnavailable`).
 
 > [!NOTE]
-> **Stranded in a `Caustic ########` void (`solar_system_id >= 39000000`):** Casting back to the `0.0 ly` parent runs `within_system: true`, and forward casts past the parent star are ray-obstructed (`614×–2,430×` bubble spread). **First sweep `list_known_systems()`** for a clear backward-hemisphere non-`0.0 ly` visited catch system (`break_chance: None`, `landing_spread <= 0.20 × real_bubble`) — escaping intact without a `Locus` IS possible when the Caustic lies on the clear side of its parent star! Only if no clear large catch system exists, shield up and wait for a **`Locus`** catch gate if planned; otherwise **`self_destruct(confirm=true)` → `sever_connection()` → `respawn_at(...)` is live-verified clean in Cycle 8** (~31 s, no character-lock bug). Note that `self_destruct` shows a 60 s in-game confirmation popup unless **Settings → GHOST PROTOCOL → Allow self-destruct without asking** is enabled.
+> **Stranded in a `Caustic ########` void (`solar_system_id >= 39000000`):** Casting back to the `0.0 ly` parent runs `within_system: true`, and forward casts past the parent star are ray-obstructed (`614×–2,430×` bubble spread). **First sweep `list_known_systems()`** for a clear backward-hemisphere non-`0.0 ly` visited catch system (`break_chance: None`, `landing_spread <= 0.20 × real_bubble`) — escaping intact without a `Locus` IS possible when the Caustic lies on the clear side of its parent star! Only if no clear large catch system exists, shield up and wait for a **`Locus`** catch gate if planned; otherwise **prefer `ascend()` first** (to keep the hull intact if available), falling back to **`self_destruct(confirm=true)` → `sever_connection()` → `respawn_at(...)` (live-verified clean in Cycle 8, ~31 s, no character-lock bug)**. Note that `self_destruct` shows a 60 s in-game confirmation popup unless **Settings → GHOST PROTOCOL → Allow self-destruct without asking** is enabled.
 
 > [!IMPORTANT]
 > **Game clients are headless/windowless — the operator cannot manually pilot or rescue your ship, and no rescue is coming unless a peer swarm character is verified online, nearby, and actively dispatched.**
@@ -46,26 +49,28 @@ Before declaring an invested ship lost (spend `< 30 s` on a fresh hull, `< 5 min
 
 If recovery checks fail or a trigger applies, **stop stalling and initiate self-destruct**.
 
-## 3. Pre-Destruct Checklist (Preserve Wreck Recovery)
+## 3. Pre-Reset Checklist (Preserve Ship or Wreck Recovery)
 
-1. **Record wreck location & manifest in `MemoryDB` BEFORE self-destructing:**
-   - Capture `get_ship_state()` (`solar_system_id`, `position`), nearest cast target/landmark, and high-value fitted modules or cargo so you (or a swarm mate) can cast back to recover dropped modules from your `Survivor Wreck`:
+1. **Record ship/wreck location & manifest in `MemoryDB` BEFORE resetting:**
+   - Capture `get_ship_state()` (`solar_system_id`, `position`), nearest cast target/landmark, and high-value fitted modules or cargo so you (or a swarm mate) can cast back to re-board your intact ship (if using `ascend()`) or recover dropped modules from your `Survivor Wreck` (if falling back to `self_destruct`):
    ```bash
-   python .agents/skills/pilot/scripts/memory.py add --category intel --key "wreck:<CHARACTER>:<SYSTEM>" --title "Self-destruct wreck in <SYSTEM>" --content "System <SYSTEM> (<SYSTEM_ID>), pos=[x,y,z], nearest landmark <TARGET> (<DIST> m). Notable modules/cargo: ..." --character "<CHARACTER>"
+   python .agents/skills/pilot/scripts/memory.py add --category intel --key "wreck:<CHARACTER>:<SYSTEM>" --title "Self-destruct/ascend ship in <SYSTEM>" --content "System <SYSTEM> (<SYSTEM_ID>), pos=[x,y,z], nearest landmark <TARGET> (<DIST> m). Notable modules/cargo: ..." --character "<CHARACTER>"
    ```
+   - If preserving an invested ship via `ascend()` and not in lethal solar heat, raise `Displacement Shield` (`active=true, usable=true` past `60 s`) first if fitted and fueled.
 2. **Update rider activity:**
    ```bash
-   python .agents/skills/pilot/scripts/activity.py set --character "<CHARACTER>" --text "Stranded in <SYSTEM>; self-destructing to respawn"
+   python .agents/skills/pilot/scripts/activity.py set --character "<CHARACTER>" --text "Stranded in <SYSTEM>; ascending/self-destructing to respawn"
    ```
 3. **Check berthing state:** `self_destruct` refuses with `SelfDestructDeniedWhileBerthed` if berthed — undock/unberth first if applicable.
 
 ## 4. Autonomous Execution Protocol
 
-**Do NOT pause, set rider status to `idle`, or ask the operator for rescue, manual piloting, or permission to self-destruct.** `self_destruct(confirm=true)` is pre-authorized for autonomous cost-benefit resets under `AGENTS.md` continuous momentum.
+**Do NOT pause, set rider status to `idle`, or ask the operator for rescue, manual piloting, or permission to reset.** Both `ascend()` and `self_destruct(confirm=true)` are pre-authorized for autonomous cost-benefit resets under `AGENTS.md` continuous momentum.
 
-1. Verify `MemoryDB` contains your `wreck:<CHARACTER>:<SYSTEM>` entry from Section 3 (skip wreck entry only if inside unreachable starter Crèche geometry with nothing worth salvaging; for an invested hull inside a `Caustic ########` void, confirm no `Locus` rescue is planned first, then proceed — `self_destruct` in Caustic is live-verified clean in Cycle 8).
-2. Call `self_destruct(confirm=true)` immediately and continue directly into Section 5 (`respawn` → `storage` restock → optional `looting` wreck recovery).
-3. If a peer swarm mate unexpectedly arrives on grid during the brief countdown, `abort_self_destruct()` cancels only while still counting down.
+1. Verify `MemoryDB` contains your `wreck:<CHARACTER>:<SYSTEM>` entry from Section 3 (skip only if inside unreachable starter Crèche geometry with nothing worth salvaging; for an invested hull inside a `Caustic ########` void, confirm no `Locus` rescue is planned first).
+2. **Try `ascend()` first:** Check `get_character_sheet()` (`ascend_offered`, `near_own_hangar`) and call `ascend()` to respawn in a fresh shell while leaving the ship intact in space.
+3. **Fall back to `self_destruct(confirm=true)`** only if `ascend()` is refused (`NotOffered`, `NotNearAHangar`, `NoMemoriesToAscend`, `MemoriesUnavailable`), then continue directly into Section 5 (`respawn` → `storage` restock → optional `looting` wreck recovery).
+4. If a peer swarm mate unexpectedly arrives on grid during a self-destruct countdown, `abort_self_destruct()` cancels only while still counting down.
 
 ## 5. Post-Destruct Recovery Loop
 

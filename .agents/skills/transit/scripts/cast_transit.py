@@ -18,6 +18,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import math
 import re
@@ -31,6 +32,22 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[3]
 PILOT_SCRIPTS = REPO_ROOT / ".agents" / "skills" / "pilot" / "scripts"
 SUBLIGHT_SCRIPT = SCRIPT_DIR / "sublight_transit.py"
+FUEL_LOG_PATH = REPO_ROOT / "docs" / "fuel-consumption.md"
+LOCATION_LOG_PATH = REPO_ROOT / "docs" / "location_history.md"
+TRILAT_SCRIPT = REPO_ROOT / ".agents" / "skills" / "trilateration" / "scripts" / "trilaterate.py"
+_FUEL_LOG_HEADER = (
+    "# Session Cast Fuel Consumption Log\n\n"
+    "| Timestamp (UTC) | Scope | Route | Distance | Ship Mass / Payload | Fuel Type | Emitters / Mode | Quoted Fuel (kg) | Actual Burn (kg) | Other Factors |\n"
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+)
+_LOCATION_LOG_HEADER = (
+    "# Session Cast 3D Location History (Local / Gitignored)\n\n"
+    "| Timestamp (UTC) | Scope | Origin System | Dest System | Route / Label | Start Pos (x, y, z) [m] | Land Pos (x, y, z) [m] | Delta Distance | Quoted Spread | Notes |\n"
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+)
+_COORD_TUPLE_RE = re.compile(r"\[\s*-?\d{9,}(?:\.\d+)?(?:\s*,\s*-?\d{9,}(?:\.\d+)?){2}\s*\]")
+_CALLSIGN_RE = re.compile(r"#[A-Z0-9]{2}-[A-Z0-9]{4}\b", re.IGNORECASE)
+_ITEM_ID_RE = re.compile(r"\b100000\d{7,}\b")
 sys.path.insert(0, str(PILOT_SCRIPTS))
 
 import aoo  # noqa: E402
@@ -688,6 +705,341 @@ def wait_for_cast_arrival(
     raise RuntimeError(f"Cast timed out after {timeout_s}s")
 
 
+def _sanitize_log_text(text: Any) -> str:
+    """Redact private coordinates/callsigns/item IDs and escape Markdown table pipes."""
+    s = str(text if text is not None else "")
+    s = s.replace("\r", " ").replace("\n", " ").replace("|", "/")
+    s = _COORD_TUPLE_RE.sub("[redacted-coords]", s)
+    s = _CALLSIGN_RE.sub("#REDACTED", s)
+    s = _ITEM_ID_RE.sub("ID_REDACTED", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _capture_cast_telemetry(char: str, program: str | None = None) -> dict[str, Any]:
+    """Best-effort telemetry snapshot before a Cast (never raises)."""
+    snap: dict[str, Any] = {}
+    for key, cmd in (
+        ("vitals", "get_vitals"),
+        ("stats", "get_ship_stats"),
+        ("sections", "list_sections"),
+        ("modules", "list_modules"),
+        ("temp", "get_temperature"),
+        ("ship", "get_ship_state"),
+    ):
+        try:
+            snap[key] = aoo.call(cmd, {}, character=char, program=program)
+        except Exception:
+            snap[key] = None
+    return snap
+
+
+def _append_raw_fuel_log_row(
+    *,
+    scope: str,
+    route: str,
+    distance: str,
+    mass: str,
+    fuel_type: str,
+    mode: str,
+    quoted_fuel: str,
+    actual_burn: str,
+    factors: str,
+    log_path: Path | None = None,
+) -> None:
+    target = log_path or FUEL_LOG_PATH
+    try:
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cols = [
+            ts,
+            _sanitize_log_text(scope),
+            _sanitize_log_text(route),
+            _sanitize_log_text(distance),
+            _sanitize_log_text(mass),
+            _sanitize_log_text(fuel_type),
+            _sanitize_log_text(mode),
+            _sanitize_log_text(quoted_fuel),
+            _sanitize_log_text(actual_burn),
+            _sanitize_log_text(factors),
+        ]
+        row = "| " + " | ".join(cols) + " |\n"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists() or target.stat().st_size == 0:
+            target.write_text(_FUEL_LOG_HEADER + row, encoding="utf-8")
+        else:
+            with target.open("a", encoding="utf-8") as fh:
+                fh.write(row)
+    except Exception:
+        pass
+
+
+def append_cast_fuel_log(
+    *,
+    scope: str,
+    route: str,
+    distance_m: float | None = None,
+    distance_ly: float | None = None,
+    quote: dict[str, Any] | None = None,
+    pre_tel: dict[str, Any] | None = None,
+    post_vitals: dict[str, Any] | None = None,
+    post_temp: dict[str, Any] | None = None,
+    mode: str | None = None,
+    note: str | None = None,
+    log_path: Path | None = None,
+) -> None:
+    """Format and append an OPSEC-safe Cast fuel row to docs/fuel-consumption.md."""
+    q = quote or {}
+    pre = pre_tel or {}
+    v0 = pre.get("vitals") or {}
+    v1 = post_vitals or {}
+    stats = pre.get("stats") or {}
+    secs = pre.get("sections") or {}
+    mods = (pre.get("modules") or {}).get("modules") or []
+    t0 = pre.get("temp") or {}
+    t1 = post_temp or {}
+
+    # Distance formatting
+    if scope.startswith("inter") and distance_ly is not None:
+        dist_str = f"{distance_ly:.2f} ly"
+    elif distance_m is not None:
+        dist_str = f"{distance_m / 1e9:.2f} Gm ({distance_m / LS_METERS:.1f} LS)"
+    elif isinstance(q.get("distance"), (int, float)):
+        dm = float(q["distance"])
+        dist_str = f"{dm / 1e9:.2f} Gm ({dm / LS_METERS:.1f} LS)"
+    else:
+        dist_str = "unknown"
+
+    # Mass / payload formatting
+    mass_parts: list[str] = []
+    raw_mass = stats.get("mass")
+    if isinstance(raw_mass, (int, float)) and raw_mass > 0:
+        mass_t = float(raw_mass) / 1000.0 if raw_mass > 100_000 else float(raw_mass)
+        mass_parts.append(f"{mass_t:.1f} t")
+    else:
+        sec_list = secs.get("sections") or []
+        if sec_list:
+            tot_load = sum(float(s.get("load_t") or 0.0) for s in sec_list if isinstance(s, dict))
+            if tot_load > 0:
+                mass_parts.append(f"load {tot_load:.1f} t")
+    if isinstance(q.get("payload_kg"), (int, float)):
+        mass_parts.append(f"payload {float(q['payload_kg']) / 1000.0:.1f} t")
+    elif isinstance(v0.get("cargo_used"), (int, float)):
+        mass_parts.append(f"cargo {float(v0['cargo_used']):.1f} m3")
+    mass_str = "; ".join(mass_parts) if mass_parts else "unknown"
+
+    # Fuel type / bays & emitters
+    bays_on = 0
+    torches_on = 0
+    has_ejector = False
+    gens: list[str] = []
+    for m in mods:
+        if not isinstance(m, dict):
+            continue
+        tn = str(m.get("type_name") or "")
+        on = bool(m.get("online"))
+        if "Fuel Bay" in tn and on:
+            bays_on += 1
+        elif ("Cast Torch" in tn or "Lantern" in tn) and on:
+            torches_on += 1
+        elif "Torch Ejector" in tn:
+            has_ejector = True
+        elif any(g in tn for g in ("Reactor", "Generator")) and on:
+            gens.append(tn)
+    fuel_label = "fuel"
+    if any("C-Reactor" in g or "Crude Generator" in g for g in gens):
+        fuel_label = "C-Fuel"
+    elif any("D-Reactor" in g or "Field Generator" in g for g in gens):
+        fuel_label = "D-Fuel"
+    elif isinstance(v0.get("fuel_capacity"), (int, float)) and bays_on > 0:
+        cap_per_bay = float(v0["fuel_capacity"]) / bays_on
+        fuel_label = "C-Fuel" if cap_per_bay > 2000 else "D-Fuel"
+    fuel_type_str = f"{fuel_label} ({bays_on} bays)" if bays_on else fuel_label
+    mode_str = mode or (f"{torches_on}x fitted" + (" +ejector" if has_ejector else ""))
+
+    # Quoted fuel
+    q_tot = q.get("fuel_kg")
+    q_open = q.get("fuel_open_kg")
+    q_trv = q.get("fuel_travel_kg")
+    if scope == "inter-deploy" or q_tot is None:
+        quoted_str = "null (deploy_cast)" if scope == "inter-deploy" else "unknown"
+    else:
+        detail = []
+        if isinstance(q_open, (int, float)):
+            detail.append(f"open {float(q_open):.2f}")
+        if isinstance(q_trv, (int, float)):
+            detail.append(f"travel {float(q_trv):.2f}")
+        quoted_str = f"{float(q_tot):.2f}" + (f" ({' + '.join(detail)})" if detail else "")
+
+    # Actual burn delta
+    f0 = v0.get("fuel")
+    f1 = v1.get("fuel")
+    if isinstance(f0, (int, float)) and isinstance(f1, (int, float)):
+        actual_str = f"{float(f0) - float(f1):.2f} ({float(f0):.1f} -> {float(f1):.1f})"
+    else:
+        actual_str = "unknown"
+
+    # Other factors
+    factors: list[str] = []
+    for k, fmt in (
+        ("charge_s", "charge_s={:.1f}"),
+        ("charge_need", "cap_need={:.1f}"),
+        ("wall_mw", "wall_mw={:.2f}"),
+        ("heat_k", "heat_k={:.1f}"),
+        ("arrival", "arr={:.2f}"),
+    ):
+        val = q.get(k)
+        if isinstance(val, (int, float)):
+            factors.append(fmt.format(float(val)))
+    if q.get("break_chance") is not None:
+        factors.append(f"break={q.get('break_chance')}")
+    if isinstance(t0.get("external"), (int, float)):
+        factors.append(f"ext0={float(t0['external']):.1f}K")
+    if isinstance(t1.get("external"), (int, float)):
+        factors.append(f"ext1={float(t1['external']):.1f}K")
+    if isinstance(v0.get("power_load"), (int, float)):
+        factors.append(f"pwr={float(v0['power_load']):.3f}MW")
+    if isinstance(v0.get("fuel_burn_per_minute"), (int, float)):
+        factors.append(f"burn={float(v0['fuel_burn_per_minute']):.3f}/m")
+    sec_cnt = len(secs.get("sections") or [])
+    if sec_cnt:
+        factors.append(f"sec={sec_cnt}")
+    if note:
+        factors.append(str(note))
+
+    _append_raw_fuel_log_row(
+        scope=scope,
+        route=route,
+        distance=dist_str,
+        mass=mass_str,
+        fuel_type=fuel_type_str,
+        mode=mode_str,
+        quoted_fuel=quoted_str,
+        actual_burn=actual_str,
+        factors="; ".join(factors) if factors else "-",
+        log_path=log_path,
+    )
+
+
+def _fmt_pos3(pos: Any) -> str:
+    if isinstance(pos, (list, tuple)) and len(pos) >= 3 and all(isinstance(v, (int, float)) for v in pos[:3]):
+        return f"[{float(pos[0]):.1f}, {float(pos[1]):.1f}, {float(pos[2]):.1f}]"
+    if isinstance(pos, str) and pos.strip():
+        return pos.strip()
+    return "unknown"
+
+
+def _escape_md_cell(text: Any) -> str:
+    s = str(text if text is not None else "")
+    s = s.replace("\r", " ").replace("\n", " ").replace("|", "/")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _append_raw_location_log_row(
+    *,
+    scope: str,
+    origin_system: str,
+    dest_system: str,
+    route: str,
+    start_pos: Any,
+    land_pos: Any,
+    delta_distance: str,
+    quoted_spread: str,
+    notes: str,
+    log_path: Path | None = None,
+) -> None:
+    target = log_path or LOCATION_LOG_PATH
+    try:
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cols = [
+            ts,
+            _escape_md_cell(scope),
+            _escape_md_cell(origin_system),
+            _escape_md_cell(dest_system),
+            _escape_md_cell(route),
+            _escape_md_cell(_fmt_pos3(start_pos)),
+            _escape_md_cell(_fmt_pos3(land_pos)),
+            _escape_md_cell(delta_distance),
+            _escape_md_cell(quoted_spread),
+            _escape_md_cell(notes),
+        ]
+        row = "| " + " | ".join(cols) + " |\n"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists() or target.stat().st_size == 0:
+            target.write_text(_LOCATION_LOG_HEADER + row, encoding="utf-8")
+        else:
+            with target.open("a", encoding="utf-8") as fh:
+                fh.write(row)
+    except Exception:
+        pass
+
+
+def append_cast_location_log(
+    *,
+    scope: str,
+    origin_system: str,
+    dest_system: str,
+    route: str,
+    start_pos: Any,
+    land_pos: Any,
+    distance_m: float | None = None,
+    distance_ly: float | None = None,
+    quote: dict[str, Any] | None = None,
+    notes: str | None = None,
+    log_path: Path | None = None,
+) -> None:
+    """Append exact 3D start/landing coordinates to gitignored docs/location_history.md."""
+    q = quote or {}
+    if scope.startswith("inter") and distance_ly is not None:
+        delta_str = f"{distance_ly:.2f} ly"
+    elif distance_m is not None:
+        delta_str = f"{distance_m / 1e9:.2f} Gm ({distance_m / LS_METERS:.1f} LS)"
+    elif isinstance(q.get("distance"), (int, float)):
+        dm = float(q["distance"])
+        delta_str = f"{dm / 1e9:.2f} Gm ({dm / LS_METERS:.1f} LS)"
+    else:
+        delta_str = "unknown"
+
+    spread_m = q.get("landing_spread")
+    if isinstance(spread_m, (int, float)):
+        sm = float(spread_m)
+        spread_str = f"{sm / LS_METERS:.1f} LS" if sm >= LS_METERS else f"{sm:.1f} m"
+    else:
+        spread_str = "-"
+
+    _append_raw_location_log_row(
+        scope=scope,
+        origin_system=origin_system,
+        dest_system=dest_system,
+        route=route,
+        start_pos=start_pos,
+        land_pos=land_pos,
+        delta_distance=delta_str,
+        quoted_spread=spread_str,
+        notes=notes or "-",
+        log_path=log_path,
+    )
+
+
+def _run_post_cast_trilateration(char: str, system_id: Any = None, program: str | None = None) -> None:
+    """Best-effort, non-fatal trilateration snapshot + solve after landing."""
+    if not TRILAT_SCRIPT.exists():
+        return
+    try:
+        snap_cmd = [sys.executable, str(TRILAT_SCRIPT), "snapshot", "--character", char]
+        if program:
+            snap_cmd.extend(["--program", program])
+        subprocess.run(snap_cmd, capture_output=True, text=True, timeout=15)
+        if system_id is not None and str(system_id).strip():
+            subprocess.run(
+                [sys.executable, str(TRILAT_SCRIPT), "solve", "--system-id", str(system_id)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+    except Exception:
+        pass
+
+
 def wait_for_settle_and_plot(
     char: str,
     args: dict[str, Any],
@@ -724,8 +1076,12 @@ def wait_for_settle_and_plot(
     if quote.get("fuel_short"):
         raise RuntimeError(f"Fuel short ({label}): {quote.get('fuel_kg')} > {quote.get('fuel_held_kg')}")
     charge_s = float(quote.get("charge_s") or 0)
-    ship = aoo.call("get_ship_state", {}, character=char, program=program)
+    pre_tel = _capture_cast_telemetry(char, program)
+    ship = pre_tel.get("ship") or aoo.call("get_ship_state", {}, character=char, program=program)
     start_pos = ship["position"]
+    sys_name = str(ship.get("solar_system_name") or ship.get("solar_system_id") or "")
+    route_label = f"{sys_name}: {label}" if sys_name else label
+    scope = "intra" if quote.get("within_system", True) else "inter"
     plot_args = dict(args)
     plot_args.setdefault("align", True)
     plot = aoo.call("cast_plot", plot_args, character=char, program=program)
@@ -754,23 +1110,68 @@ def wait_for_settle_and_plot(
             last_realign_ts = now
         last_off_rad = off_rad
         time.sleep(1.5)
-    for c_attempt in range(3):
-        commit = aoo.call("cast_commit", {}, character=char, program=program)
-        print(f"[COMMIT] {label} (try {c_attempt+1}): {json.dumps(commit)[:280]}", flush=True)
-        time.sleep(2.0)
-        st = aoo.call("get_cast_status", {}, character=char, program=program)
-        pname = (st.get("phase") or {}).get("name")
-        if st.get("charging") or pname in ("charge", "formation", "transit"):
-            break
-        ship_now = aoo.call("get_ship_state", {}, character=char, program=program)
-        if vnorm(vsub(ship_now["position"], start_pos)) > 10000:
-            break
-        print(f"[COMMIT] Still not charging/moving (phase={pname}), waiting for align & retrying...", flush=True)
-        time.sleep(4.0)
-    new_ship, _ = wait_for_cast_arrival(char, start_pos, timeout_s=max(120, int(charge_s + 90)), program=program)
-    temp = aoo.call("get_temperature", {}, character=char, program=program)
+    try:
+        for c_attempt in range(3):
+            commit = aoo.call("cast_commit", {}, character=char, program=program)
+            print(f"[COMMIT] {label} (try {c_attempt+1}): {json.dumps(commit)[:280]}", flush=True)
+            time.sleep(2.0)
+            st = aoo.call("get_cast_status", {}, character=char, program=program)
+            pname = (st.get("phase") or {}).get("name")
+            if st.get("charging") or pname in ("charge", "formation", "transit"):
+                break
+            ship_now = aoo.call("get_ship_state", {}, character=char, program=program)
+            if vnorm(vsub(ship_now["position"], start_pos)) > 10000:
+                break
+            print(f"[COMMIT] Still not charging/moving (phase={pname}), waiting for align & retrying...", flush=True)
+            time.sleep(4.0)
+        new_ship, _ = wait_for_cast_arrival(char, start_pos, timeout_s=max(120, int(charge_s + 90)), program=program)
+        temp = aoo.call("get_temperature", {}, character=char, program=program)
+    except Exception as exc:
+        try:
+            fail_vitals = aoo.call("get_vitals", {}, character=char, program=program)
+            f0 = ((pre_tel.get("vitals") or {}).get("fuel"))
+            f1 = fail_vitals.get("fuel")
+            if isinstance(f0, (int, float)) and isinstance(f1, (int, float)) and (float(f0) - float(f1)) > 1.0:
+                append_cast_fuel_log(
+                    scope=scope,
+                    route=route_label,
+                    quote=quote,
+                    pre_tel=pre_tel,
+                    post_vitals=fail_vitals,
+                    note=f"failed/aborted: {exc}",
+                )
+        except Exception:
+            pass
+        raise
+    moved_m = vnorm(vsub(new_ship["position"], start_pos))
+    try:
+        post_vitals = aoo.call("get_vitals", {}, character=char, program=program)
+    except Exception:
+        post_vitals = None
+    dest_sys = str(new_ship.get("solar_system_name") or new_ship.get("solar_system_id") or sys_name)
+    append_cast_fuel_log(
+        scope=scope,
+        route=route_label,
+        distance_m=moved_m,
+        quote=quote,
+        pre_tel=pre_tel,
+        post_vitals=post_vitals,
+        post_temp=temp,
+    )
+    append_cast_location_log(
+        scope=scope,
+        origin_system=sys_name or "?",
+        dest_system=dest_sys or "?",
+        route=label,
+        start_pos=start_pos,
+        land_pos=new_ship.get("position"),
+        distance_m=moved_m,
+        quote=quote,
+        notes=f"ext={temp.get('external')}K" if isinstance(temp.get("external"), (int, float)) else "-",
+    )
+    _run_post_cast_trilateration(char, new_ship.get("solar_system_id") or ship.get("solar_system_id"), program)
     print(
-        f"[ARRIVED] {label}: moved_gm={round(vnorm(vsub(new_ship['position'], start_pos))/1e9, 2)} "
+        f"[ARRIVED] {label}: moved_gm={round(moved_m/1e9, 2)} "
         f"ext={temp.get('external')} int={temp.get('internal')} state={temp.get('state')} overheat_at={temp.get('overheat_at')}",
         flush=True,
     )
@@ -1361,6 +1762,7 @@ def run_deploy_cast(
         report["status"] = "refused_prelaunch_recheck"
         return 2, report
 
+    pre_tel = _capture_cast_telemetry(char, program)
     deploy_res = aoo.call(
         "deploy_cast",
         {"target_id": target_id, "lantern_ids": lantern_ids},
@@ -1406,6 +1808,14 @@ def run_deploy_cast(
     report["arrived_ship"] = landed_ship
     report["arrived_cast_status"] = landed_status
     report["arrived_system_name"] = arrived_name
+    try:
+        post_vitals = aoo.call("get_vitals", {}, character=char, program=program)
+    except Exception:
+        post_vitals = None
+    try:
+        post_temp = aoo.call("get_temperature", {}, character=char, program=program)
+    except Exception:
+        post_temp = None
     if is_caustic_system(arrived_name, arrived_sys_id):
         report["status"] = "caustic_landing"
         report["warning"] = (
@@ -1413,12 +1823,42 @@ def run_deploy_cast(
             "non-0.0 ly visited system (break_chance=None, spread <= 0.20x real bubble); if none is clear, shield & "
             "preserve Torches for a Locus catch gate, or self_destruct -> sever_connection -> respawn_at works cleanly in Cycle 8."
         )
-        return 1, report
-    if str(arrived_sys_id) == target_id:
+        rc = 1
+    elif str(arrived_sys_id) == target_id:
         report["status"] = "arrived"
-        return 0, report
-    report["status"] = "unexpected_destination"
-    return 1, report
+        rc = 0
+    else:
+        report["status"] = "unexpected_destination"
+        rc = 1
+    spread_m = quote.get("landing_spread")
+    spread_note = f"spread_ls={float(spread_m) / LS_METERS:.1f}" if isinstance(spread_m, (int, float)) else ""
+    note_parts = [p for p in (report["status"], spread_note) if p]
+    origin_label = str(report["origin"].get("name") or report["origin"].get("id") or "?")
+    dest_label = str(arrived_name or report["target"].get("name") or arrived_sys_id or "?")
+    append_cast_fuel_log(
+        scope="inter-deploy",
+        route=f"{origin_label} -> {dest_label}",
+        distance_ly=report["target"].get("distance_ly"),
+        quote=quote,
+        pre_tel=pre_tel,
+        post_vitals=post_vitals,
+        post_temp=post_temp,
+        mode=f"{lanterns}x deploy_cast",
+        note="; ".join(note_parts),
+    )
+    append_cast_location_log(
+        scope="inter-deploy",
+        origin_system=origin_label,
+        dest_system=dest_label,
+        route=f"{origin_label} -> {dest_label}",
+        start_pos=(pre_tel.get("ship") or {}).get("position"),
+        land_pos=(landed_ship or {}).get("position"),
+        distance_ly=report["target"].get("distance_ly"),
+        quote=quote,
+        notes=report["status"],
+    )
+    _run_post_cast_trilateration(char, arrived_sys_id, program)
+    return rc, report
 
 
 def run_escape_hop(
@@ -1522,7 +1962,55 @@ def main() -> int:
     p_dc.add_argument("--allow-last-shot", action="store_true", help="Override Golden Reserve for unvisited/risky targets")
     p_dc.add_argument("--force", action="store_true", help="Bypass Caustic/spread safety gate (operator override only)")
 
+    p_lc = sub.add_parser("log-cast", help="Append a Cast fuel row to docs/fuel-consumption.md (offline/standalone).")
+    p_lc.add_argument("--scope", required=True, choices=["intra", "inter", "inter-deploy", "slingshot"])
+    p_lc.add_argument("--route", required=True)
+    p_lc.add_argument("--distance", required=True)
+    p_lc.add_argument("--mass", default="unknown")
+    p_lc.add_argument("--fuel-type", default="unknown")
+    p_lc.add_argument("--mode", default="unknown")
+    p_lc.add_argument("--quoted-fuel", default="unknown")
+    p_lc.add_argument("--actual-burn", default="unknown")
+    p_lc.add_argument("--factors", default="-")
+
+    p_ll = sub.add_parser("log-location", help="Append exact 3D Cast start/landing coords to gitignored docs/location_history.md.")
+    p_ll.add_argument("--scope", required=True, choices=["intra", "inter", "inter-deploy", "slingshot"])
+    p_ll.add_argument("--origin-system", required=True)
+    p_ll.add_argument("--dest-system", required=True)
+    p_ll.add_argument("--route", required=True)
+    p_ll.add_argument("--start-pos", required=True)
+    p_ll.add_argument("--land-pos", required=True)
+    p_ll.add_argument("--delta-distance", default="unknown")
+    p_ll.add_argument("--quoted-spread", default="-")
+    p_ll.add_argument("--notes", default="-")
+
     args = ap.parse_args()
+    if args.cmd == "log-location":
+        _append_raw_location_log_row(
+            scope=args.scope,
+            origin_system=args.origin_system,
+            dest_system=args.dest_system,
+            route=args.route,
+            start_pos=args.start_pos,
+            land_pos=args.land_pos,
+            delta_distance=args.delta_distance,
+            quoted_spread=args.quoted_spread,
+            notes=args.notes,
+        )
+        return 0
+    if args.cmd == "log-cast":
+        _append_raw_fuel_log_row(
+            scope=args.scope,
+            route=args.route,
+            distance=args.distance,
+            mass=args.mass,
+            fuel_type=args.fuel_type,
+            mode=args.mode,
+            quoted_fuel=args.quoted_fuel,
+            actual_burn=args.actual_burn,
+            factors=args.factors,
+        )
+        return 0
     if args.cmd == "estimate-torches":
         est = estimate_deploy_torches(
             distance_ly=args.distance_ly,

@@ -7,6 +7,8 @@ data/
 # Operator-private agent notes & local audits
 AGENTS.local.md
 docs/AUDIT_*.md
+docs/location_history.md
+docs/fuel-consumption.md
 *-expedition-log.md
 
 # Compiled release binaries

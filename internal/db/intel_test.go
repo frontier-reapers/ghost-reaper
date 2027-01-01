@@ -156,7 +156,7 @@ func TestGalacticIntelCRUDNearestOrbitalSafetyAndPagination(t *testing.T) {
 	if err := store.UpsertSystem(map[string]any{
 		"solar_system_id":   "30000001",
 		"solar_system_name": "SYS|001",
-		"region_name":       "LRT|C|71",
+		"region_name":       "REG|001",
 		"spectral_class":    "M",
 		"resource_label":    "Plentiful",
 	}, "Pilot01"); err != nil {

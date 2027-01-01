@@ -99,6 +99,21 @@ python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" 
 python .agents/skills/transit/scripts/cast_transit.py --character "<CHARACTER>" escape-hop --distance-km 1000 --exit-cast-hud
 ```
 
+`cast_transit.py` automatically logs every Cast (`cast-gate`, `cast-point`, `transit-hop`, `route`, `escape-hop`, and `deploy-cast`) as an OPSEC-safe row in gitignored `docs/fuel-consumption.md` (sanitizing raw coordinates, `#XX-XXXX` callsigns, and item IDs; logging failures never abort a cast), logs exact 3D start/landing coordinates in gitignored `docs/location_history.md`, and runs a best-effort post-Cast `trilaterate.py snapshot` + `solve` into `data/memory.db`. For direct MCP `cast_commit`, `deploy_cast`, or static `Slingshot` casts executed outside `cast_transit.py`, append matching rows via:
+
+```bash
+python .agents/skills/transit/scripts/cast_transit.py log-cast \
+  --scope intra --route "<SYSTEM>: site -> site" --distance "120.5 Gm (402.0 LS)" \
+  --mass "250.4 t (payload 45.0 t)" --fuel-type "D-Fuel (3 bays)" \
+  --mode "2x fitted" --quoted-fuel "97.5 (open 66.5 + travel 31.0)" \
+  --actual-burn "99.1 (1200.0 -> 1100.9)" --factors "charge_s=26; ext=40K; arr=1.0"
+
+python .agents/skills/transit/scripts/cast_transit.py log-location \
+  --scope intra --origin-system "<SYS>" --dest-system "<SYS>" --route "<LABEL>" \
+  --start-pos "[x, y, z]" --land-pos "[x, y, z]" \
+  --delta-distance "120.5 Gm (401.9 LS)" --quoted-spread "4.0 m" --notes "ok"
+```
+
 `cast_transit.py` automatically paginates `list_cast_targets` past 60 targets (`offset` / `truncated`), clears stale routes (`clear_route`) before `add_waypoint` (tolerating `WaypointAlreadySet`), runs `check_route_sun_clearance` and auto-doglegs around Suns for **both** `cast-gate` and open-space `cast-point` (`--force-dogleg` / `--dogleg-offset-gm` supported, preventing `99%`-short breaks next to a star during base returns), chooses the **shortest** dip-free Sun dogleg (avoiding `> 2,000 Gm` Power-Wall detours), and re-issues `cast_plot(..., align=True)` if onboard alignment stalls (`plot.off_rad` stops decreasing over ~4 s). For custom Cast loops, poll `get_cast_status().plot.aligned == true` (not `ready`) and wait until `get_cast_quote().settle_left_s == 0` before `cast_commit()` (`RefuseSettling` otherwise). `escape-hop` separates ship-level blockers (`fuel_short`, `no_generator`, `over_capacity`, `walled`, `settle_left_s`, `cooldown_s`, thermal limit) from directional blockers (`warning`, `arrival <= 0`, `castable: false`), tries an emergency cargo `refuel` on `fuel_short` (unless `--no-refuel`), and optionally clears Cast HUD mode via `ready_module` toggle (`--exit-cast-hud`, also available on `cast-gate` and `cast-point`).
 
 Safety gates enforced by `quote-deploy` / `deploy-cast` (exit code `2` without touching cargo Torches):
